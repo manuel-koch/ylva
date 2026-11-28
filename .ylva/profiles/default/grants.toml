@@ -7,6 +7,14 @@ tool = "read"
 rule = "./.rumdl.toml"
 
 [[grants]]
+tool = "read"
+rule = "./.cargo/config.toml"
+
+[[grants]]
+tool = "read"
+rule = "./.ylva/profiles/default/grants.toml"
+
+[[grants]]
 tool = "bash"
 rule = "make test-coverage"
 
@@ -21,3 +29,7 @@ rule = "make lint"
 [[grants]]
 tool = "bash"
 rule = "make format lint"
+
+[[grants]]
+tool = "bash"
+rule = "make format-check"
