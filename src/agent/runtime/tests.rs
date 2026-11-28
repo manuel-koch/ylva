@@ -336,6 +336,105 @@ fn grant_rechecks_link_to_the_published_subagent_request_without_reprompting() {
 }
 
 #[test]
+fn saved_grant_notice_distinguishes_a_merged_tool_from_a_new_entry() {
+    crate::test_support::run_locked(async {
+        // The same pending `write` call is saved twice: once into a file that
+        // already has an `edit` entry for the same rule (merged), once into an
+        // empty file (appended).
+        for (existing, merged) in [
+            (
+                Some("[[grants]]\ntool = \"edit\"\nrule = \"./out.md\"\n"),
+                true,
+            ),
+            (None, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(directory.path()).unwrap();
+            let grants_path = crate::grants::GrantStore::grants_path(&root, "default");
+            if let Some(contents) = existing {
+                std::fs::create_dir_all(grants_path.parent().unwrap()).unwrap();
+                std::fs::write(&grants_path, contents).unwrap();
+            }
+            let (store, grants) = crate::grants::GrantStore::load(&root, "default", None).unwrap();
+            let grant_state = Arc::new(crate::grants::GrantState::with_persistent(
+                root.clone(),
+                grants,
+                Some(store),
+            ));
+            let sandbox = Arc::new(std::sync::RwLock::new(crate::Sandbox::with_root(
+                root.clone(),
+            )));
+            let mut registry = ToolRegistry::new();
+            registry.register(Arc::new(tools::write::WriteTool::new(
+                crate::SandboxContext::new(sandbox),
+            )));
+            let (mut state, mut updates) = run_state();
+            state.registry = Arc::new(registry.with_grant_state(Some(grant_state)));
+            state.own_run_id = Some(Uuid::new_v4());
+            let call_id = Uuid::new_v4();
+            state.pending_tools.push_back(PendingTool::new(
+                state
+                    .registry
+                    .create_call(
+                        "write",
+                        call_id,
+                        serde_json::json!({"path": "./out.md", "content": "x"}),
+                    )
+                    .unwrap(),
+            ));
+            state.advance_tool_queue(false).await;
+            while let Ok(update) = updates.try_recv() {
+                if matches!(update, UiUpdate::ToolPending { .. }) {
+                    break;
+                }
+            }
+
+            state
+                .handle_command(Some(AgentCommand::GrantAndApprove {
+                    id: call_id,
+                    requests: vec![crate::grants::GrantRequest {
+                        draft: crate::grants::GrantDraft {
+                            tool: crate::grants::GrantTool::Write,
+                            name: None,
+                            rule: Some("./out.md".to_string()),
+                        },
+                        scope: crate::grants::GrantScope::Persistent,
+                    }],
+                    reload_snapshot: false,
+                }))
+                .await;
+
+            let mut notices = Vec::new();
+            while let Ok(update) = updates.try_recv() {
+                if let UiUpdate::Notice { text, .. } = update {
+                    notices.push(text);
+                }
+            }
+            let notice = notices
+                .into_iter()
+                .find(|text| text.contains("grants.toml"))
+                .expect("a persistent grant is announced");
+            let saved = std::fs::read_to_string(&grants_path).unwrap();
+            if merged {
+                assert_eq!(
+                    notice,
+                    "Added write './out.md' to the existing entry in grants.toml. The changed \
+                     file needs `ylva trust` before the next start."
+                );
+                assert!(saved.contains("tool = [\"edit\", \"write\"]"), "{saved}");
+            } else {
+                assert_eq!(
+                    notice,
+                    "Saved grant write './out.md' to grants.toml. The changed file needs \
+                     `ylva trust` before the next start."
+                );
+                assert!(saved.contains("tool = \"write\""), "{saved}");
+            }
+        }
+    });
+}
+
+#[test]
 fn text_trail_records_only_effective_human_responses_and_excludes_clarify() {
     let log = crate::test_support::capture_logs_with_format(
         crate::logging::LogFormat::Text,

@@ -1452,9 +1452,12 @@ with the reloaded base. The used *Reload* button turns muted — a later refusal
 
 - *Temporary* grants are in memory: in memory, shared by the root conversation
   and its subagents until `/clear` or a session switch.
-- *Persistent* grants are appended to `<workspace-root>/.ylva/profiles/<profile>/grants.toml`
-  and loaded at the next start (disable with `--no-workspace-grants`). Saving
-  changes a trusted file, so run `ylva trust` before the next start.
+- *Persistent* grants are appended to `<workspace-root>/.ylva/profiles/<profile>/grants.toml`,
+  or — when an entry already holds the same rule — added to that entry, whose `tool` then
+  becomes a list. They are loaded at the next start (disable with
+  `--no-workspace-grants`). Saving
+  changes a trusted file, so run `ylva trust` before the next start. The notice says
+  whether a new entry was written or the tool was added to the existing entry.
 - Grants only satisfy ordinary approval requests. Denials, schema errors and
   `clarify` are never covered. Headless mode runs covered calls and still denies
   the rest.

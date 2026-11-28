@@ -51,11 +51,16 @@ a fingerprint of the workspace files the approval covers. See
 
 `<workspace-root>/.ylva/profiles/<profile>/grants.toml` stores persistent
 [tool-approval grants](configuration.md#tool-approval-grants) as `[[grants]]`
-entries with `tool` and, depending on the tool, `rule` and `name`. Saving
-appends one entry and preserves existing comments and formatting. A save is
+entries with `tool` (one name or a list of names) and, depending on the tool,
+`rule` and `name`. Saving a grant appends a new entry, or — when an entry has
+the same stored attributes — adds the tool to that entry, whose `tool` then
+becomes a list; comments and the formatting of the touched entry and of all
+other entries are preserved. A save is
 refused when the file changed on disk since it was loaded (nothing is
-overwritten), when it would be created inside the Ylva home, or when the file is
-malformed. A new file is created with mode `0600`; a missing workspace `.ylva`
+overwritten), when it would be created inside the Ylva home, when the file is
+malformed, or when its `grants` are not an array of tables (for example inline
+tables, whose entries load but cannot be saved into). A new file is created with
+mode `0600`; a missing workspace `.ylva`
 directory is created and reported. The file is part of the workspace trust
 fingerprint, so a saved grant requires `ylva trust` before the next start.
 If the write fails after the entry may have been published, the error says the

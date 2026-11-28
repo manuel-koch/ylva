@@ -134,6 +134,48 @@ fn write_grants(fixture: &Fixture, contents: &str) {
 
 const BASH_GRANT: &str = "[[grants]]\ntool = \"bash\"\nrule = \"make test\"\n";
 
+/// The list form of a grant entry: one rule shared by two tools.
+const LIST_GRANT: &str = "[[grants]]\ntool = [\"read\", \"edit\"]\nrule = \"./notes.md\"\n";
+
+#[test]
+fn a_list_form_grant_is_trust_covered_and_ignored_without_workspace_grants() {
+    let fixture = Fixture::new();
+    write_grants(&fixture, LIST_GRANT);
+    let stderr = fixture.run_prompt();
+    assert!(
+        stderr.contains("is not trusted") && stderr.contains("never trusted"),
+        "{stderr}"
+    );
+
+    assert!(fixture.run(&["trust"]).status.success());
+    assert!(
+        fixture.run_prompt().contains("references engine 'missing'"),
+        "a trusted list-form grants file must not block startup"
+    );
+
+    // A formatting-only re-spelling of the same list keeps the trust.
+    write_grants(
+        &fixture,
+        "# comment\n[[grants]]\n  tool = [\n    \"read\",\n    \"edit\",\n  ]\n  rule = \"./notes.md\"\n",
+    );
+    assert!(!fixture.run_prompt().contains("is not trusted"));
+
+    // A malformed list is still a startup error when the file is trusted,
+    // exactly like other malformed content, and `--no-workspace-grants` makes
+    // Ylva ignore the file.
+    write_grants(&fixture, "[[grants]]\ntool = []\nrule = \"./notes.md\"\n");
+    assert!(fixture.run(&["trust"]).status.success());
+    let stderr = fixture.run_prompt();
+    assert!(stderr.contains("grants.toml"), "{stderr}");
+    assert!(!stderr.contains("references engine 'missing'"), "{stderr}");
+    let output = fixture.run(&["--no-tui", "--no-workspace-grants", "--prompt", "hi"]);
+    assert!(
+        stderr_of(&output).contains("references engine 'missing'"),
+        "{}",
+        stderr_of(&output)
+    );
+}
+
 #[test]
 fn a_changed_grants_file_needs_trust_again_but_comment_edits_do_not() {
     let fixture = Fixture::new();

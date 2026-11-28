@@ -725,6 +725,15 @@ See [persistence](./persistence.md) for on-disk contracts.
   narrow terminals get compact labels.
 - `grants.toml` is trust-covered and compared as parsed TOML; saving changes the
   fingerprint on purpose so a hostile edit cannot ride along.
+- A `[[grants]]` entry may name several tools (`tool = ["read", "edit"]`); the
+  store expands it into one `Grant` per tool and de-duplicates identical
+  `(tool, matcher)` grants, because evaluation and the logged reference stay
+  per-tool. Saving merges into the entry with the same stored attributes
+  instead of appending a duplicate. The merge copies the old `tool` value's
+  decor onto the new array before replacing it: the `toml_edit` value and
+  `Table::insert` APIs drop a same-line comment otherwise. An entry that
+  already holds a list is extended in place, so its own style survives and a
+  list is never collapsed back to a scalar.
 
 ## Subagent delegation internals
 

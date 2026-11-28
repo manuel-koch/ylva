@@ -333,12 +333,13 @@ impl RunState {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let mut added_to_existing_entry = false;
             for (saved, (grant, _)) in validated
                 .iter()
                 .filter(|(_, scope)| *scope == GrantScope::Persistent)
                 .enumerate()
             {
-                grant_state.add_persistent(grant.clone()).map_err(|error| {
+                let outcome = grant_state.add_persistent(grant.clone()).map_err(|error| {
                     let mut reason = error.to_string();
                     if saved > 0 {
                         reason.push_str(&format!(" ({saved} grant(s) were already saved)"));
@@ -348,6 +349,7 @@ impl RunState {
                         matches!(error, GrantStoreError::ExternalEdit { .. }),
                     )
                 })?;
+                added_to_existing_entry |= outcome.added_to_existing_entry;
             }
             for (grant, _) in validated
                 .iter()
@@ -357,11 +359,19 @@ impl RunState {
             }
             let mut texts = Vec::new();
             if has_persistent {
-                texts.push(format!(
-                    "Saved grant {} to grants.toml. The changed file needs `ylva trust` before \
-                     the next start.",
-                    describe(GrantScope::Persistent)
-                ));
+                texts.push(if added_to_existing_entry {
+                    format!(
+                        "Added {} to the existing entry in grants.toml. The changed file needs \
+                         `ylva trust` before the next start.",
+                        describe(GrantScope::Persistent)
+                    )
+                } else {
+                    format!(
+                        "Saved grant {} to grants.toml. The changed file needs `ylva trust` before \
+                         the next start.",
+                        describe(GrantScope::Persistent)
+                    )
+                });
             }
             if validated
                 .iter()

@@ -174,7 +174,7 @@ impl GrantState {
         let store = inner.store.as_mut().ok_or_else(|| {
             GrantStoreError::Unavailable("no workspace profile directory is available".into())
         })?;
-        let outcome = store.append(&grant)?;
+        let outcome = store.save_grant(&grant)?;
         if !inner.persistent.contains(&grant) {
             inner.persistent.push(grant);
         }

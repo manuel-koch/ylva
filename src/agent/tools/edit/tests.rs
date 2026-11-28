@@ -597,9 +597,9 @@ fn edit_call_discloses_canonical_path_for_an_outside_symlink() {
         .tempdir()
         .expect("tempdir");
     let outside = tempfile::TempDir::new().expect("outside tempdir");
-    let target = outside.path().join("kdbx-vault-sync.sh");
+    let target = outside.path().join("sync.sh");
     std::fs::write(&target, "hello\n").expect("seed target");
-    let link = workspace.path().join("kdbx-vault-sync.sh");
+    let link = workspace.path().join("sync.sh");
     std::os::unix::fs::symlink(&target, &link).expect("plant symlink");
 
     let args = make_args_search_replace(link.to_str().unwrap(), "hello", "hi");

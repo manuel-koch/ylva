@@ -28,13 +28,13 @@ fn appends_canonical_path_when_supplied_path_is_a_symlink() {
     {
         let workspace = visible_temporary_directory();
         let outside = tempfile::TempDir::new().expect("outside tempdir");
-        let target = outside.path().join("kdbx-vault-sync.sh");
+        let target = outside.path().join("sync.sh");
         std::fs::write(&target, "x").expect("seed target");
-        let link = workspace.path().join("kdbx-vault-sync.sh");
+        let link = workspace.path().join("sync.sh");
         std::os::unix::fs::symlink(&target, &link).expect("symlink");
 
         let resolved = crate::sandbox::SandboxContext::canonicalize_best_effort(&link);
-        let supplied = "kdbx-vault-sync.sh";
+        let supplied = "sync.sh";
         let title_arguments = canonical_path_title_arguments(
             vec![("path".to_string(), serde_json::json!(supplied))],
             supplied,

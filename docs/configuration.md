@@ -1171,7 +1171,8 @@ When `[web_fetch]` is absent, its backend defaults to `"native"`.
 Grants are reusable approvals created from the approval footer (see
 [features](features.md#tool-approval-grants)). They only satisfy ordinary
 approval requests and never override sandbox denials
-([ADR-0005](architecture-design-records/0005-keep-tool-approval-grants-separate-from-sandbox-rules.md)).
+([ADR-0005](architecture-design-records/0005-keep-tool-approval-grants-separate-from-sandbox-rules.md),
+[ADR-0006](architecture-design-records/0006-allow-several-tools-per-grants-toml-entry-and-merge-on-save.md)).
 Persistent grants live in
 `<workspace-root>/.ylva/profiles/<profile-name>/grants.toml`; a malformed file
 is a startup error, and `--no-workspace-grants` skips loading and saving it.
@@ -1188,6 +1189,10 @@ tool = "write"
 rule = "./notes/todo.md"
 
 [[grants]]
+tool = ["read", "edit", "search"]
+rule = "/Users/me/projects/example/tools/sync.sh"
+
+[[grants]]
 tool = "web_fetch"
 rule = "https://docs.example:443"
 
@@ -1199,6 +1204,14 @@ rule = "./.ylva/skills/release/SKILL.md"
 [[grants]]
 tool = "web_search"
 ```
+
+`tool` is either one tool name or a non-empty list of tool names that share the
+entry's `rule` (and `name`). All names of one entry must accept the same
+attributes, so `["read", "load_skill"]` and `["read", "web_search"]` are errors,
+as are an empty list (`tool = []`), a repeated name and an unknown name. A list
+entry behaves exactly like the equivalent set of single-tool entries; grants are
+matched in the written order of the entries and, inside one entry, of the tool
+names, and duplicates are ignored.
 
 - `read`, `write`, `edit`, `search`, `glob`: `rule` is a path glob matched
   against the resolved path; `./` anchors it at the workspace root.

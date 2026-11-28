@@ -15,16 +15,20 @@
 //! Persistent grants: `<workspace-root>/.ylva/profiles/<profile>/grants.toml`.
 //!
 //! The file holds `[[grants]]` entries (`tool`, `rule`, and `name` for
-//! `load_skill`). It is covered by workspace trust (ADR 0003) and loaded only
-//! from the workspace. Saving preserves unrelated entries and comments,
-//! refuses to overwrite an edit made behind Ylva's back, and publishes
-//! atomically with owner-only permissions for new files.
+//! `load_skill`). `tool` is one tool name or a list of tool names that share
+//! the entry's attributes. It is covered by workspace trust (ADR 0003) and
+//! loaded only from the workspace. Saving adds the tool to the matching entry
+//! or appends a new one, preserves unrelated entries and comments, refuses to
+//! overwrite an edit made behind Ylva's back, and publishes atomically with
+//! owner-only permissions for new files.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::Deserialize;
-use toml_edit::{value, ArrayOfTables, DocumentMut, Item, Table};
+use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use super::{Grant, GrantError, GrantTool};
 use crate::home_relative_path::display_path;
@@ -91,12 +95,64 @@ pub struct SaveOutcome {
     pub marker_created: bool,
     /// The identical entry was already in the file; nothing was written.
     pub already_present: bool,
+    /// An existing entry with the same attributes gained the tool instead of
+    /// a new entry being appended.
+    pub added_to_existing_entry: bool,
+}
+
+/// The `tool` attribute of one `[[grants]]` entry: a single name or a list of
+/// names that all share the entry's other attributes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToolNames(Vec<String>);
+
+impl ToolNames {
+    /// The names in written order; a single name is a one-element list.
+    fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolNames {
+    fn deserialize<D>(deserializer: D) -> Result<ToolNames, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ToolNamesVisitor;
+
+        impl<'de> Visitor<'de> for ToolNamesVisitor {
+            type Value = ToolNames;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tool name or a list of tool names")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<ToolNames, E>
+            where
+                E: de::Error,
+            {
+                Ok(ToolNames(vec![name.to_string()]))
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<ToolNames, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut names = Vec::new();
+                while let Some(name) = sequence.next_element::<String>()? {
+                    names.push(name);
+                }
+                Ok(ToolNames(names))
+            }
+        }
+
+        deserializer.deserialize_any(ToolNamesVisitor)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredGrant {
-    tool: String,
+    tool: ToolNames,
     name: Option<String>,
     rule: Option<String>,
 }
@@ -110,23 +166,58 @@ struct StoredGrantsFile {
 
 /// Parse and validate the contents of a grants file.
 pub(super) fn parse_grants(contents: &str, path: &Path) -> Result<Vec<Grant>, GrantStoreError> {
+    Ok(parse_grants_with_origin(contents, path)?
+        .into_iter()
+        .map(|(_index, grant)| grant)
+        .collect())
+}
+
+/// Parse and validate the contents of a grants file, keeping the index of the
+/// `[[grants]]` entry each grant came from. An entry naming several tools
+/// expands to one grant per tool in written order, and identical grants are
+/// de-duplicated keeping the first occurrence.
+fn parse_grants_with_origin(
+    contents: &str,
+    path: &Path,
+) -> Result<Vec<(usize, Grant)>, GrantStoreError> {
     let malformed = |reason: String| GrantStoreError::Malformed {
         path: path.to_path_buf(),
         reason,
     };
     let file: StoredGrantsFile =
         toml::from_str(contents).map_err(|error| malformed(error.to_string()))?;
-    file.grants
-        .iter()
-        .enumerate()
-        .map(|(index, stored)| {
-            let tool = GrantTool::from_name(&stored.tool).ok_or_else(|| {
-                malformed(format!("grants[{index}]: unknown tool '{}'", stored.tool))
-            })?;
-            Grant::from_stored(tool, stored.name.as_deref(), stored.rule.as_deref())
-                .map_err(|GrantError(reason)| malformed(format!("grants[{index}]: {reason}")))
-        })
-        .collect()
+    let mut grants: Vec<(usize, Grant)> = Vec::new();
+    for (index, stored) in file.grants.iter().enumerate() {
+        let names = stored.tool.as_slice();
+        if names.is_empty() {
+            return Err(malformed(format!(
+                "grants[{index}]: 'tool' must name at least one tool"
+            )));
+        }
+        for (position, name) in names.iter().enumerate() {
+            if names[..position].contains(name) {
+                return Err(malformed(format!(
+                    "grants[{index}]: 'tool' names '{name}' twice"
+                )));
+            }
+        }
+        for name in names {
+            let tool = GrantTool::from_name(name)
+                .ok_or_else(|| malformed(format!("grants[{index}]: unknown tool '{name}'")))?;
+            let grant = Grant::from_stored(tool, stored.name.as_deref(), stored.rule.as_deref())
+                .map_err(|GrantError(reason)| {
+                    malformed(if names.len() > 1 {
+                        format!("grants[{index}]: tool '{name}': {reason}")
+                    } else {
+                        format!("grants[{index}]: {reason}")
+                    })
+                })?;
+            if !grants.iter().any(|(_entry, existing)| existing == &grant) {
+                grants.push((index, grant));
+            }
+        }
+    }
+    Ok(grants)
 }
 
 /// Writer for one profile's workspace `grants.toml`.
@@ -227,8 +318,9 @@ impl GrantStore {
         Ok(())
     }
 
-    /// Append `grant` as a `[[grants]]` entry.
-    pub fn append(&mut self, grant: &Grant) -> Result<SaveOutcome, GrantStoreError> {
+    /// Save `grant`: add its tool to the `[[grants]]` entry whose attributes
+    /// are identical to the grant's, or append a new entry.
+    pub fn save_grant(&mut self, grant: &Grant) -> Result<SaveOutcome, GrantStoreError> {
         if let Some(refusal) = self.refusal() {
             return Err(refusal);
         }
@@ -242,12 +334,16 @@ impl GrantStore {
             .as_deref()
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
             .unwrap_or_default();
-        let existing_grants = parse_grants(&existing_text, &self.path)?;
-        if existing_grants.contains(grant) {
+        let existing_grants = parse_grants_with_origin(&existing_text, &self.path)?;
+        if existing_grants
+            .iter()
+            .any(|(_index, existing)| existing == grant)
+        {
             return Ok(SaveOutcome {
                 path: self.path.clone(),
                 marker_created: false,
                 already_present: true,
+                added_to_existing_entry: false,
             });
         }
         let malformed = |error: toml_edit::TomlError| GrantStoreError::Malformed {
@@ -263,15 +359,17 @@ impl GrantStore {
                 path: self.path.clone(),
                 reason: "`grants` must be an array of tables".to_string(),
             })?;
-        let mut entry = Table::new();
-        entry["tool"] = value(grant.tool.name());
-        if let Some(name) = grant.stored_name() {
-            entry["name"] = value(name);
-        }
-        if let Some(rule) = grant.stored_rule() {
-            entry["rule"] = value(rule);
-        }
-        array.push(entry);
+        let added_to_existing_entry = match merge_target_entry(array, &existing_grants, grant) {
+            Some(index) => {
+                let entry = array.get_mut(index).expect("index from the parsed entries");
+                add_tool_to_entry(entry, grant);
+                true
+            }
+            None => {
+                array.push(new_entry(grant));
+                false
+            }
+        };
         let serialized = document.to_string().into_bytes();
 
         let marker_created = self.marker_to_create().is_some();
@@ -286,6 +384,7 @@ impl GrantStore {
                     path: self.path.clone(),
                     marker_created,
                     already_present: false,
+                    added_to_existing_entry,
                 })
             }
             Err(source) => {
@@ -306,6 +405,85 @@ impl GrantStore {
             }
         }
     }
+}
+
+/// The `[[grants]]` entry a new `grant` belongs into: the first entry whose
+/// stored attributes are identical (preferring one that already holds a list),
+/// otherwise the first single-tool entry. `None` when a new entry is needed.
+///
+/// Only entries that expand to `grant`'s matcher kind and stored attributes
+/// qualify; an entry whose rule merely *covers* the new grant is never
+/// extended, and a path rule never merges into a command rule with the same
+/// text.
+fn merge_target_entry(
+    entries: &ArrayOfTables,
+    existing: &[(usize, Grant)],
+    grant: &Grant,
+) -> Option<usize> {
+    let matches = |entry: &(usize, Grant)| entry_matches_grant(&entry.1, grant);
+    let is_list = |entry: &(usize, Grant)| {
+        entries
+            .get(entry.0)
+            .and_then(|table| table.get("tool"))
+            .is_some_and(Item::is_array)
+    };
+    existing
+        .iter()
+        .filter(|entry| matches(entry))
+        .find(|entry| is_list(entry))
+        .or_else(|| existing.iter().find(|entry| matches(entry)))
+        .map(|(index, _grant)| *index)
+}
+
+/// Whether a stored entry describes the same matcher kind and stored
+/// attributes as `grant` (the rule text as stored, and the skill name).
+fn entry_matches_grant(existing: &Grant, grant: &Grant) -> bool {
+    existing.stored_name() == grant.stored_name()
+        && existing.stored_rule() == grant.stored_rule()
+        && std::mem::discriminant(&existing.matcher) == std::mem::discriminant(&grant.matcher)
+}
+
+/// A fresh `[[grants]]` entry for `grant`.
+fn new_entry(grant: &Grant) -> Table {
+    let mut entry = Table::new();
+    entry["tool"] = value(grant.tool.name());
+    if let Some(name) = grant.stored_name() {
+        entry["name"] = value(name);
+    }
+    if let Some(rule) = grant.stored_rule() {
+        entry["rule"] = value(rule);
+    }
+    entry
+}
+
+/// Add `grant`'s tool to the existing `entry`, keeping the entry's decor.
+///
+/// A scalar `tool` keeps its value decor (a same-line comment would be lost
+/// otherwise), and an existing list is extended in place so its own style and
+/// trailing comma survive.
+fn add_tool_to_entry(entry: &mut Table, grant: &Grant) {
+    let Some(existing) = entry.get_mut("tool") else {
+        return;
+    };
+    if let Some(array) = existing.as_array_mut() {
+        array.push(grant.tool.name());
+        return;
+    }
+    let old_decor = existing
+        .as_value()
+        .map(|old| old.decor().clone())
+        .unwrap_or_default();
+    let mut array = Array::new();
+    for name in existing
+        .as_str()
+        .into_iter()
+        .chain(std::iter::once(grant.tool.name()))
+    {
+        array.push(name);
+    }
+    let mut replacement = Value::Array(array);
+    *replacement.decor_mut() = old_decor;
+    *existing = Item::Value(replacement);
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, GrantStoreError> {
@@ -347,6 +525,21 @@ mod tests {
         Grant::from_stored(GrantTool::Read, None, Some("./src/main.rs")).unwrap()
     }
 
+    /// Write `contents` as the profile's grants file and read it back.
+    fn load_grants(root: &Path, contents: &str) -> Result<Vec<Grant>, GrantStoreError> {
+        let path = GrantStore::grants_path(root, "default");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+        GrantStore::load(root, "default", None).map(|(_store, grants)| grants)
+    }
+
+    fn malformed_reason(root: &Path, contents: &str) -> String {
+        match load_grants(root, contents) {
+            Err(GrantStoreError::Malformed { reason, .. }) => reason,
+            other => panic!("expected a malformed file, got {other:?}"),
+        }
+    }
+
     #[test]
     fn missing_file_means_no_grants() {
         let (_directory, root) = workspace();
@@ -371,6 +564,93 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_list_entry_expands_to_one_grant_per_tool_in_written_order() {
+        let (_directory, root) = workspace();
+        let grants = load_grants(
+            &root,
+            "[[grants]]\ntool = [\"read\", \"edit\", \"search\"]\nrule = \"./tools/sync.sh\"\n\n\
+             [[grants]]\ntool = \"read\"\nrule = \"./other.sh\"\n",
+        )
+        .unwrap();
+        let tools: Vec<GrantTool> = grants.iter().map(|grant| grant.tool).collect();
+        assert_eq!(
+            tools,
+            vec![
+                GrantTool::Read,
+                GrantTool::Edit,
+                GrantTool::Search,
+                GrantTool::Read
+            ]
+        );
+        assert_eq!(grants[0].stored_rule().as_deref(), Some("./tools/sync.sh"));
+        assert_eq!(grants[2].stored_rule().as_deref(), Some("./tools/sync.sh"));
+        assert_eq!(grants[3].stored_rule().as_deref(), Some("./other.sh"));
+    }
+
+    #[test]
+    fn a_one_element_list_loads_like_a_scalar() {
+        let (_directory, root) = workspace();
+        let listed = load_grants(&root, "[[grants]]\ntool = [\"read\"]\nrule = \"./a\"\n").unwrap();
+        let (_directory, scalar_root) = workspace();
+        let scalar = load_grants(
+            &scalar_root,
+            "[[grants]]\ntool = \"read\"\nrule = \"./a\"\n",
+        )
+        .unwrap();
+        assert_eq!(listed, scalar);
+    }
+
+    #[test]
+    fn identical_grants_from_several_entries_collapse_to_one() {
+        let (_directory, root) = workspace();
+        let grants = load_grants(
+            &root,
+            "[[grants]]\ntool = [\"read\", \"edit\"]\nrule = \"./a\"\n\n\
+             [[grants]]\ntool = \"read\"\nrule = \"./a\"\n",
+        )
+        .unwrap();
+        assert_eq!(grants.len(), 2);
+        assert_eq!(grants[0].tool, GrantTool::Read);
+        assert_eq!(grants[1].tool, GrantTool::Edit);
+    }
+
+    #[test]
+    fn tool_list_errors_name_the_entry_and_the_offending_tool() {
+        let (_directory, root) = workspace();
+        assert_eq!(
+            malformed_reason(&root, "[[grants]]\ntool = []\nrule = \"./a\"\n"),
+            "grants[0]: 'tool' must name at least one tool"
+        );
+        assert_eq!(
+            malformed_reason(
+                &root,
+                "[[grants]]\ntool = \"web_search\"\n\n[[grants]]\ntool = [\"read\", \"read\"]\n"
+            ),
+            "grants[1]: 'tool' names 'read' twice"
+        );
+        assert_eq!(
+            malformed_reason(
+                &root,
+                "[[grants]]\ntool = [\"read\", \"nope\"]\nrule = \"./a\"\n"
+            ),
+            "grants[0]: unknown tool 'nope'"
+        );
+        let mixed = malformed_reason(
+            &root,
+            "[[grants]]\ntool = [\"read\", \"load_skill\"]\nrule = \"./a\"\n",
+        );
+        assert_eq!(
+            mixed,
+            "grants[0]: tool 'load_skill': a 'load_skill' grant requires 'name'"
+        );
+        let surplus = malformed_reason(
+            &root,
+            "[[grants]]\ntool = [\"read\", \"web_fetch\"]\nrule = \"./a\"\n",
+        );
+        assert!(surplus.contains("tool 'web_fetch'"), "{surplus}");
+    }
+
+    #[test]
     fn malformed_files_are_rejected_with_a_clear_error() {
         let (_directory, root) = workspace();
         let path = GrantStore::grants_path(&root, "default");
@@ -385,6 +665,12 @@ mod tests {
             "[[grants]]\ntool = \"load_skill\"\nrule = \"./a\"\n",
             "[[grants]]\ntool = \"bash\"\nrule = \"python3 -c x\"\n",
             "version = 1\n",
+            "[[grants]]\ntool = []\nrule = \"./a\"\n",
+            "[[grants]]\ntool = [\"read\", \"read\"]\nrule = \"./a\"\n",
+            "[[grants]]\ntool = [\"read\", \"web_search\"]\nrule = \"./a\"\n",
+            "[[grants]]\ntool = [\"read\", \"load_skill\"]\nrule = \"./a\"\n",
+            "[[grants]]\ntool = 5\nrule = \"./a\"\n",
+            "[[grants]]\ntool = [1]\nrule = \"./a\"\n",
         ] {
             std::fs::write(&path, contents).unwrap();
             let error = GrantStore::load(&root, "default", None).unwrap_err();
@@ -396,11 +682,11 @@ mod tests {
     }
 
     #[test]
-    fn append_creates_a_private_file_and_marker() {
+    fn save_grant_creates_a_private_file_and_marker() {
         let (_directory, root) = workspace();
         let (mut store, _grants) = GrantStore::load(&root, "default", None).unwrap();
         assert!(store.marker_to_create().is_some());
-        let outcome = store.append(&read_grant()).unwrap();
+        let outcome = store.save_grant(&read_grant()).unwrap();
         assert!(outcome.marker_created);
         let contents = std::fs::read_to_string(store.path()).unwrap();
         assert!(contents.contains("tool = \"read\""));
@@ -420,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn append_preserves_comments_unrelated_entries_and_permissions() {
+    fn save_grant_preserves_comments_unrelated_entries_and_permissions() {
         let (_directory, root) = workspace();
         let path = GrantStore::grants_path(&root, "default");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -435,7 +721,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
         let (mut store, _grants) = GrantStore::load(&root, "default", None).unwrap();
-        let outcome = store.append(&read_grant()).unwrap();
+        let outcome = store.save_grant(&read_grant()).unwrap();
         assert!(!outcome.marker_created);
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.starts_with("# my notes\n[[grants]]\ntool = \"web_search\" # trailing\n"));
@@ -451,11 +737,11 @@ mod tests {
     }
 
     #[test]
-    fn append_is_idempotent_for_an_identical_entry() {
+    fn save_grant_is_idempotent_for_an_identical_entry() {
         let (_directory, root) = workspace();
         let (mut store, _grants) = GrantStore::load(&root, "default", None).unwrap();
-        store.append(&read_grant()).unwrap();
-        let outcome = store.append(&read_grant()).unwrap();
+        store.save_grant(&read_grant()).unwrap();
+        let outcome = store.save_grant(&read_grant()).unwrap();
         assert!(outcome.already_present);
         let contents = std::fs::read_to_string(store.path()).unwrap();
         assert_eq!(contents.matches("[[grants]]").count(), 1);
@@ -465,11 +751,11 @@ mod tests {
     fn external_edits_are_never_overwritten() {
         let (_directory, root) = workspace();
         let (mut store, _grants) = GrantStore::load(&root, "default", None).unwrap();
-        store.append(&read_grant()).unwrap();
+        store.save_grant(&read_grant()).unwrap();
         let edited = "# edited\n".to_string() + &std::fs::read_to_string(store.path()).unwrap();
         std::fs::write(store.path(), &edited).unwrap();
         let error = store
-            .append(&Grant::from_stored(GrantTool::WebSearch, None, None).unwrap())
+            .save_grant(&Grant::from_stored(GrantTool::WebSearch, None, None).unwrap())
             .unwrap_err();
         assert!(
             matches!(error, GrantStoreError::ExternalEdit { .. }),
@@ -482,12 +768,12 @@ mod tests {
     fn reloading_the_snapshot_accepts_a_reviewed_edit_and_keeps_it() {
         let (_directory, root) = workspace();
         let (mut store, _grants) = GrantStore::load(&root, "default", None).unwrap();
-        store.append(&read_grant()).unwrap();
+        store.save_grant(&read_grant()).unwrap();
         let edited = "# edited\n".to_string() + &std::fs::read_to_string(store.path()).unwrap();
         std::fs::write(store.path(), &edited).unwrap();
         store.reload_snapshot().unwrap();
         store
-            .append(&Grant::from_stored(GrantTool::WebSearch, None, None).unwrap())
+            .save_grant(&Grant::from_stored(GrantTool::WebSearch, None, None).unwrap())
             .unwrap();
         let saved = std::fs::read_to_string(store.path()).unwrap();
         assert!(saved.starts_with("# edited"), "{saved}");
@@ -503,7 +789,7 @@ mod tests {
         std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
         std::fs::write(store.path(), "").unwrap();
         assert!(matches!(
-            store.append(&read_grant()),
+            store.save_grant(&read_grant()),
             Err(GrantStoreError::ExternalEdit { .. })
         ));
     }
@@ -514,7 +800,7 @@ mod tests {
         let home = root.join(YLVA_DIR_NAME);
         let (mut store, _grants) = GrantStore::load(&root, "default", Some(home)).unwrap();
         assert!(matches!(
-            store.append(&read_grant()),
+            store.save_grant(&read_grant()),
             Err(GrantStoreError::YlvaHome { .. })
         ));
         assert!(!root.join(YLVA_DIR_NAME).exists());
@@ -527,5 +813,150 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "broken [").unwrap();
         assert!(GrantStore::load(&root, "default", None).is_err());
+    }
+
+    /// Load a store over `contents`, save `grant` and return the outcome and
+    /// the file as it is afterwards.
+    fn save_into(root: &Path, contents: &str, grant: &Grant) -> (SaveOutcome, String) {
+        let path = GrantStore::grants_path(root, "default");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+        let (mut store, _grants) = GrantStore::load(root, "default", None).unwrap();
+        let outcome = store.save_grant(grant).unwrap();
+        (outcome, std::fs::read_to_string(&path).unwrap())
+    }
+
+    fn grant(tool: GrantTool, rule: &str) -> Grant {
+        Grant::from_stored(tool, None, Some(rule)).unwrap()
+    }
+
+    #[test]
+    fn saving_a_grant_of_the_same_rule_extends_the_existing_entry() {
+        let (_directory, root) = workspace();
+        let (outcome, contents) = save_into(
+            &root,
+            "[[grants]]\ntool = \"read\"\nrule = \"./src/main.rs\"\n",
+            &grant(GrantTool::Edit, "./src/main.rs"),
+        );
+        assert!(outcome.added_to_existing_entry);
+        assert!(!outcome.already_present);
+        assert_eq!(
+            contents,
+            "[[grants]]\ntool = [\"read\", \"edit\"]\nrule = \"./src/main.rs\"\n"
+        );
+    }
+
+    #[test]
+    fn saving_prefers_an_existing_list_entry_over_a_single_tool_entry() {
+        let (_directory, root) = workspace();
+        let (_outcome, contents) = save_into(
+            &root,
+            "[[grants]]\ntool = \"read\"\nrule = \"./a\"\n\n\
+             [[grants]]\ntool = [\"read\", \"search\"]\nrule = \"./a\"\n",
+            &grant(GrantTool::Edit, "./a"),
+        );
+        assert_eq!(
+            contents,
+            "[[grants]]\ntool = \"read\"\nrule = \"./a\"\n\n\
+             [[grants]]\ntool = [\"read\", \"search\", \"edit\"]\nrule = \"./a\"\n"
+        );
+    }
+
+    #[test]
+    fn saving_a_covered_tool_changes_nothing() {
+        let (_directory, root) = workspace();
+        let contents = "[[grants]]\ntool = [\"read\", \"edit\"]\nrule = \"./a\"\n";
+        let (outcome, saved) = save_into(&root, contents, &grant(GrantTool::Read, "./a"));
+        assert!(outcome.already_present);
+        assert!(!outcome.added_to_existing_entry);
+        assert_eq!(saved, contents);
+    }
+
+    #[test]
+    fn a_wider_or_narrower_rule_appends_a_new_entry() {
+        let (_directory, root) = workspace();
+        for other in ["./src/**/*", "./src/main.rs"] {
+            let (outcome, contents) = save_into(
+                &root,
+                "[[grants]]\ntool = \"read\"\nrule = \"./*\"\n",
+                &grant(GrantTool::Read, other),
+            );
+            assert!(!outcome.added_to_existing_entry);
+            assert_eq!(contents.matches("[[grants]]").count(), 2, "{contents}");
+            assert!(
+                contents.contains(&format!("rule = \"{other}\"")),
+                "{contents}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_rule_never_merges_with_a_path_rule_of_the_same_text() {
+        let (_directory, root) = workspace();
+        let (outcome, contents) = save_into(
+            &root,
+            "[[grants]]\ntool = \"bash\"\nrule = \"./a\"\n",
+            &grant(GrantTool::Read, "./a"),
+        );
+        assert!(!outcome.added_to_existing_entry);
+        assert_eq!(contents.matches("[[grants]]").count(), 2, "{contents}");
+    }
+
+    #[test]
+    fn merging_keeps_comments_and_the_entry_style() {
+        let (_directory, root) = workspace();
+        let (outcome, contents) = save_into(
+            &root,
+            "# my notes\n[[grants]]\ntool = \"web_search\" # untouched\n\n\
+             # above the entry\n[[grants]]\ntool = \"read\" # same line\nrule = \"./a\"\n",
+            &grant(GrantTool::Edit, "./a"),
+        );
+        assert!(outcome.added_to_existing_entry, "{contents}");
+        assert!(
+            contents.contains("# above the entry\n[[grants]]"),
+            "{contents}"
+        );
+        assert!(
+            contents.contains("tool = [\"read\", \"edit\"] # same line"),
+            "{contents}"
+        );
+        assert!(
+            contents.starts_with("# my notes\n[[grants]]\ntool = \"web_search\" # untouched\n"),
+            "{contents}"
+        );
+    }
+
+    #[test]
+    fn merging_keeps_the_style_of_an_existing_list() {
+        let (_directory, root) = workspace();
+        let (outcome, contents) = save_into(
+            &root,
+            "[[grants]]\ntool = [ \"read\", \"search\", ]\nrule = \"./a\"\n",
+            &grant(GrantTool::Edit, "./a"),
+        );
+        assert!(outcome.added_to_existing_entry, "{contents}");
+        assert_eq!(
+            contents,
+            "[[grants]]\ntool = [ \"read\", \"search\", \"edit\", ]\nrule = \"./a\"\n"
+        );
+    }
+
+    #[test]
+    fn saving_against_inline_table_grants_is_refused() {
+        let (_directory, root) = workspace();
+        let path = GrantStore::grants_path(&root, "default");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "grants = [{ tool = \"read\", rule = \"./a\" }]\n").unwrap();
+        let (mut store, grants) = GrantStore::load(&root, "default", None).unwrap();
+        assert_eq!(grants.len(), 1);
+        let error = store
+            .save_grant(&grant(GrantTool::Edit, "./a"))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("`grants` must be an array of tables"),
+            "{error}"
+        );
     }
 }

@@ -85,3 +85,11 @@ Chosen option: **Separate grant store evaluated after the policy verdict**
 
 * Good, because it is simple and leaves no files behind.
 * Bad, because repeated prompts return in every new session.
+
+## Links
+
+* [ADR-0003](./0003-trust-workspace-configuration-by-content-hash.md) covers the
+  workspace trust of `grants.toml`.
+* [ADR-0006](./0006-allow-several-tools-per-grants-toml-entry-and-merge-on-save.md)
+  extends the file's syntax and the save path; the location, trust coverage and
+  evaluation order recorded here stay in force.

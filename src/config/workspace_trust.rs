@@ -437,6 +437,52 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_list_entry_is_covered_and_needs_approval_per_tool_name() {
+        let fixture = fixture();
+        let grants = fixture.workspace.join(".ylva/profiles/work/grants.toml");
+        write(
+            &grants,
+            "[[grants]]\ntool = [\"read\", \"edit\"]\nrule = \"./a\"\n",
+        );
+        assert_eq!(status(&fixture), WorkspaceTrust::Untrusted);
+        trust_workspace(&fixture.home, &fixture.workspace, "work").expect("trust");
+
+        write(
+            &grants,
+            "# same rule, other spelling\n[[grants]]\n  tool = [\n    \"read\",\n    \"edit\",\n  ]\n  rule = \"./a\"\n",
+        );
+        assert_eq!(status(&fixture), WorkspaceTrust::Trusted);
+
+        write(
+            &grants,
+            "[[grants]]\ntool = [\"read\", \"edit\", \"search\"]\nrule = \"./a\"\n",
+        );
+        assert_eq!(status(&fixture), WorkspaceTrust::Changed);
+
+        write(
+            &grants,
+            "[[grants]]\ntool = [\"read\", \"write\"]\nrule = \"./a\"\n",
+        );
+        assert_eq!(status(&fixture), WorkspaceTrust::Changed);
+    }
+
+    #[test]
+    fn a_malformed_grants_file_stays_covered_by_the_trust_check() {
+        let fixture = fixture();
+        let grants = fixture.workspace.join(".ylva/profiles/work/grants.toml");
+        write(&grants, "[[grants]]\ntool = \"web_search\"\n");
+        trust_workspace(&fixture.home, &fixture.workspace, "work").expect("trust");
+
+        for contents in [
+            "[[grants]]\ntool = []\nrule = \"./a\"\n",
+            "[[grants]]\ntool = 5\nrule = \"./a\"\n",
+        ] {
+            write(&grants, contents);
+            assert_eq!(status(&fixture), WorkspaceTrust::Changed, "{contents}");
+        }
+    }
+
+    #[test]
     fn formatting_only_changes_keep_the_trust() {
         let fixture = fixture();
         let config = fixture.workspace.join(".ylva/profiles/work/config.toml");
