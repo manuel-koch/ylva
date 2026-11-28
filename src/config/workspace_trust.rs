@@ -58,6 +58,8 @@ pub(crate) enum WorkspaceTrust {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WorkspaceTrustError {
+    #[error(transparent)]
+    InvalidGrants(#[from] crate::grants::GrantStoreError),
     #[error("cannot read {}: {source}", display_path(path))]
     Unreadable {
         path: PathBuf,
@@ -235,13 +237,20 @@ fn normalize_dotenv(contents: &[u8]) -> Option<String> {
 }
 
 /// SHA-256 over the relative path and content of every covered file.
-fn fingerprint(workspace_root: &Path, files: &[PathBuf]) -> Result<String, WorkspaceTrustError> {
+fn fingerprint(
+    workspace_root: &Path,
+    files: &[PathBuf],
+    grants_to_validate: Option<&Path>,
+) -> Result<String, WorkspaceTrustError> {
     let mut hasher = Sha256::new();
     for path in files {
         let contents = std::fs::read(path).map_err(|source| WorkspaceTrustError::Unreadable {
             path: path.clone(),
             source,
         })?;
+        if grants_to_validate == Some(path.as_path()) {
+            crate::grants::parse_grants(&String::from_utf8_lossy(&contents), path)?;
+        }
         let contents = normalized_contents(path, contents);
         let relative = path.strip_prefix(workspace_root).unwrap_or(path);
         hasher.update(relative.display().to_string().as_bytes());
@@ -262,7 +271,7 @@ pub(crate) fn workspace_trust(
     if files.is_empty() {
         return Ok(WorkspaceTrust::NoConfiguration);
     }
-    let current = fingerprint(workspace_root, &files)?;
+    let current = fingerprint(workspace_root, &files, None)?;
     let store = TrustStore::load(&trust_store_path(ylva_home))?;
     let approved = store
         .workspaces
@@ -286,7 +295,8 @@ pub(crate) fn trust_workspace(
     if files.is_empty() {
         return Ok(files);
     }
-    let digest = fingerprint(workspace_root, &files)?;
+    let grants_path = crate::grants::GrantStore::grants_path(workspace_root, profile_name);
+    let digest = fingerprint(workspace_root, &files, Some(&grants_path))?;
     let store_path = trust_store_path(ylva_home);
     let mut store = TrustStore::load(&store_path)?;
     store

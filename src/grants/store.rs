@@ -165,7 +165,7 @@ struct StoredGrantsFile {
 }
 
 /// Parse and validate the contents of a grants file.
-pub(super) fn parse_grants(contents: &str, path: &Path) -> Result<Vec<Grant>, GrantStoreError> {
+pub(crate) fn parse_grants(contents: &str, path: &Path) -> Result<Vec<Grant>, GrantStoreError> {
     Ok(parse_grants_with_origin(contents, path)?
         .into_iter()
         .map(|(_index, grant)| grant)

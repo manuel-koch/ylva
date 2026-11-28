@@ -1403,8 +1403,8 @@ for scope, environment, and `PATH` setup.
 ### Workspace configuration trust
 
 Workspace profile configuration (`config.toml`, `.env`, `grants.toml`, `.ylva/agents/**`) blocks
-startup until `ylva trust` approved its exact content; edits revoke the
-approval. See [workspace trust](configuration.md#workspace-trust)
+startup until approved with `ylva trust`; effective changes require reapproval. Trust validates
+grants before recording approval. See [workspace trust](configuration.md#workspace-trust)
 and the [trust command](cli-options.md#trust-command).
 
 ### Tool-approval grants

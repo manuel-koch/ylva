@@ -44,6 +44,7 @@ pub use origin_rule::OriginRule;
 pub use path_rule::PathRule;
 pub use proposal::{describe_grant, grant_warnings, propose_grants, validate_draft, GrantProposal};
 pub use state::{GrantDecision, GrantState, SharedGrantState};
+pub(crate) use store::parse_grants;
 pub use store::{GrantStore, GrantStoreError, SaveOutcome, GRANTS_FILE_NAME};
 pub use subject::{CommandStatement, CommandSubject, CommandToken, GrantSubject, GrantSubjects};
 

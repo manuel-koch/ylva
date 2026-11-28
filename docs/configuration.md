@@ -179,11 +179,19 @@ The approval covers, for the selected profile:
   formatting do not count; see [tool-approval grants](#tool-approval-grants))
 - every file below `<workspace-root>/.ylva/agents/`
 
-Review those files, then run `ylva trust` (with `--profile <name>` for a
-non-default profile) inside the workspace. Until then, and again after any
-change, Ylva refuses to start in that workspace and says why; it does not fall
-back to the home profile. Commands that load no profile (`--version`, `init`,
-`session`, `skill`, `profile`, `connect`, `trust`) keep working.
+Review those files, then run `ylva trust` (or `ylva --profile <name> trust`
+for a non-default profile) inside the workspace. Before recording trust, the
+command validates the selected profile's workspace `grants.toml`, if present,
+including its tool-specific semantic rules. Invalid or unreadable grants make
+trust fail without recording a new approval; fix the file and retry. Validation
+is still required when using `--no-workspace-grants`: that flag disables loading
+and saving persistent grants during a run, not their coverage or validation
+when establishing trust.
+
+Until approved, and again after any effective change, Ylva refuses to start in
+that workspace and says why; it does not fall back to the home profile. Commands
+that load no profile (`--version`, `init`, `session`, `skill`, `profile`,
+`connect`, `trust`) keep working.
 `config.toml` and `.env` are compared by
 effective content, so comments, whitespace, quoting and ordering changes keep
 the approval; any other change requires `ylva trust` again. `ylva init --workspace`,
@@ -1174,9 +1182,11 @@ approval requests and never override sandbox denials
 ([ADR-0005](architecture-design-records/0005-keep-tool-approval-grants-separate-from-sandbox-rules.md),
 [ADR-0006](architecture-design-records/0006-allow-several-tools-per-grants-toml-entry-and-merge-on-save.md)).
 Persistent grants live in
-`<workspace-root>/.ylva/profiles/<profile-name>/grants.toml`; a malformed file
-is a startup error, and `--no-workspace-grants` skips loading and saving it.
-Ylva refuses to create the file inside the Ylva home. New files are mode `0600`.
+`<workspace-root>/.ylva/profiles/<profile-name>/grants.toml`. A malformed or
+semantically invalid file is a startup error when grants are loaded.
+`--no-workspace-grants` skips loading and saving it during a run, but does not
+bypass [validation when establishing trust](#workspace-trust). Ylva refuses
+to create the file inside the Ylva home. New files are mode `0600`.
 Add the file to `.gitignore` yourself if it should stay private.
 
 ```toml

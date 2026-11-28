@@ -89,15 +89,11 @@ See [persistence](persistence.md) and
   process environment.
 - `AgentFactory` validates every agent type's explicit engine reference before
   store or CLI/TUI startup, also for environment-discovered engines.
-- Workspace trust lives in `config/workspace_trust.rs`: `covered_files` lists
-  the selected profile's workspace `config.toml`, `.env` and `.ylva/agents/**`;
-  the fingerprint hashes relative path plus content, with `config.toml`
-  (sorted TOML tables) and `.env` (sorted variables) normalized and unparsable
-  content hashed verbatim. `startup::profile::trusted_profile_workspace_root`
-  returns an error for an untrusted or changed workspace that ships covered
-  files, so `startup::run` aborts before loading anything; profile, `.env` and
-  profile-path loading use the returned root. Library `ProfileConfig::load*`
-  wrappers are ungated; only startup gates.
+- Workspace trust gates startup before loading workspace configuration; library
+  `ProfileConfig::load*` wrappers are ungated. Trust approval validates the
+  grants content being fingerprinted, while status checks still fingerprint
+  invalid content so changes cannot bypass review. See
+  [workspace trust](./configuration.md#workspace-trust) for the covered files.
 - `COMPACTION.md` resolves like `SOUL.md`. The summary request's code-owned
   framing marks message boundaries so source text is not mistaken for
   compaction instructions. Subagent report reduction is deterministic and

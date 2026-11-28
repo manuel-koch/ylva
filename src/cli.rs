@@ -234,8 +234,9 @@ pub enum CliCommand {
     ///
     /// Ylva refuses to start in a workspace whose configuration is not trusted.
     /// Trust applies to the selected profile only. Any later effective edit to its
-    /// config.toml or .env, or to a file under .ylva/agents (shared by all
-    /// profiles), revokes the trust. Review the files before trusting.
+    /// config.toml, .env, or grants.toml, or to a file under .ylva/agents
+    /// (shared by all profiles), requires reapproval. Review the files before
+    /// trusting. A present grants.toml must contain valid grants.
     Trust {
         /// Withdraw the trust instead of granting it
         #[arg(long)]

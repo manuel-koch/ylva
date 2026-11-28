@@ -89,8 +89,11 @@ pub fn run_trust_command(
             format!("Profile '{profile_name}' in {workspace_display} was not trusted")
         });
     }
-    let files = trust_workspace(&ylva_home, &workspace_root, profile_name)
-        .map_err(|error| error.to_string())?;
+    let files = trust_workspace(&ylva_home, &workspace_root, profile_name).map_err(|error| {
+        format!(
+            "could not establish trust for profile '{profile_name}'; resolve the problem and retry: {error}"
+        )
+    })?;
     if files.is_empty() {
         return Ok(format!(
             "Nothing to trust: {workspace_display} has no workspace configuration for profile '{profile_name}'"

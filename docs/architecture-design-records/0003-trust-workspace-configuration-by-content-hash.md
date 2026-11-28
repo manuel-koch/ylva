@@ -100,3 +100,9 @@ Keep today's behavior and print a notice when sensitive keys appear.
 
 * Good, because it is trivial.
 * Bad, because the first request has already leaked credentials when the notice appears.
+
+## Links
+
+* [ADR-0007](./0007-validate-workspace-grants-before-recording-trust.md) specifies
+  validation of workspace `grants.toml` when recording trust while keeping the file
+  covered by this ADR's content-hash trust boundary.

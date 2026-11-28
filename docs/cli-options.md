@@ -13,7 +13,7 @@ provides read-only catalog discovery.
 | `--help` | none | — | — | Print usage (all flags and subcommands) to stdout and exit with code `0`. |
 | `init [--workspace] [--force]` | subcommand | `--workspace`, `--force` | — | Write configuration starters and exit before provider/session startup. Without `--workspace`, writes `SOUL.md`, `profiles/default/config.toml`, and an annotated `profiles/default/.env` under `YLVA_HOME` (or `${HOME}/.ylva`); `--workspace` writes the default profile config and `.env` starters plus `.gitignore` under the discovered workspace root's `.ylva/`; both modes write-if-missing unless `--force` is supplied. The workspace `.gitignore` lists `.env`, `.envrc`, and `chats/`; an existing one keeps its lines and only the missing entries are appended. Agent-type files are not seeded. |
 | `--no-tui` | none | — | — | Force headless (CLI) mode even when stdout is a terminal. Useful for scripting or debugging without the TUI. |
-| `--no-workspace-grants` | none | — | — | Do not load or save the workspace profile's `grants.toml`. Temporary grants stay available in the TUI; the grant dialog reports that persistent grants are unavailable. See [tool-approval grants](configuration.md#tool-approval-grants). |
+| `--no-workspace-grants` | none | — | — | Do not load or save persistent grants during a run. Temporary grants stay available in the TUI; the grant dialog reports that persistent grants are unavailable. Workspace trust still covers `grants.toml`, and establishing trust still requires it to be valid. See [tool-approval grants](configuration.md#tool-approval-grants). |
 | `--color=<mode>` | enum | `auto`, `no`, `yes` | `auto` | Select CLI color behavior: detect terminal support, force no colors, or force colors. Has no effect on TUI rendering. |
 | `--prompt <text>` | string | any text | *none* | Initial user turn sent to the agent. Resolved with the precedence described below. |
 | `--profile <name>` | string | a profile name: 1–64 ASCII characters, starting with a letter or digit, then letters, digits, `_`, or `-` | `default` | An invalid name is a usage error (exit code `2`). Resolve `<workspace-root>/.ylva/profiles/<name>/config.toml`, then `~/.ylva/profiles/<name>/config.toml`. When `--profile` is given explicitly, a missing file at both disk layers is a hard error (exit code `2`) naming the profile. With no `--profile` flag, the implicit `default` profile uses `ProfileConfig::default()` when no disk file exists. A malformed or unreadable file at the winning layer is always an error. See `docs/configuration.md`. |
@@ -671,11 +671,16 @@ scope, it prints `No shims in <directory>` and no PATH hint. For per-workspace
 ## Trust command
 
 `ylva [--profile <profile>] trust [--revoke]` approves the current workspace's
-profile configuration (`.ylva/profiles/<profile>/config.toml` and `.env`,
-`.ylva/agents/**`) and lists the covered files. Until approved, and after any
-effective change, Ylva refuses to start in the workspace. `--revoke`
-withdraws the approval. The command needs a discovered workspace root and does
-not load a profile. See [workspace trust](configuration.md#workspace-trust).
+profile configuration (`.ylva/profiles/<profile>/config.toml`, `.env` and
+`grants.toml`, plus `.ylva/agents/**`) and lists the covered files. Before
+recording trust, it validates a present grants file, including its semantic
+rules; invalid or unreadable grants cause the command to fail without recording
+a new approval. Fix the file and retry. `--no-workspace-grants` does not bypass
+this validation or remove grants from trust coverage. Until approved, and after
+any effective change, Ylva refuses to start in the workspace. `--revoke`
+withdraws the approval, even if the grants file is invalid. The command needs
+a discovered workspace root and does not load a profile. See
+[workspace trust](configuration.md#workspace-trust).
 
 ## Connect commands
 

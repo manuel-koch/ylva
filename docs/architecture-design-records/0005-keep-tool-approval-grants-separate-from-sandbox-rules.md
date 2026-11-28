@@ -93,3 +93,6 @@ Chosen option: **Separate grant store evaluated after the policy verdict**
 * [ADR-0006](./0006-allow-several-tools-per-grants-toml-entry-and-merge-on-save.md)
   extends the file's syntax and the save path; the location, trust coverage and
   evaluation order recorded here stay in force.
+* [ADR-0007](./0007-validate-workspace-grants-before-recording-trust.md) adds
+  validation requirements for recording workspace trust; this ADR's grant and
+  trust-boundary decisions remain in force.
