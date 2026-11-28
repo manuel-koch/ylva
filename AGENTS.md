@@ -125,6 +125,12 @@ Keep `main.rs` thin (event loop, key handling).
 integration-test shared module see
 [Integration-test shared helpers (`tests/common`)](./docs/development-workflow.md#integration-test-shared-helpers-testscommon).
 
+**Sample data in tests and docs.** Never copy a path, host, repository, script or file name out of
+a user-reported issue or bug report when a neutral placeholder serves the same purpose; use the
+repository's existing vocabulary (`example.com`, `/home/user`, `./tools/sync.sh`). Reproduce user
+content verbatim only where the report itself is the artefact. See
+[Sample data and placeholders](./docs/development-workflow.md#sample-data-and-placeholders).
+
 See [Logging](./docs/development-workflow.md#logging) for logging diagnostics in CLI and TUI.
 
 ## Guidelines for Implementation, Testing and Bugfixing

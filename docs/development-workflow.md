@@ -272,6 +272,24 @@ Either rephrase the text without the constant value ( if that still makes
 sense ) or embed the constant value in the docstring ( by reference ) or
 format the string when the code runs ( to include the constant value ).
 
+## Sample data and placeholders
+
+Tests, fixtures, documentation examples and plans use neutral placeholders, not
+content copied out of a user's report: hosts `example.com`/`example.org`, paths
+`/home/user/...` or `./tools/sync.sh`, names `example-skill`.
+
+A borrowed name also reads as a fact: a path from a user's machine looks like a
+documented layout, and a version-pinned path looks like a supported dependency.
+It is identifying as well — the artefact outlives the report.
+
+Reproduce a user's literal path, host or file name only where the report itself
+is the artefact ([backlog issues](./backlog-issues.md)). This rule concerns
+*non-secret*, merely identifying content; sensitive values are covered by
+[Logging](#logging) and by
+[ADR-0003](./architecture-design-records/0003-trust-workspace-configuration-by-content-hash.md).
+It applies to content you add or change — do not sweep the repository in an
+unrelated commit.
+
 ## Logging
 
 Diagnostics are emitted through the `tracing` facade macros
