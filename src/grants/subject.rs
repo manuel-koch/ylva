@@ -69,7 +69,7 @@ pub enum GrantSubject {
         source: PathBuf,
     },
     Command(CommandSubject),
-    /// `scheme://host:port` of the initial URL.
+    /// Canonical origin of the initial URL, omitting default ports.
     Origin(String),
     /// A tool whose grants carry no matcher.
     Unconditional,

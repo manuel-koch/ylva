@@ -514,6 +514,66 @@ fn approval_requires_the_user_until_a_rule_or_flag_states_a_verdict() {
 }
 
 #[test]
+fn web_fetch_grant_proposal_uses_effective_port_and_stays_within_origin() {
+    use crate::grants::{propose_grants, GrantSubjects, GrantTool};
+    use std::path::Path;
+
+    let tool = tool_with(
+        StubBackend::returning(text_response("x", false)),
+        default_sandbox_context(),
+    );
+    let root = Path::new("/work");
+    for (url, expected_rule, matching, different) in [
+        (
+            "http://example.com/a",
+            "http://example.com",
+            "http://example.com:80/b",
+            "http://example.com:8080/b",
+        ),
+        (
+            "http://example.com:80/a",
+            "http://example.com",
+            "http://example.com/b",
+            "https://example.com/b",
+        ),
+        (
+            "https://example.com/a",
+            "https://example.com",
+            "https://example.com:443/b",
+            "https://example.com:8443/b",
+        ),
+        (
+            "https://example.com:443/a",
+            "https://example.com",
+            "https://example.com/b",
+            "https://example.org/b",
+        ),
+        (
+            "https://example.com:8443/a",
+            "https://example.com:8443",
+            "https://example.com:8443/b",
+            "https://example.com/b",
+        ),
+    ] {
+        let subjects = tool.grant_subjects(&arguments(url));
+        let proposal = propose_grants(GrantTool::WebFetch, &subjects, root, &|_| false).unwrap();
+        assert_eq!(proposal.grants.len(), 1, "{url}");
+        let grant = &proposal.grants[0];
+        assert_eq!(grant.stored_rule().as_deref(), Some(expected_rule), "{url}");
+        for (candidate, expected) in [(url, true), (matching, true), (different, false)] {
+            let GrantSubjects::Single(subject) = tool.grant_subjects(&arguments(candidate)) else {
+                panic!("expected a grantable URL: {candidate}");
+            };
+            assert_eq!(
+                grant.covers(&subject, root),
+                expected,
+                "{url} vs {candidate}"
+            );
+        }
+    }
+}
+
+#[test]
 fn missing_or_empty_url_is_auto_denied() {
     let tool = tool_with(
         StubBackend::returning(text_response("x", false)),

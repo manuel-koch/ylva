@@ -93,7 +93,9 @@ async fn wait_for_frame(frames: &mut mpsc::UnboundedReceiver<String>, text: &str
 fn session_picker_shows_the_local_offset_for_each_session_date() {
     const CHILD_MARKER: &str = "YLVA_SESSION_TIME_TEST_CHILD";
     if std::env::var_os(CHILD_MARKER).is_none() {
+        let child_directory = tempfile::tempdir().expect("child cwd");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(child_directory.path())
             .args([
                 "--exact",
                 "tui_driver::tests::sessions::session_picker_shows_the_local_offset_for_each_session_date",

@@ -564,6 +564,63 @@ mod tests {
     }
 
     #[test]
+    fn persisted_web_fetch_grants_accept_default_port_spellings_and_preserve_scope() {
+        let (_directory, root) = workspace();
+        for (rule, expected_rule, matching, different) in [
+            (
+                "http://example.com",
+                "http://example.com",
+                "http://example.com:80/page",
+                "http://example.com:8080/page",
+            ),
+            (
+                "http://example.com:80",
+                "http://example.com",
+                "http://example.com/page",
+                "https://example.com/page",
+            ),
+            (
+                "https://example.com",
+                "https://example.com",
+                "https://example.com:443/page",
+                "https://example.com:8443/page",
+            ),
+            (
+                "https://example.com:443",
+                "https://example.com",
+                "https://example.com/page",
+                "https://example.org/page",
+            ),
+            (
+                "https://example.com:8443",
+                "https://example.com:8443",
+                "https://example.com:8443/page",
+                "https://example.com/page",
+            ),
+        ] {
+            let contents = format!("[[grants]]\ntool = \"web_fetch\"\nrule = \"{rule}\"\n");
+            let grants = load_grants(&root, &contents).unwrap();
+            assert_eq!(grants.len(), 1, "{rule}");
+            assert_eq!(grants[0].tool, GrantTool::WebFetch);
+            assert_eq!(
+                grants[0].stored_rule().as_deref(),
+                Some(expected_rule),
+                "{rule}"
+            );
+            for (url, expected) in [(matching, true), (different, false)] {
+                let subject = crate::grants::GrantSubject::Origin(
+                    crate::grants::OriginRule::origin_of(url).unwrap(),
+                );
+                assert_eq!(
+                    grants[0].covers(&subject, &root),
+                    expected,
+                    "{rule} vs {url}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_tool_list_entry_expands_to_one_grant_per_tool_in_written_order() {
         let (_directory, root) = workspace();
         let grants = load_grants(

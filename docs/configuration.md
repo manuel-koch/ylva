@@ -1204,7 +1204,7 @@ rule = "/Users/me/projects/example/tools/sync.sh"
 
 [[grants]]
 tool = "web_fetch"
-rule = "https://docs.example:443"
+rule = "https://docs.example"
 
 [[grants]]
 tool = "load_skill"
@@ -1226,9 +1226,14 @@ names, and duplicates are ignored.
 - `read`, `write`, `edit`, `search`, `glob`: `rule` is a path glob matched
   against the resolved path; `./` anchors it at the workspace root.
 - `load_skill`: `name` plus a path `rule` for the instruction source.
-- `web_fetch`: `rule` is `scheme://host:port` of the first URL; redirects can
-  reach other public origins, while deny and private-address checks still apply
-  to every hop.
+- `web_fetch`: `rule` is the origin of the first URL, `scheme://host` with a
+  port only when it is non-default. Default ports (`80` for HTTP and `443` for
+  HTTPS) are omitted from canonical origins. Explicit default ports remain
+  accepted in grant rules and match their omitted equivalents: for example,
+  `https://docs.example:443` and `https://docs.example` are equivalent. A
+  non-default port, such as `https://docs.example:8443`, is a distinct origin.
+  Redirects can reach other public origins, while deny and private-address
+  checks still apply to every hop.
 - `web_search`, `spawn_subagent`: no `rule` or `name`.
 - `bash`: `rule` is one simple command, program and arguments matched
   literally by whole argument (`make test` does not match `make tests`).

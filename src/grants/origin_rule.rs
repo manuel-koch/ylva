@@ -20,7 +20,7 @@ use reqwest::Url;
 
 use super::GrantError;
 
-/// A validated origin rule such as `https://docs.example:443`.
+/// A validated origin rule such as `https://docs.example`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginRule {
     text: String,
@@ -61,9 +61,13 @@ impl OriginRule {
             return None;
         }
         let host = url.host_str()?;
-        let port = url.port_or_known_default()?;
+        // URL parsing removes the scheme's default port, including when explicit.
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
         Some(OriginRule {
-            text: format!("{}://{host}:{port}", url.scheme()),
+            text: format!("{}://{host}{port}", url.scheme()),
         })
     }
 
@@ -82,15 +86,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rule_is_normalized_with_the_effective_port() {
-        assert_eq!(
-            OriginRule::parse("https://Docs.example").unwrap().text(),
-            "https://docs.example:443"
-        );
-        assert_eq!(
-            OriginRule::parse("http://docs.example").unwrap().text(),
-            "http://docs.example:80"
-        );
+    fn rule_omits_default_ports() {
+        for (input, expected) in [
+            ("https://Docs.example", "https://docs.example"),
+            ("https://docs.example:443", "https://docs.example"),
+            ("http://docs.example", "http://docs.example"),
+            ("http://docs.example:80", "http://docs.example"),
+            ("https://docs.example:8443", "https://docs.example:8443"),
+            ("http://docs.example:8080", "http://docs.example:8080"),
+            ("https://[2001:db8::1]:443", "https://[2001:db8::1]"),
+            ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
+        ] {
+            assert_eq!(OriginRule::parse(input).unwrap().text(), expected);
+        }
     }
 
     #[test]

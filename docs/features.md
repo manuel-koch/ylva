@@ -1418,10 +1418,12 @@ compact labels. *Grant…* opens a second page with one row per proposed grant. 
 selector like the model parameters (`◂ temporary ▸`; `←`/`→` cycle `one-time`, `temporary`,
 `persistent`; default `temporary`), the tool and an editable rule (`enter` or a double-click edits
 it), separated by blank lines: the exact resolved path (`read`, `write`, `edit`, `search`, `glob`),
-the skill name and source (`load_skill`), the scheme, host and port (`web_fetch`), the tool itself
-(`web_search`, `spawn_subagent`), or one rule per simple command of a `bash` call. For `bash`,
-commands already allowed by policy or an existing grant get no row and are counted as "N more
-commands are already allowed"; parts that can only be approved once (subshells, heredocs,
+the skill name and source (`load_skill`), the canonical origin (`web_fetch`), the tool itself
+(`web_search`, `spawn_subagent`), or one rule per simple command of a `bash` call. A `web_fetch`
+origin omits default ports and retains non-default ports; explicit defaults remain accepted and
+match their omitted equivalents (see [grant rules](./configuration.md#tool-approval-grants)).
+For `bash`, commands already allowed by policy or an existing grant get no row and are counted as
+"N more commands are already allowed"; parts that can only be approved once (subshells, heredocs,
 `python -c`, destructive wildcards, …) get no row and are explained by the footnote "Other parts of
 this call can only be approved once.". Below the rows, notes name the consequences of the selected
 rows (file-modifying tools, trailing `*`, wider rules, environment and working directory not

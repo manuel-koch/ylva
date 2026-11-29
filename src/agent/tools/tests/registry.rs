@@ -885,7 +885,9 @@ fn create_call_expands_path_tokens_before_dispatch() {
     if std::env::var_os(CHILD_MARKER).is_none() {
         // Other tests may read the environment through local-time conversion.
         let temporary_dir = tempfile::tempdir().expect("tempdir");
+        let child_directory = tempfile::tempdir().expect("child cwd");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(child_directory.path())
             .args([
                 "--exact",
                 "agent::tools::tests::registry::create_call_expands_path_tokens_before_dispatch",
