@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_tilde_rule_reports_itself_as_the_blocked_cause() {
+    fn a_nonmatching_home_rule_reports_itself_as_the_blocked_cause() {
         let (mut state, _) = hidden_marker_state();
         state.focus_grant_row(0);
         state.begin_grant_edit();
@@ -672,8 +672,8 @@ mod tests {
         assert!(!dialog.can_confirm());
         let row_error = dialog.row_error(0).expect("a row error");
         assert!(
-            row_error.contains("~") && row_error.contains("literal"),
-            "the row error identifies the literal tilde, {row_error:?}"
+            row_error.contains("hidden file"),
+            "the row error identifies the uncovered target, {row_error:?}"
         );
         let reason = dialog.confirm_disabled_reason().expect("a reason");
         assert_eq!(reason, row_error, "the row error is the disabled reason");

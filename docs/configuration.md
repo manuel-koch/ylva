@@ -1247,16 +1247,16 @@ names, and duplicates are ignored.
   The working directory and environment are not matched.
 
 Paths are judged after the same resolution the sandbox applies (symlinks
-followed, `~`/`$ENVVAR` in tool arguments expanded), but a grant rule is
-literal: `~` and `$NAME` are never expanded in the rule itself, so write the
-resolved path or a workspace-relative `./` rule. Like all custom glob rules,
-wildcards do not match dot-prefixed components unless the pattern spells the
-dot — see the *Custom glob matching* rules below — so a rule ending in
-`/src/**` does not cover a target named `.cargo-ok`; spell the basename
-(`/src/**/.*`) or name the file to cover it. A selected rule that misses the
-call keeps *Grant* disabled in the dialog with that cause: a literal `~` rule
-reports the literal-path error, a valid glob that misses a hidden basename
-reports the uncovered hidden file.
+followed, `~`/`$ENVVAR` in tool arguments expanded). A rule starting with `~/`
+(or `~` alone) is anchored at the current `HOME`; `./` anchors at the workspace,
+and absolute rules remain absolute. Environment variables in rules are not
+expanded. For `read`, `write`, `edit`, `search` and `glob`, a path supplied with
+`~` proposes a home-relative rule when its resolved target is inside the home;
+otherwise the resolved target is proposed. `glob` grants its search root, not
+its entire pattern. Like all custom glob rules, wildcards do not match
+dot-prefixed components unless the pattern spells the dot — see the *Custom
+glob matching* rules below. A selected rule that misses a hidden basename
+keeps *Grant* disabled and reports the uncovered hidden file.
 
 Because grants match the call and not the file content, a `write` or `edit`
 grant permits any later content change at that path.

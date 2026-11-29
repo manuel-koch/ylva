@@ -276,9 +276,10 @@ impl Grant {
     /// workspace-relative path rules.
     pub fn covers(&self, subject: &GrantSubject, workspace_root: &Path) -> bool {
         match (&self.matcher, subject) {
-            (GrantMatcher::Path(rule), GrantSubject::Path(resolved)) => {
-                rule.matches(resolved, workspace_root)
-            }
+            (
+                GrantMatcher::Path(rule),
+                GrantSubject::Path(resolved) | GrantSubject::HomePath(resolved),
+            ) => rule.matches(resolved, workspace_root),
             (
                 GrantMatcher::Skill { name, source },
                 GrantSubject::Skill {

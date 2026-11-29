@@ -1446,8 +1446,7 @@ call are not covered; the call itself still runs once as approved.
 When *Grant* is disabled the reason is always visible (including while the body is scrolled) in
 the pinned notes area or on the row itself: the call's refusal, an open rule edit, a pending
 answer, an all-`one-time` selection, or the selected row's validation error. For a hidden target
-this distinguishes a literal `~` rule (rejected as literal) from a valid glob that does not cover
-the call's hidden file.
+this identifies a valid glob that does not cover the call's hidden file.
 
 If creating the grants fails (a rejected rule, a save refused, `grants.toml` changed behind Ylva's
 back), the dialog stays open and shows the reason — this is the only place it is reported, no
@@ -1483,12 +1482,10 @@ them, so `/Users/johndoe/.cargo/registry/src/**` covers ordinary descendants
 but never that a dotted basename; `/Users/johndoe/.cargo/registry/src/**/.*`
 spells it without broadly matching other hidden files.
 
-When *Grant* stays disabled after such a rule, the dialog names what blocks
-it (refusal, open edit, pending answer, all-`one-time` selection, or the
-selected row's validation error); for a hidden target this distinguishes a
-literal `~` rule from a valid glob that does not cover the call's hidden
-file. The reason stays pinned in the notes area above the buttons so it
-remains visible while the body is scrolled.
+When *Grant* stays disabled after such a rule, the dialog names what blocks it (refusal, open edit,
+pending answer, all-`one-time` selection, or the selected row's validation error); for a hidden
+target this identifies a valid glob that does not cover the call's hidden file. The reason stays
+pinned in the notes area above the buttons so it remains visible while the body is scrolled.
 
 ### Editing a proposed rule
 
@@ -1500,8 +1497,7 @@ the reason next to the button; a kept edit ends the edit so *Grant* can be
 used again. During the edit *Back* is shown muted and, like keyboard `esc`,
 its click ends the edit restoring the rule without leaving the dialog (only a
 second click after the edit ends goes back), and *Reload* is inert. A kept
-rule revalidates live: a literal `~` rule reports the literal-path error, and
-a valid glob that misses the pending call (typically a hidden basename the
+rule revalidates live: a valid glob that misses the pending call (typically a hidden basename the
 rule does not spell) reports that the rule does not cover the call's hidden
 file rather than implying the glob is malformed.
 

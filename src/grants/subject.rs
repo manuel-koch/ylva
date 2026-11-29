@@ -64,6 +64,8 @@ pub enum CommandStatement {
 pub enum GrantSubject {
     /// Resolved (absolute, canonical as far as it exists) path.
     Path(PathBuf),
+    /// A resolved path supplied with a leading home-directory shorthand.
+    HomePath(PathBuf),
     Skill {
         name: String,
         source: PathBuf,

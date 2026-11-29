@@ -54,6 +54,9 @@ pub fn propose_grants(
         GrantSubjects::Single(GrantSubject::Path(path)) => {
             GrantMatcher::Path(PathRule::exact(path, workspace_root))
         }
+        GrantSubjects::Single(GrantSubject::HomePath(path)) => {
+            GrantMatcher::Path(PathRule::exact_home(path, workspace_root))
+        }
         GrantSubjects::Single(GrantSubject::Skill { name, source }) => GrantMatcher::Skill {
             name: name.clone(),
             source: PathRule::exact(source, workspace_root),
@@ -95,7 +98,7 @@ pub fn validate_draft(
             .covers(subject, workspace_root)
             .then_some(grant)
             .ok_or_else(|| match subject {
-                GrantSubject::Path(resolved)
+                GrantSubject::Path(resolved) | GrantSubject::HomePath(resolved)
                     if resolved
                         .file_name()
                         .is_some_and(|name| name.to_string_lossy().starts_with('.')) =>
@@ -279,6 +282,20 @@ mod tests {
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].stored_rule().as_deref(), Some("./src/a.rs"));
         assert!(grants[0].covers(&GrantSubject::Path(PathBuf::from("/work/src/a.rs")), &root));
+    }
+
+    #[test]
+    fn home_spelling_proposes_a_portable_rule() {
+        let home = std::env::var("HOME").unwrap();
+        let path = crate::sandbox::SandboxContext::canonicalize_best_effort(
+            &Path::new(&home).join("notes/example.txt"),
+        );
+        let subjects = GrantSubjects::Single(GrantSubject::HomePath(path));
+        let grants = propose(GrantTool::Search, &subjects).unwrap().grants;
+        assert_eq!(
+            grants[0].stored_rule().as_deref(),
+            Some("~/notes/example.txt")
+        );
     }
 
     #[test]

@@ -336,6 +336,65 @@ fn grant_rechecks_link_to_the_published_subagent_request_without_reprompting() {
 }
 
 #[test]
+fn path_tools_propose_home_relative_grants() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let sandbox = Arc::new(std::sync::RwLock::new(crate::Sandbox::new()));
+        let context = crate::SandboxContext::new(sandbox.clone());
+        let grants = Arc::new(crate::grants::GrantState::new(
+            sandbox.read().unwrap().sandbox_root.clone(),
+        ));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(tools::read::ReadTool::new(context.clone())));
+        registry.register(Arc::new(tools::write::WriteTool::new(context.clone())));
+        registry.register(Arc::new(tools::edit::EditTool::new(context.clone())));
+        registry.register(Arc::new(tools::search::SearchTool::new(context.clone())));
+        registry.register(Arc::new(tools::glob::GlobTool::new(context)));
+        state.registry = Arc::new(registry.with_grant_state(Some(grants)));
+        for (name, arguments) in [
+            ("read", serde_json::json!({"path":"~/notes/example.txt"})),
+            (
+                "write",
+                serde_json::json!({"path":"~/notes/example.txt", "content":"example"}),
+            ),
+            (
+                "edit",
+                serde_json::json!({"path":"~/notes/example.txt", "mode":"search_replace", "old_string":"a", "new_string":"b"}),
+            ),
+            (
+                "search",
+                serde_json::json!({"path":"~/notes/example.txt", "pattern":"example"}),
+            ),
+            (
+                "glob",
+                serde_json::json!({"pattern":"~/notes/example.txt/*"}),
+            ),
+        ] {
+            let id = Uuid::new_v4();
+            let call = state
+                .registry
+                .create_call(name, id, arguments.clone())
+                .unwrap();
+            let mut pending = PendingTool::new(call);
+            pending.original_arguments = Some(arguments);
+            state.pending_tools.push_back(pending);
+            state
+                .handle_command(Some(AgentCommand::RequestGrantPreview { id }))
+                .await;
+            let UiUpdate::GrantPreview { preview, .. } = updates.try_recv().unwrap() else {
+                panic!("expected preview")
+            };
+            assert_eq!(
+                preview.rows[0].rule.as_deref(),
+                Some("~/notes/example.txt"),
+                "{name}"
+            );
+            state.pending_tools.pop_front();
+        }
+    });
+}
+
+#[test]
 fn saved_grant_notice_distinguishes_a_merged_tool_from_a_new_entry() {
     crate::test_support::run_locked(async {
         // The same pending `write` call is saved twice: once into a file that

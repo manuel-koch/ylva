@@ -615,7 +615,9 @@ pub(super) async fn admit_tool_batch(
         });
         match pending_call {
             Some(call) if position < batch_cap => {
-                pending_tools.push_back(PendingTool::new(call));
+                let mut pending = PendingTool::new(call);
+                pending.original_arguments = Some(assembled.arguments.clone());
+                pending_tools.push_back(pending);
             }
             Some(call) => {
                 skipped_calls.push((

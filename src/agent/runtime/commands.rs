@@ -211,11 +211,27 @@ impl RunState {
         let grant_tool = GrantTool::from_name(name)
             .filter(|_| !tool.requires_human_interaction())
             .ok_or("this tool cannot be granted; approve it once")?;
-        Ok((
-            grant_tool,
-            tool.grant_subjects(pending.call.arguments()),
-            grant_state,
-        ))
+        let mut subjects = tool.grant_subjects(pending.call.arguments());
+        let path_key = match grant_tool {
+            GrantTool::Read | GrantTool::Write | GrantTool::Edit | GrantTool::Search => {
+                Some("path")
+            }
+            GrantTool::Glob => Some("pattern"),
+            _ => None,
+        };
+        let used_home = path_key
+            .and_then(|key| pending.original_arguments.as_ref()?.get(key)?.as_str())
+            .is_some_and(|path| path == "~" || path.starts_with("~/"));
+        if used_home {
+            if let crate::grants::GrantSubjects::Single(crate::grants::GrantSubject::Path(path)) =
+                subjects
+            {
+                subjects = crate::grants::GrantSubjects::Single(
+                    crate::grants::GrantSubject::HomePath(path),
+                );
+            }
+        }
+        Ok((grant_tool, subjects, grant_state))
     }
 
     /// Publishes what a grant for the pending front call `id` would contain,

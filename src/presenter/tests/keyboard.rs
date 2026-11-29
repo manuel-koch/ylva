@@ -1233,8 +1233,8 @@ fn a_path_grant_dialog_reports_hidden_target_and_tilde_causes() {
     let dialog = state.grant_dialog.as_ref().unwrap();
     let reason = dialog.confirm_disabled_reason().expect("a reason");
     assert!(
-        reason.contains("literal") && reason.contains("`~`"),
-        "after keeping, the literal-tilde parse error is the cause: {reason:?}"
+        reason.contains("hidden file"),
+        "after keeping, the uncovered hidden target is the cause: {reason:?}"
     );
     let dialog = state.grant_dialog.as_ref().unwrap();
     assert_eq!(

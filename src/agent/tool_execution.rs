@@ -19,6 +19,7 @@ use super::*;
 /// reports completion through `agent_tx` so the loop never blocks on a tool.
 pub struct PendingTool {
     pub call: Box<dyn ToolCall>,
+    pub(super) original_arguments: Option<serde_json::Value>,
     pub(super) published_approval: Option<approval_trail::PublishedApproval>,
 }
 impl PendingTool {
@@ -26,6 +27,7 @@ impl PendingTool {
     pub fn new(call: Box<dyn ToolCall>) -> Self {
         Self {
             call,
+            original_arguments: None,
             published_approval: None,
         }
     }

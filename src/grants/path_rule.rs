@@ -17,9 +17,9 @@
 //!
 //! A rule is either workspace-relative (`./src/*.rs`, resolved against the
 //! workspace root and matching only while the resolved target stays inside
-//! it) or absolute. Matching reuses the sandbox's custom-glob semantics
-//! (component-aware wildcards, dot-component rules). Rules are literal: `~`
-//! and `$NAME` are never expanded.
+//! it), home-relative (`~/notes`) or absolute. Matching reuses the sandbox's
+//! custom-glob semantics (component-aware wildcards, dot-component rules).
+//! Environment variables in rules are not expanded.
 
 use std::path::Path;
 
@@ -40,6 +40,7 @@ pub struct PathRule {
 enum PathRuleScope {
     /// The rule text after `./`.
     Workspace(String),
+    Home(String),
     Absolute,
 }
 
@@ -58,9 +59,10 @@ impl PathRule {
             ));
         }
         let expands = |name: &str| Some(name.to_string());
-        if text.starts_with('~') || expand_path_tokens(text, &expands) != text {
+        let without_tilde = text.strip_prefix("~/").unwrap_or(text);
+        if expand_path_tokens(without_tilde, &expands) != without_tilde {
             return Err(GrantError::new(
-                "the path rule is literal: `~` and `$NAME` are not expanded; write the path out",
+                "environment variables are not expanded in path rules",
             ));
         }
         if text.split('/').any(|component| component == "..") {
@@ -78,6 +80,11 @@ impl PathRule {
             Pattern::new(remainder)
                 .map_err(|error| GrantError::new(format!("invalid path glob: {error}")))?;
             PathRuleScope::Workspace(remainder.to_string())
+        } else if text == "~" || text.starts_with("~/") {
+            let remainder = text.strip_prefix("~/").unwrap_or("");
+            Pattern::new(remainder)
+                .map_err(|error| GrantError::new(format!("invalid path glob: {error}")))?;
+            PathRuleScope::Home(remainder.to_string())
         } else if Path::new(text).is_absolute() {
             Pattern::new(text)
                 .map_err(|error| GrantError::new(format!("invalid path glob: {error}")))?;
@@ -107,6 +114,32 @@ impl PathRule {
         PathRule::parse(&text).expect("an escaped exact path is always a valid rule")
     }
 
+    /// Prefer a home-relative spelling only when it describes the resolved target.
+    pub fn exact_home(resolved: &Path, workspace_root: &Path) -> PathRule {
+        if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            let home = Path::new(&home);
+            if home.is_absolute() {
+                let home = crate::sandbox::SandboxContext::canonicalize_best_effort(home);
+                if let Ok(relative) = resolved.strip_prefix(home) {
+                    let text = if relative.as_os_str().is_empty() {
+                        "~".to_string()
+                    } else {
+                        format!(
+                            "~/{}",
+                            Pattern::escape(&relative.to_string_lossy().replace('\\', "/"))
+                        )
+                    };
+                    if let Ok(rule) = PathRule::parse(&text) {
+                        if rule.matches(resolved, workspace_root) {
+                            return rule;
+                        }
+                    }
+                }
+            }
+        }
+        PathRule::exact(resolved, workspace_root)
+    }
+
     /// The rule granting everything below the directory of a rule's target.
     pub fn widened_to_parent_directory(resolved: &Path, workspace_root: &Path) -> Option<PathRule> {
         let parent = resolved.parent()?;
@@ -132,6 +165,22 @@ impl PathRule {
     pub fn resolved_pattern(&self, workspace_root: &Path) -> String {
         match &self.scope {
             PathRuleScope::Absolute => self.text.clone(),
+            PathRuleScope::Home(remainder) => {
+                let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) else {
+                    return String::new();
+                };
+                let home = Path::new(&home);
+                if !home.is_absolute() {
+                    return String::new();
+                }
+                let home = crate::sandbox::SandboxContext::canonicalize_best_effort(home);
+                let root = Pattern::escape(&home.to_string_lossy());
+                if remainder.is_empty() {
+                    root
+                } else {
+                    format!("{}/{remainder}", root.trim_end_matches('/'))
+                }
+            }
             PathRuleScope::Workspace(remainder) => {
                 let root = Pattern::escape(&workspace_root.to_string_lossy());
                 if remainder.is_empty() {
@@ -170,6 +219,17 @@ mod tests {
         PathRule::parse(rule)
             .unwrap()
             .matches(Path::new(target), &root())
+    }
+
+    #[test]
+    fn home_relative_rule_matches_the_current_home() {
+        let home = std::env::var("HOME").expect("HOME is required for this test");
+        let target = crate::sandbox::SandboxContext::canonicalize_best_effort(
+            &Path::new(&home).join("notes/example.txt"),
+        );
+        let rule = PathRule::parse("~/notes/example.txt").unwrap();
+        assert!(rule.matches(&target, &root()));
+        assert!(!rule.matches(&target.with_file_name("other.txt"), &root()));
     }
 
     #[test]
@@ -235,7 +295,7 @@ mod tests {
             "",
             "**",
             "src/main.rs",
-            "~/notes",
+            "~other/notes",
             "$HOME/notes",
             "${HOME}/notes",
             "./a/../b",
@@ -337,37 +397,6 @@ mod tests {
             "/home/user/.cargo/registry/src/**",
             "/home/user/.cargo/registry/other/src/lib.rs",
         ));
-    }
-
-    #[test]
-    fn a_leading_tilde_rule_is_rejected_as_a_literal_path() {
-        // Grant rules are literal, unlike tool arguments where `~` is
-        // expanded before sandbox evaluation; the parser must keep both
-        // behaviors distinct.
-        let error = PathRule::parse("~/notes")
-            .expect_err("a tilde rule must be rejected")
-            .0;
-        assert!(
-            error.contains("the path rule is literal"),
-            "the rejection names the literal rule, {error:?}"
-        );
-        assert!(
-            error.contains("`~`"),
-            "the rejection mentions `~` specifically, {error:?}"
-        );
-        // The same spelling is still expanded for tool arguments, keeping
-        // the two behaviors apart.
-        let expands = |name: &str| {
-            if name == "HOME" {
-                Some("/home/user".to_string())
-            } else {
-                None
-            }
-        };
-        assert_eq!(
-            expand_path_tokens("$HOME/notes", &expands),
-            "/home/user/notes"
-        );
     }
 
     #[test]
