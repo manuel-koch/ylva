@@ -31,7 +31,7 @@ standard event is present.
 
 | Provider | Request field | Catalog maximum source |
 |---|---|---|
-| OpenRouter, EdenAI, generic chat completions | `max_tokens` | OpenRouter `top_provider.max_completion_tokens`; EdenAI advertises none |
+| OpenRouter, EdenAI, generic chat completions | `max_tokens` | OpenRouter `top_provider.max_completion_tokens`; EdenAI `max_output_tokens`; generic catalogs: none |
 | Copilot chat completions | `max_completion_tokens` | `capabilities.limits.max_output_tokens` |
 | Copilot / OpenAI Responses API | `max_output_tokens` | as above |
 | Ollama (OpenAI endpoint) | `max_tokens` | none |
@@ -101,8 +101,11 @@ from a price table. Prices shown in the `/models` picker (see
   the provider. Models addressed as `provider/model` are pinned already.
 - Model discovery keeps entries that output text and do not explicitly lack
   function calling (alias entries such as the default `openai/gpt-latest` are
-  kept), and reads `context_length` and `capabilities.input_modalities`.
-  Reasoning capability and actual effort lists are kept as catalog evidence.
+  kept), and reads `context_length`, `max_output_tokens` and `capabilities.input_modalities`.
+  The output maximum is unknown if missing, null, not a positive integer, or too large
+  to represent safely. Reasoning capability comes from `capabilities.supports_reasoning`,
+  and effort lists and defaults from top-level `reasoning`. The legacy nested
+  `capabilities.reasoning` is used only when top-level `reasoning` is absent, not null.
   Explicit effort uses top-level `reasoning_effort` on Chat Completions; omission
   uses the provider default and sends no effort field. `disable` and `none` are distinct.
 - EdenAI gateway-valid values come from its public OpenAPI schema, not a model-family

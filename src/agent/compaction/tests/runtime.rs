@@ -15,6 +15,59 @@
 use super::*;
 
 #[tokio::test]
+async fn compaction_failure_notice_includes_nested_provider_http_cause() {
+    struct NestedErrorProvider;
+    impl crate::llm::Provider for NestedErrorProvider {
+        fn name(&self) -> &str {
+            "nested-error"
+        }
+        fn list_models(
+            &self,
+        ) -> futures::future::BoxFuture<'_, anyhow::Result<Vec<crate::llm::ModelInfo>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn chat<'a>(
+            &'a self,
+            _messages: Vec<Message>,
+            _tools: Vec<ToolSchema>,
+            _cancel: CancellationToken,
+        ) -> futures::future::BoxFuture<'a, anyhow::Result<mpsc::Receiver<StreamEvent>>> {
+            Box::pin(async {
+                Err(anyhow::anyhow!("HTTP 402: insufficient credits")
+                    .context("provider request failed"))
+            })
+        }
+    }
+    let conversation_engine = crate::agent::tests::test_engine();
+    let engine = Arc::new(crate::llm::EngineImpl::new(
+        Arc::new(NestedErrorProvider),
+        conversation_engine.config(),
+    ));
+    let outcome = generate_summary_attempt(
+        engine,
+        build_summary_request(&[user("hello")], COMPACTION_SUMMARY_PROMPT),
+        None,
+        0,
+        1,
+        Duration::from_secs(5),
+        Default::default(),
+        None,
+    )
+    .await;
+    let CompactionOutcome::SummaryFailed { reason, .. } = outcome else {
+        panic!("expected failure")
+    };
+    let (sender, mut receiver) = mpsc::channel(1);
+    crate::agent::runtime::compaction_updates::report_compaction_failure(&sender, None, &reason)
+        .await;
+    let Some(crate::agent::UiUpdate::Notice { text, .. }) = receiver.recv().await else {
+        panic!("expected notice")
+    };
+    assert!(text.contains("provider request failed"), "{text}");
+    assert!(text.contains("HTTP 402: insufficient credits"), "{text}");
+}
+
+#[tokio::test]
 async fn oversized_summary_requests_emit_root_and_subagent_notices_without_changing_source() {
     for is_subagent in [false, true] {
         let (mut runtime, mut outcomes, mut updates, run_id, _, context) =

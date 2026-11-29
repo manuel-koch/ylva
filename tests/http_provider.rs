@@ -1485,6 +1485,105 @@ async fn edenai_provider_lists_models_from_its_v3_catalog() {
 }
 
 #[tokio::test]
+async fn edenai_model_listing_reads_top_level_reasoning_details() {
+    let catalog = serde_json::json!({"data": [
+        {"id":"current", "capabilities":{"supports_reasoning":true},
+         "reasoning":{"supported_efforts":["low","high"],"default_effort":"low"}},
+        {"id":"legacy", "capabilities":{"supports_reasoning":true,
+         "reasoning":{"supported_efforts":["high"],"default_effort":"high"}}},
+        {"id":"precedence", "capabilities":{"supports_reasoning":true,
+         "reasoning":{"supported_efforts":["high"]}},
+         "reasoning":{"supported_efforts":["low"],"default_effort":"low"}},
+        {"id":"null", "capabilities":{"supports_reasoning":true,
+         "reasoning":{"supported_efforts":["high"]}}, "reasoning":null},
+        {"id":"malformed", "capabilities":{"supports_reasoning":true,
+         "reasoning":{"supported_efforts":["high"]}}, "reasoning":[]},
+        {"id":"conflict", "capabilities":{"supports_reasoning":false},
+         "reasoning":{"supported_efforts":["high"]}}
+    ]});
+    let server = MockLlmServer::start(MockLlmConfig {
+        model_catalog_body: Some(catalog),
+        ..edenai_reasoning_server_config()
+    })
+    .await
+    .expect("bind server");
+    let models = edenai_provider_for(&server)
+        .list_models()
+        .await
+        .expect("EdenAI catalog");
+    let model = |id: &str| models.iter().find(|model| model.id == id).expect("model");
+    assert_eq!(
+        model("current").reasoning_efforts,
+        Some(vec!["low".into(), "high".into()])
+    );
+    assert_eq!(model("current").reasoning_default.as_deref(), Some("low"));
+    assert_eq!(model("legacy").reasoning_efforts, Some(vec!["high".into()]));
+    assert_eq!(
+        model("precedence").reasoning_efforts,
+        Some(vec!["low".into()])
+    );
+    assert_eq!(model("null").reasoning_efforts, Some(vec![]));
+    assert_eq!(
+        model("malformed").reasoning_evidence,
+        ylva::llm::ReasoningEvidence::Invalid
+    );
+    assert_eq!(
+        model("conflict").reasoning_evidence,
+        ylva::llm::ReasoningEvidence::Conflicting
+    );
+}
+
+#[tokio::test]
+async fn edenai_model_listing_validates_maximum_output_tokens() {
+    let catalog = serde_json::json!({"data": [
+        {"id": "valid", "max_output_tokens": 8192},
+        {"id": "one", "max_output_tokens": 1},
+        {"id": "boundary", "max_output_tokens": u64::MAX},
+        {"id": "missing"},
+        {"id": "null", "max_output_tokens": null},
+        {"id": "zero", "max_output_tokens": 0},
+        {"id": "negative", "max_output_tokens": -1},
+        {"id": "fraction", "max_output_tokens": 1.5},
+        {"id": "float", "max_output_tokens": 2.0},
+        {"id": "string", "max_output_tokens": "8192"},
+        {"id": "boolean", "max_output_tokens": true},
+        {"id": "object", "max_output_tokens": {}},
+        {"id": "oversized", "max_output_tokens": 1e100}
+    ]});
+    let server = MockLlmServer::start(MockLlmConfig {
+        model_catalog_body: Some(catalog),
+        ..edenai_reasoning_server_config()
+    })
+    .await
+    .expect("bind server");
+    let provider = edenai_provider_for(&server);
+    let models = provider.list_models().await.expect("EdenAI catalog");
+    for (id, expected) in [
+        ("valid", Some(8192)),
+        ("one", Some(1)),
+        ("boundary", usize::try_from(u64::MAX).ok()),
+        ("missing", None),
+        ("null", None),
+        ("zero", None),
+        ("negative", None),
+        ("fraction", None),
+        ("float", None),
+        ("string", None),
+        ("boolean", None),
+        ("object", None),
+        ("oversized", None),
+    ] {
+        let model = models.iter().find(|model| model.id == id).expect(id);
+        assert_eq!(model.max_output_tokens, expected, "model {id}");
+        assert_eq!(
+            provider.cached_model_info(id).expect(id).max_output_tokens,
+            expected,
+            "cached model {id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn edenai_provider_sends_usage_tags_on_chat_and_model_listing() {
     let config = MockLlmConfig {
         models: vec!["some/model".to_string()],

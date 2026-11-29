@@ -289,6 +289,7 @@ without losing anything the user can still read.
   repeatedly schedule futile summaries. Generation/request IDs reject late
   outcomes. The root/subagent-scoped `· Compacting…` indicator remains active
   until application on success and clears on failure, timeout, stop, or clear.
+  Failure notices include the provider's error and underlying causes when available.
 - **Bounded continuation.** Every request is checked against the local safe
   ceiling: window minus 10% reply reserve, 5% safety margin, and 512 estimated
   tokens of overhead. At hard pressure (default `0.9`) or above that ceiling,

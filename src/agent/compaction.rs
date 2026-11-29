@@ -676,8 +676,8 @@ pub(crate) async fn generate_summary_attempt(
             summary,
         },
         Ok(Err(error)) => {
-            tracing::warn!(%error, boundary, "compaction summary failed");
-            let reason = error.to_string();
+            let reason = format!("{error:#}");
+            tracing::warn!(%reason, boundary, "compaction summary failed");
             request_dump_failure_handler.report(&reason);
             CompactionOutcome::SummaryFailed {
                 generation,

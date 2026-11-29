@@ -104,7 +104,11 @@ impl ModelCatalog for EdenAiModelCatalog {
                         .get("context_length")
                         .and_then(serde_json::Value::as_u64)
                         .map(|length| length as usize),
-                    max_output_tokens: None,
+                    max_output_tokens: entry
+                        .get("max_output_tokens")
+                        .and_then(serde_json::Value::as_u64)
+                        .filter(|&value| value > 0)
+                        .and_then(|value| usize::try_from(value).ok()),
                     reasoning_efforts,
                     reasoning_default,
                     input_modalities: entry
@@ -273,7 +277,9 @@ fn parse_reasoning_evidence(
 ) {
     use crate::llm::ReasoningEvidence;
     let support = entry.pointer("/capabilities/supports_reasoning");
-    let reasoning = entry.pointer("/capabilities/reasoning");
+    let reasoning = entry
+        .get("reasoning")
+        .or_else(|| entry.pointer("/capabilities/reasoning"));
     let malformed_support = support.is_some_and(|value| !value.is_null() && !value.is_boolean());
     let malformed_object = reasoning.is_some_and(|value| !value.is_null() && !value.is_object());
     let enumeration = reasoning.and_then(|value| value.get("supported_efforts"));

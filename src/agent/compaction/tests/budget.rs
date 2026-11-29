@@ -14,6 +14,85 @@
 
 use super::*;
 
+#[path = "../../../../tests/common/mock_llm_server.rs"]
+mod mock_llm_server;
+
+#[tokio::test]
+async fn edenai_catalog_maximum_clamps_the_compaction_request() {
+    let server = mock_llm_server::MockLlmServer::start(mock_llm_server::MockLlmConfig {
+        model_path: Some("/v3/models".to_string()),
+        model_catalog_body: Some(serde_json::json!({"data": [{
+            "id": "example/summary",
+            "context_length": 32000,
+            "max_output_tokens": 4096,
+            "capabilities": {"output_modalities": ["text"]}
+        }]})),
+        frames: vec![mock_llm_server::content_frame("A summary.")],
+        end_after_frames: true,
+        ..Default::default()
+    })
+    .await
+    .expect("bind mock EdenAI server");
+    let engine: Arc<dyn Engine> = Arc::new(crate::llm::EngineImpl::new(
+        Arc::new(crate::llm::EdenAiProvider::new(
+            "edenai".to_string(),
+            server.base_url(),
+            "example/summary".to_string(),
+            None,
+        )),
+        crate::llm::EngineConfig {
+            provider_connection: "edenai".to_string(),
+            model: "example/summary".to_string(),
+            max_output_tokens: Some(1024),
+            temperature: None,
+            context_length: None,
+            api_base_url: None,
+            api_key: None,
+            reasoning: None,
+            compact_target_ratio: 0.5,
+            soft_compaction_threshold: 0.7,
+            hard_compaction_threshold: 0.9,
+        },
+    ));
+    let options = engine
+        .list_model_options()
+        .await
+        .expect("EdenAI model listing");
+    engine
+        .switch_model_option(&options[0])
+        .expect("select listed model");
+    assert_eq!(engine.effective_max_output_tokens(), Some(1024));
+    assert_eq!(engine.effective_context_length(), 32000);
+
+    let summary = generate_summary(
+        Arc::clone(&engine),
+        build_summary_request(
+            &[user("Summarize this conversation.")],
+            COMPACTION_SUMMARY_PROMPT,
+        ),
+        None,
+        CancellationToken::new(),
+        Default::default(),
+        None,
+    )
+    .await
+    .expect("summary generated");
+    assert_eq!(summary, "A summary.");
+    let bodies = server.request_bodies();
+    assert_eq!(bodies.len(), 1);
+    let body: serde_json::Value = serde_json::from_str(&bodies[0]).expect("chat request JSON");
+    assert_eq!(body["model"], "example/summary");
+    assert_eq!(
+        body["max_tokens"], 4096,
+        "raised summary limit must respect the catalog maximum"
+    );
+    assert_eq!(
+        engine.effective_max_output_tokens(),
+        Some(1024),
+        "compaction must not change the original engine"
+    );
+}
+
 #[test]
 fn the_budget_combines_the_window_with_the_engines_compaction_knobs() {
     let config = crate::llm::EngineConfig {
