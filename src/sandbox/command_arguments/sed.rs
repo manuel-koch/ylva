@@ -127,7 +127,12 @@ fn is_floor_command(command: &str) -> bool {
     if let Some(after_first) = strip_address(rest) {
         rest = after_first.trim_start();
         if let Some(after_comma) = rest.strip_prefix(',') {
-            match strip_address(after_comma.trim_start()) {
+            let second_address = after_comma.trim_start();
+            let parsed = match second_address.strip_prefix('+') {
+                Some(offset) => strip_digits(offset),
+                None => strip_address(second_address),
+            };
+            match parsed {
                 Some(after_second) => rest = after_second.trim_start(),
                 None => return false,
             }
@@ -181,6 +186,9 @@ mod tests {
             "2~3p",
             "/foo/p",
             "/foo/,/bar/p",
+            "/example/,+4p",
+            "1,+0p",
+            "1, +12!d",
             "1,5!d",
             " 1p ; 3q ",
             "1p\n2p",
@@ -221,6 +229,10 @@ mod tests {
             "garbage",
             "p p",
             "1,p",
+            "+4p",
+            "1,+p",
+            "1,+4w out",
+            "1,+4p;w out",
             ",3p",
             "//p",
             "/a\\/b/p",

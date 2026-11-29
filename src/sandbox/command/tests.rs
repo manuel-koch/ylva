@@ -1027,6 +1027,7 @@ fn sed_rules_require_allowed_scripts_and_match_each_script_command() {
         ("sed -n -e 5p -e 7p file", true),
         ("sed -n '5p;7p' file", true),
         ("sed -n 5,7p file", false),
+        ("sed -n '/example/,+4p' file", false),
         ("sed -n '5p;7d' file", false),
         ("sed -n 'w out' file", false),
         ("sed -n -e 5p -e 'w out' file", false),
@@ -1042,6 +1043,7 @@ fn sed_rules_require_allowed_scripts_and_match_each_script_command() {
     let permissive = conditional_context(&rules("allowed_scripts = ['.*'], "));
     for command in [
         "sed -n 'w out' f",
+        "sed -n '/example/,+4w out' f",
         "sed -n '1e id' f",
         "sed 's/a/b/e' f",
         "sed -n -f s f",
@@ -1052,6 +1054,12 @@ fn sed_rules_require_allowed_scripts_and_match_each_script_command() {
             "{command}"
         );
     }
+    assert_eq!(
+        permissive
+            .check_command("sed -n '/example/,+4p' f")
+            .map(|check| check.verdict),
+        Some(ApprovalVerdict::AutoApproved)
+    );
     assert_eq!(
         permissive
             .check_command("sed -n 1p f")

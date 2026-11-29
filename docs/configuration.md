@@ -1685,8 +1685,10 @@ newlines, and every command, trimmed, must fully match one pattern. Example:
 
 A fixed safety floor applies to all `sed` rules and cannot be widened: only
 `[addr[,addr]][!]cmd` with simple addresses (number, `$`, `first~step`,
-`/regex/` without `/`, `\\`, `[`) and `cmd` in `p d q Q = n N x g G h H D P l z F`
-is analyzable. `w W e r R s y a i c`, blocks and everything else make the
+`/regex/` without `/`, `\\`, `[`; a second address may also be GNU sed's `+N`)
+and `cmd` in `p d q Q = n N x g G h H D P l z F` is analyzable. `+N` is
+a GNU sed extension; support varies across sed implementations. An `allowed_scripts`
+pattern must still match it. `w W e r R s y a i c`, blocks and everything else make the
 command incomplete, so no rule matches it, whatever the patterns say.
 Patterns can only narrow the floor; invalid or empty patterns fail loading.
 `printf` accepts only `--` as option; `printf -v var` (assigns shell state) is
