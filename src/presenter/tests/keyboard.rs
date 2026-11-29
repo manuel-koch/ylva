@@ -1173,6 +1173,78 @@ fn an_edited_rule_is_validated_and_restored_on_cancel() {
 }
 
 #[test]
+fn a_path_grant_dialog_reports_hidden_target_and_tilde_causes() {
+    use crate::tui_reducer_state::GrantRowSelection;
+    let marker = crate::grants::GrantSubjects::Single(crate::grants::GrantSubject::Path(
+        std::path::PathBuf::from(
+            "/home/user/.cargo/registry/src/crates/index.example-1.2.3/.cargo-ok",
+        ),
+    ));
+    let path_draft = |rule: &str| crate::grants::GrantDraft {
+        tool: crate::grants::GrantTool::Search,
+        name: None,
+        rule: Some(rule.to_string()),
+    };
+    let preview_for = |id: Uuid| crate::agent::GrantPreview {
+        id,
+        rows: vec![path_draft("/home/user/.cargo/registry/src/**")],
+        already_allowed: 0,
+        other_parts: false,
+        refusal: None,
+        persistent_unavailable: None,
+        marker_to_create: None,
+        subjects: marker.clone(),
+        workspace_root: std::path::PathBuf::from("/home/user"),
+    };
+    let (mut state, _) = state_with_grant_dialog(preview_for);
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(!dialog.can_confirm());
+    let reason = dialog.confirm_disabled_reason().expect("a reason");
+    assert!(
+        reason.contains("hidden file"),
+        "the hidden-basename mismatch names the cause, {reason:?}"
+    );
+
+    // Keeping the edited explicit-basename rule re-enables confirmation.
+    state.focus_grant_row(0);
+    press(&mut state, KeyCode::Enter);
+    if let Some(dialog) = state.grant_dialog.as_mut() {
+        dialog.rows[0].draft.rule = Some("/home/user/.cargo/registry/src/**/.cargo-ok".to_string());
+    }
+    assert!(press(&mut state, KeyCode::Enter).is_empty(), "enter keeps");
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(dialog.can_confirm());
+    assert!(dialog.confirm_disabled_reason().is_none());
+
+    // While the tilde rule is edited the disabled reason names the edit.
+    state.focus_grant_row(0);
+    press(&mut state, KeyCode::Enter);
+    if let Some(dialog) = state.grant_dialog.as_mut() {
+        dialog.rows[0].draft.rule = Some("~/notes".to_string());
+    }
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(!dialog.can_confirm());
+    let reason = dialog.confirm_disabled_reason().expect("a reason");
+    assert!(
+        reason.contains("Enter"),
+        "while editing, the reason explains how to keep, {reason:?}"
+    );
+    press(&mut state, KeyCode::Enter);
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    let reason = dialog.confirm_disabled_reason().expect("a reason");
+    assert!(
+        reason.contains("literal") && reason.contains("`~`"),
+        "after keeping, the literal-tilde parse error is the cause: {reason:?}"
+    );
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert_eq!(
+        dialog.rows[0].selection,
+        GrantRowSelection::Temporary,
+        "the kept rule stays selected as drafted"
+    );
+}
+
+#[test]
 fn confirming_after_a_failed_grant_retries_saving_without_reloading() {
     use crate::grants::GrantScope::Persistent;
     let (mut state, tool_id) = state_with_grant_dialog(grant_preview);
@@ -1352,6 +1424,90 @@ fn the_grant_dialog_goes_back_without_resolving_the_prompt() {
     assert!(effects.is_empty());
     assert!(state.grant_dialog.is_none());
     assert!(matches!(state.focus, Focus::ToolApproval { .. }));
+}
+
+#[test]
+fn clicking_back_while_editing_restores_the_rule_like_esc() {
+    let (mut state, _) = state_with_grant_dialog(grant_preview);
+    state.focus_grant_row(0);
+    press(&mut state, KeyCode::Enter);
+    for character in "git push".chars() {
+        press(&mut state, KeyCode::Char(character));
+    }
+    // Simulate the drawn Back button's hit area, as the View records it.
+    state.layout.grant_dialog.back_button = ratatui::layout::Rect::new(10, 5, 12, 1);
+    let effects = update(
+        &mut state,
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            column: 12,
+            row: 5,
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            modifiers: KeyModifiers::NONE,
+        }),
+        &empty_textarea(),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(dialog.editing.is_none(), "the click ended the edit");
+    assert_eq!(
+        dialog.rows[0].draft.rule.as_deref(),
+        Some("make test"),
+        "the edit was restored, not kept"
+    );
+    // A further Back click (now unedited) still leaves the dialog for the
+    // approval prompt.
+    let effects = update(
+        &mut state,
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            column: 12,
+            row: 5,
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            modifiers: KeyModifiers::NONE,
+        }),
+        &empty_textarea(),
+    );
+    assert!(effects.is_empty());
+    assert!(state.grant_dialog.is_none());
+}
+
+#[test]
+fn reload_click_is_refused_while_a_rule_is_edited() {
+    let (mut state, _) = state_with_grant_dialog(grant_preview);
+    state.grant_dialog_failed(
+        state
+            .grant_dialog
+            .as_ref()
+            .map(|dialog| dialog.preview.id)
+            .unwrap(),
+        "file changed".to_string(),
+        true,
+    );
+    state.focus_grant_row(0);
+    press(&mut state, KeyCode::Enter);
+    state.layout.grant_dialog.reload_button = ratatui::layout::Rect::new(30, 5, 14, 1);
+    let effects = update(
+        &mut state,
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            column: 32,
+            row: 5,
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            modifiers: KeyModifiers::NONE,
+        }),
+        &empty_textarea(),
+    );
+    assert!(
+        effects.is_empty(),
+        "editing keeps the reload inert: {effects:?}"
+    );
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(dialog.editing.is_some(), "the edit stays active");
+    assert!(
+        dialog
+            .failure
+            .as_ref()
+            .is_some_and(|failure| !failure.reloaded),
+        "no reload happened: `reloaded` stayed false"
+    );
 }
 
 #[test]

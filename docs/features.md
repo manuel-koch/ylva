@@ -1440,6 +1440,12 @@ temporary). A notice shows what was granted. A call without any grantable part s
 the second page and can only be approved once. Rows left `one-time` and ungrantable parts of the
 call are not covered; the call itself still runs once as approved.
 
+When *Grant* is disabled the reason is always visible (including while the body is scrolled) in
+the pinned notes area or on the row itself: the call's refusal, an open rule edit, a pending
+answer, an all-`one-time` selection, or the selected row's validation error. For a hidden target
+this distinguishes a literal `~` rule (rejected as literal) from a valid glob that does not cover
+the call's hidden file.
+
 If creating the grants fails (a rejected rule, a save refused, `grants.toml` changed behind Ylva's
 back), the dialog stays open and shows the reason — this is the only place it is reported, no
 transcript notice is added. When the save was refused because `grants.toml` changed on disk, a
@@ -1466,6 +1472,35 @@ with the reloaded base. The used *Reload* button turns muted — a later refusal
 
 See [grant configuration](configuration.md#tool-approval-grants) for the file format and
 matching rules.
+
+When the proposed rule still covers nothing even though the tree looks
+right, the resolved target is often a hidden file. Path
+wildcards do not match dot-prefixed components unless the pattern spells
+them, so `/Users/johndoe/.cargo/registry/src/**` covers ordinary descendants
+but never that a dotted basename; `/Users/johndoe/.cargo/registry/src/**/.*`
+spells it without broadly matching other hidden files.
+
+When *Grant* stays disabled after such a rule, the dialog names what blocks
+it (refusal, open edit, pending answer, all-`one-time` selection, or the
+selected row's validation error); for a hidden target this distinguishes a
+literal `~` rule from a valid glob that does not cover the call's hidden
+file. The reason stays pinned in the notes area above the buttons so it
+remains visible while the body is scrolled.
+
+### Editing a proposed rule
+
+`enter` (or a double-click on the rule) starts editing; while editing a muted
+note stays pinned in the notes area above the buttons so the keys remain visible
+with the body scrolled: `enter` keeps the edited rule and `esc` restores the
+previous one. *Grant* stays disabled while the edit is open and names this as
+the reason next to the button; a kept edit ends the edit so *Grant* can be
+used again. During the edit *Back* is shown muted and, like keyboard `esc`,
+its click ends the edit restoring the rule without leaving the dialog (only a
+second click after the edit ends goes back), and *Reload* is inert. A kept
+rule revalidates live: a literal `~` rule reports the literal-path error, and
+a valid glob that misses the pending call (typically a hidden basename the
+rule does not spell) reports that the rule does not cover the call's hidden
+file rather than implying the glob is malformed.
 
 ### Layered global persona and initialization
 

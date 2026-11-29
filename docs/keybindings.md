@@ -52,9 +52,9 @@ conversation. The original draft returns after all approvals are resolved.
 | `←` `→` / `space` / click a row | Grant dialog | Cycle the focused row's selector (`one-time`, `temporary`, `persistent`) |
 | `enter` on a row / double-click its rule (✎) | Grant dialog | Edit the row's rule: type at the caret, `←` `→` `home` `end` move it, `backspace` / `delete` remove, `ctrl-u` clears, `enter` keeps, `esc` restores; a single click on the rule only focuses the row |
 | `pgup` `pgdn` `home` `end` / mouse wheel | Grant dialog | Scroll the dialog body when it does not fit the space above the input |
-| `enter` / left-click *Grant* | Grant dialog | Approve the tool and create the selected grants; the dialog stays open with the reason if nothing could be created |
-| `enter` / left-click *Reload* | Grant dialog | After a save refused because `grants.toml` changed on disk: accept the file as it is now (✓ toast); muted after use, a further failure re-offers it; nothing is saved and the approval stays pending |
-| `esc` / `ctrl-c` / left-click *Back* or outside | Grant dialog | Return to the approval prompt |
+| `enter` / left-click *Grant* | Grant dialog | Approve the tool and create the selected grants; disabled (with a visible reason in the notes) while a rule edit is open, an answer is pending, nothing is selected, or a selected rule fails validation |
+| `enter` / left-click *Reload* | Grant dialog | After a save refused because `grants.toml` changed on disk: accept the file as it is now (✓ toast); muted after use, a further failure re-offers it; nothing is saved and the approval stays pending; inert while a rule edit is open |
+| `esc` / `ctrl-c` / left-click *Back* or outside | Grant dialog | Return to the approval prompt; while a rule edit is open, `esc`/`ctrl-c`/`Back` first end the edit restoring the previous rule instead of leaving the dialog |
 | `enter` | Approval sub-mode, Approve focused | Approve the tool; text in the input field is left untouched |
 | `enter` | Approval sub-mode, Deny focused | Deny the tool with the input text as the reason, then clear the field |
 | `enter` | Approval sub-mode, no button focused | No effect (typed text never changes what a bare `enter` does) |

@@ -292,6 +292,85 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_target_basename_is_not_covered_by_a_bare_wildcard() {
+        // The reproduction of the reported issue: a Cargo-registry marker
+        // file under a package's `src` directory is hidden (`built` crate
+        // writes `.cargo-ok`), and the approval that requested a grant was
+        // denied by the `dot_path` floor because of that basename.
+        let registry = "/home/user/.cargo/registry/src";
+        let target = format!("{registry}/crates/index.example-1.2.3/.cargo-ok");
+        assert!(
+            !matches("/home/user/.cargo/registry/src/**", &target),
+            "`src/**` must not cover the hidden basename without spelling it"
+        );
+        assert!(
+            matches("/home/user/.cargo/registry/src/**/.cargo-ok", &target),
+            "spelling the hidden basename must cover the marker"
+        );
+        // The explicit-basename rule is not a hidden-dir bypass: it covers
+        // the basename beneath visible directories at any depth, and stays
+        // silent for other basenames under `src`.
+        assert!(!matches(
+            "/home/user/.cargo/registry/src/**/.cargo-ok",
+            &format!("{registry}/crates/index.example-1.2.3/src/lib.rs"),
+        ));
+        assert!(
+            matches(
+                "/home/user/.cargo/registry/src/**/.cargo-ok",
+                &format!("{registry}/crates/index.example-1.2.3/tests/.cargo-ok"),
+            ),
+            "the spelled basename matches beneath other visible directories"
+        );
+        assert!(
+            !matches(
+                "/home/user/.cargo/registry/src/**/.cargo-ok",
+                "/home/user/.cargo/registry/index.example/.cargo-ok",
+            ),
+            "a sibling outside `src` is not covered"
+        );
+        // Outside the intended tree neither rule reaches.
+        assert!(!matches(
+            "/home/user/.cargo/registry/src/**/.cargo-ok",
+            "/home/user/.cargo/registry/other/.cargo-ok",
+        ));
+        assert!(!matches(
+            "/home/user/.cargo/registry/src/**",
+            "/home/user/.cargo/registry/other/src/lib.rs",
+        ));
+    }
+
+    #[test]
+    fn a_leading_tilde_rule_is_rejected_as_a_literal_path() {
+        // Grant rules are literal, unlike tool arguments where `~` is
+        // expanded before sandbox evaluation; the parser must keep both
+        // behaviors distinct.
+        let error = PathRule::parse("~/notes")
+            .expect_err("a tilde rule must be rejected")
+            .0;
+        assert!(
+            error.contains("the path rule is literal"),
+            "the rejection names the literal rule, {error:?}"
+        );
+        assert!(
+            error.contains("`~`"),
+            "the rejection mentions `~` specifically, {error:?}"
+        );
+        // The same spelling is still expanded for tool arguments, keeping
+        // the two behaviors apart.
+        let expands = |name: &str| {
+            if name == "HOME" {
+                Some("/home/user".to_string())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            expand_path_tokens("$HOME/notes", &expands),
+            "/home/user/notes"
+        );
+    }
+
+    #[test]
     fn symlink_escape_is_judged_on_the_resolved_target() {
         let directory = tempfile::tempdir().unwrap();
         let workspace = std::fs::canonicalize(directory.path()).unwrap();

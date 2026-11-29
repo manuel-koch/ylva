@@ -939,7 +939,10 @@ pub(super) fn route_mouse(
 }
 
 /// A click inside the grant dialog; the prompt beneath it is unreachable until
-/// the dialog closes, and a click outside the dialog goes back.
+/// the dialog closes, and a click outside the dialog goes back. While a rule
+/// is being edited, *Back* performs the same action as the keyboard `esc`
+/// (ending the edit without keeping it, restoring the rule and staying in the
+/// dialog), matching the button's muted rendering during the edit.
 fn click_grant_dialog(state: &mut AppState, column: u16, row: u16) -> Vec<Effect> {
     let position = (column, row).into();
     let layout = state.layout.grant_dialog.clone();
@@ -949,7 +952,15 @@ fn click_grant_dialog(state: &mut AppState, column: u16, row: u16) -> Vec<Effect
     if layout.reload_button.contains(position) {
         return state.reload_grant_dialog();
     }
-    if layout.back_button.contains(position) || !layout.rect.contains(position) {
+    let on_back = layout.back_button.contains(position);
+    if on_back || !layout.rect.contains(position) {
+        let editing = state
+            .visible_grant_dialog()
+            .is_some_and(|dialog| dialog.editing.is_some());
+        if on_back && editing {
+            state.end_grant_edit(false);
+            return vec![];
+        }
         state.close_grant_dialog();
     } else if let Some(index) = layout
         .rules

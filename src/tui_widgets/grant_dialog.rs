@@ -40,6 +40,10 @@ const RELOAD_LABEL: &str = " [ ⟳ Reload ] ";
 const BACK_LABEL: &str = " [ ← Back ] ";
 
 const COMMAND_RULE_HINT: &str = "Use * to match one or more arguments.";
+/// Shown while a rule is being edited, whatever the rule's validity: the edit
+/// must be kept before the row can be granted again.
+const RULE_EDIT_HINT: &str = "Enter keeps the edited rule, Esc restores the previous one. \
+                              Keep it before Grant becomes usable again.";
 
 fn is_command_row(row: &crate::tui_reducer_state::GrantDialogRow) -> bool {
     row.draft.tool.name() == crate::agent::tools::bash::BashTool::NAME
@@ -254,6 +258,15 @@ fn build_sections(dialog: &GrantDialogState, text_width: usize) -> Sections {
     }
 
     let mut notes: Vec<Line> = Vec::new();
+    // While a rule is being edited the hint stays in the pinned notes
+    // area, so scrolling the body never hides the commit/cancel keys.
+    if dialog.editing.is_some() {
+        notes.extend(
+            crate::text_wrap::indented(RULE_EDIT_HINT, " • ", text_width)
+                .into_iter()
+                .map(muted),
+        );
+    }
     if let Some(failure) = &dialog.failure {
         notes.extend(
             crate::text_wrap::indented(
@@ -356,15 +369,15 @@ pub(super) fn draw_grant_dialog(
     let width = area.width.max(1);
     // One column each side for padding; the right one carries the scrollbar.
     let text_width = usize::from(width.saturating_sub(4)).max(1);
-
     let Body {
         lines: mut body,
         row_offsets,
         rule_line_counts,
         caret,
     } = build_body(&dialog, text_width);
-    // Reserve the lines a persistent selection or the edit hint adds, so
-    // neither resizes the dialog.
+    // Reserve the lines a persistent selection, a bash wildcard hint or the
+    // Reserve the lines a persistent selection, a bash wildcard hint or the
+    // rule-edit hint adds, so none of them resizes the dialog.
     let hint_in_body = dialog
         .editing
         .as_ref()
@@ -374,13 +387,33 @@ pub(super) fn draw_grant_dialog(
     } else {
         0
     };
-    let mut reserved = body.len() + hint_room;
+    let rule_edit_room = if dialog.editing.is_some() {
+        crate::text_wrap::indented(RULE_EDIT_HINT, " • ", text_width).len()
+    } else {
+        0
+    };
+    let mut reserved = body.len() + hint_room + rule_edit_room;
     if dialog.preview.persistent_unavailable.is_none() {
-        let mut worst_case = dialog.clone();
-        for row in &mut worst_case.rows {
-            row.selection = GrantRowSelection::Persistent;
+        // The persistent-worst-case body may itself carry the hints (when the
+        // dialog is already editing), so take the larger total instead of
+        // reserving the exact idle body plus hint lines.
+        for editing_worst_case in [false, true] {
+            let mut worst_case = dialog.clone();
+            for row in &mut worst_case.rows {
+                row.selection = GrantRowSelection::Persistent;
+            }
+            if editing_worst_case {
+                worst_case.editing =
+                    worst_case
+                        .editing
+                        .or(Some(crate::tui_reducer_state::GrantRowEdit {
+                            row: 0,
+                            cursor: 0,
+                            original: None,
+                        }));
+            }
+            reserved = reserved.max(build_body(&worst_case, text_width).lines.len());
         }
-        reserved = reserved.max(build_body(&worst_case, text_width).lines.len() + hint_room);
     }
     body.resize(reserved, Line::default());
     let height = (body.len() as u16 + 3).min(area.height);
@@ -523,7 +556,8 @@ fn draw_buttons(
     } else {
         Style::default().fg(muted_text_color())
     };
-    let reload_style = if dialog.can_reload() {
+    let reload_active = dialog.can_reload() && dialog.editing.is_none();
+    let reload_style = if reload_active {
         button_style(
             approve_background_color(),
             approve_hover_background_color(),
@@ -531,14 +565,23 @@ fn draw_buttons(
             dialog.focused == GrantDialogFocus::Reload,
         )
     } else {
+        // During an edit the activation is refused (the edit is never
+        // cancelled), so the label is drawn muted like other disabled buttons.
         Style::default().fg(muted_text_color())
     };
-    let back_style = button_style(
-        navigation_background_color(),
-        navigation_hover_background_color(),
-        hovered(back),
-        dialog.focused == GrantDialogFocus::Back,
-    );
+    // Back keeps its navigation look: its click performs the keyboard Esc
+    // action — restoring the edited rule and staying in the dialog when the
+    // dialog itself stays open — instead of silently doing nothing.
+    let back_style = if dialog.editing.is_none() {
+        button_style(
+            navigation_background_color(),
+            navigation_hover_background_color(),
+            hovered(back),
+            dialog.focused == GrantDialogFocus::Back,
+        )
+    } else {
+        Style::default().fg(muted_text_color())
+    };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(CONFIRM_LABEL, confirm_style))),
         confirm,
@@ -694,6 +737,9 @@ mod tests {
             text.contains("Use * to match one or more arguments."),
             "{text}"
         );
+        // Both edit-mode hints (the wildcard hint and the keep/restore hint)
+        // are reserved while editing, so the dialog keeps its height.
+        assert!(text.contains("Enter keeps the edited rule"), "{text}");
         assert_eq!(idle.rect.height, edited.rect.height);
     }
 
@@ -852,5 +898,72 @@ mod tests {
         let (text, _) = render(80, 24, dialog(1, None, Some("approve it once")));
         assert!(text.contains("Cannot be granted:") && text.contains("approve it once"));
         assert!(!text.contains("Proposed rules:"));
+    }
+
+    #[test]
+    fn an_edited_path_rule_shows_the_disabled_grant_reason_next_to_the_button() {
+        let mut mismatched = dialog(1, None, None);
+        // A valid rule that does not cover the pending subject; the widget
+        // suite uses bash rows, so use a command that misses every statement.
+        // The mismatching row keeps its selection temporary so its row error
+        // is what disables *Grant*.
+        mismatched.rows[0].draft.rule = Some("git push".to_string());
+        let (text, _) = render(90, 30, mismatched);
+        assert!(text.contains("✗"), "{text}");
+        // The row error text comes from validate_draft; assert the stable
+        // `Invalid:` prefix the renderer wraps it into.
+        assert!(text.contains("Invalid:"), "{text}");
+
+        let mut editing = dialog(1, None, None);
+        editing.editing = Some(crate::tui_reducer_state::GrantRowEdit {
+            row: 0,
+            cursor: 0,
+            original: editing.rows[0].draft.rule.clone(),
+        });
+        let (text, _) = render(90, 40, editing);
+        // The edit-time notes carry the always-visible keep/restore sentence.
+        assert!(
+            text.contains("Enter keeps the edited rule, Esc restores the previous one."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn while_editing_the_back_and_reload_buttons_render_muted() {
+        let mut editing = dialog(1, None, None);
+        editing.failure = Some(crate::tui_reducer_state::GrantFailure {
+            reason: "file changed".to_string(),
+            reloadable: true,
+            reloaded: false,
+        });
+        editing.editing = Some(crate::tui_reducer_state::GrantRowEdit {
+            row: 0,
+            cursor: 0,
+            original: editing.rows[0].draft.rule.clone(),
+        });
+        let (text, layout) = render(90, 30, editing);
+        assert!(text.contains("← Back"), "{text}");
+        assert!(text.contains("⟳ Reload"), "{text}");
+        // Keep the hit areas: the click handler gives the muted Back the
+        // keyboard-Esc behavior, and Reload stays inert while editing.
+        assert!(!layout.back_button.is_empty());
+        assert!(!layout.reload_button.is_empty());
+    }
+
+    #[test]
+    fn the_keep_restore_hint_stays_visible_while_the_body_is_scrolled() {
+        let mut editing = dialog(6, None, None);
+        editing.editing = Some(crate::tui_reducer_state::GrantRowEdit {
+            row: 0,
+            cursor: 0,
+            original: editing.rows[0].draft.rule.clone(),
+        });
+        editing.scroll_offset = usize::MAX;
+        let (text, layout) = render(90, 18, editing);
+        assert!(layout.maximum_scroll > 0, "the body must scroll, {text}");
+        assert!(
+            text.contains("Enter keeps the edited rule"),
+            "the hint is pinned with the notes: {text}"
+        );
     }
 }

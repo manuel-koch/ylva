@@ -87,12 +87,23 @@ pub fn validate_draft(
 ) -> Result<Grant, GrantError> {
     let grant = Grant::from_stored(draft.tool, draft.name.as_deref(), draft.rule.as_deref())?;
     let mismatch = || GrantError::new("the rule does not match the call being approved");
+    let covers_none =
+        || GrantError::new("the rule does not cover the hidden file of the call being approved");
     match subjects {
         GrantSubjects::NotGrantable => Err(mismatch()),
         GrantSubjects::Single(subject) => grant
             .covers(subject, workspace_root)
             .then_some(grant)
-            .ok_or_else(mismatch),
+            .ok_or_else(|| match subject {
+                GrantSubject::Path(resolved)
+                    if resolved
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with('.')) =>
+                {
+                    covers_none()
+                }
+                _ => mismatch(),
+            }),
         GrantSubjects::Commands(statements) => {
             let GrantMatcher::Command(rule) = &grant.matcher else {
                 return Err(mismatch());
@@ -354,6 +365,83 @@ mod tests {
         assert!(validate_draft(&draft(GrantTool::Read, "./src/*"), &subjects, root).is_ok());
         assert!(validate_draft(&draft(GrantTool::Read, "./docs/*"), &subjects, root).is_err());
         assert!(validate_draft(&draft(GrantTool::Read, "**"), &subjects, root).is_err());
+        // The reproduction of the reported issue: a Cargo-registry marker
+        // file (`.cargo-ok`) is a dot-prefixed basename, so the registry
+        // `src/**` wildcard does not cover it while the explicitly spelled
+        // basename does. `validate_draft` must judge the same resolved path
+        // as the sandbox policy does.
+        let marker = GrantSubjects::Single(GrantSubject::Path(PathBuf::from(
+            "/home/user/.cargo/registry/src/crates/index.example-1.2.3/.cargo-ok",
+        )));
+        let home = Path::new("/home/user");
+        assert!(
+            validate_draft(
+                &draft(
+                    GrantTool::Search,
+                    "/home/user/.cargo/registry/src/**/.cargo-ok"
+                ),
+                &marker,
+                home,
+            )
+            .is_ok(),
+            "an explicit hidden basename covers the pending target"
+        );
+        let refused = validate_draft(
+            &draft(GrantTool::Search, "/home/user/.cargo/registry/src/**"),
+            &marker,
+            home,
+        );
+        let reason = refused.unwrap_err().0;
+        assert!(
+            reason.contains("does not cover the hidden file"),
+            "a valid glob that misses the hidden target names it, {reason:?}"
+        );
+        // An ordinary visible target keeps the generic mismatch wording.
+        let visible = validate_draft(
+            &draft(GrantTool::Read, "./docs/*"),
+            &GrantSubjects::Single(GrantSubject::Path(PathBuf::from("/work/src/a.rs"))),
+            root,
+        );
+        assert!(
+            visible
+                .unwrap_err()
+                .0
+                .contains("does not match the call being approved"),
+            "a visible miss keeps the generic mismatch, see an_edited_path_rule_must_cover_the_target"
+        );
+        // The spelled rule stays narrow for paths it does not name: other
+        // basenames under `src` are not covered.
+        assert!(validate_draft(
+            &draft(
+                GrantTool::Search,
+                "/home/user/.cargo/registry/src/**/.cargo-ok"
+            ),
+            &GrantSubjects::Single(GrantSubject::Path(PathBuf::from(
+                "/home/user/.cargo/registry/src/crates/index.example-1.2.3/src/lib.rs"
+            ))),
+            home,
+        )
+        .is_err());
+        // The workspace-anchored spelling of the same rule covers a hidden
+        assert!(validate_draft(
+            &draft(GrantTool::Search, "./.cargo/registry/src/**/.*"),
+            &GrantSubjects::Single(GrantSubject::Path(PathBuf::from(
+                "/work/.cargo/registry/src/crates/index.example-1.2.3/.cargo-ok"
+            ))),
+            Path::new("/work"),
+        )
+        .is_ok());
+        assert!(validate_draft(
+            &draft(
+                GrantTool::Search,
+                "/home/user/.cargo/registry/src/**/.cargo-ok"
+            ),
+            &GrantSubjects::Single(GrantSubject::Path(PathBuf::from(
+                "/work/.cargo/registry/src/crates/index.example-1.2.3/.cargo-ok"
+            ))),
+            Path::new("/work"),
+        )
+        .is_err());
     }
 
     #[test]

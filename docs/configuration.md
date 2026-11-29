@@ -1241,6 +1241,18 @@ names, and duplicates are ignored.
   `xargs`, …) and destructive programs with a trailing `*` are rejected.
   The working directory and environment are not matched.
 
+Paths are judged after the same resolution the sandbox applies (symlinks
+followed, `~`/`$ENVVAR` in tool arguments expanded), but a grant rule is
+literal: `~` and `$NAME` are never expanded in the rule itself, so write the
+resolved path or a workspace-relative `./` rule. Like all custom glob rules,
+wildcards do not match dot-prefixed components unless the pattern spells the
+dot — see the *Custom glob matching* rules below — so a rule ending in
+`/src/**` does not cover a target named `.cargo-ok`; spell the basename
+(`/src/**/.*`) or name the file to cover it. A selected rule that misses the
+call keeps *Grant* disabled in the dialog with that cause: a literal `~` rule
+reports the literal-path error, a valid glob that misses a hidden basename
+reports the uncovered hidden file.
+
 Because grants match the call and not the file content, a `write` or `edit`
 grant permits any later content change at that path.
 

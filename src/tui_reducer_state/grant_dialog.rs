@@ -131,13 +131,40 @@ impl GrantDialogState {
     /// Whether the selection can be confirmed: at least one row that is
     /// not `one-time`, every such row valid, nothing being edited or awaiting an answer.
     pub fn can_confirm(&self) -> bool {
-        self.preview.refusal.is_none()
-            && self.editing.is_none()
-            && !self.awaiting_answer
-            && self.selected_rows().next().is_some()
-            && self.rows.iter().enumerate().all(|(index, row)| {
-                row.selection == GrantRowSelection::OneTime || self.row_error(index).is_none()
-            })
+        self.confirm_disabled_reason().is_none()
+    }
+
+    /// The single source of truth for why *Grant* is unavailable: the pending
+    /// call's refusal, an active rule edit, an outstanding agent answer, an
+    /// empty selection, or a selected row whose rule the agent would reject.
+    /// The widget renders this next to the disabled button, so the shown
+    /// reason and the button state cannot drift apart.
+    pub fn confirm_disabled_reason(&self) -> Option<String> {
+        if let Some(reason) = &self.preview.refusal {
+            return Some(reason.clone());
+        }
+        if self.editing.is_some() {
+            return Some(
+                "Keep (Enter) or restore (Esc) the rule you are editing \
+                 before granting."
+                    .to_string(),
+            );
+        }
+        if self.awaiting_answer {
+            return Some("Waiting for the agent's answer to the last grant.".to_string());
+        }
+        if self.selected_rows().next().is_none() {
+            return Some(
+                "No grant is selected: set a row to temporary or persistent \
+                 to grant, or go back to approve once."
+                    .to_string(),
+            );
+        }
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.selection != GrantRowSelection::OneTime)
+            .find_map(|(index, _)| self.row_error(index))
     }
 
     /// Whether a reloadable failure offers an enabled *Reload* button: a
@@ -572,5 +599,149 @@ impl AppState {
             }
             None => vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grants::GrantTool;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn path_preview(id: Uuid, target: PathBuf) -> crate::agent::GrantPreview {
+        crate::agent::GrantPreview {
+            id,
+            rows: vec![GrantDraft {
+                tool: GrantTool::Search,
+                name: None,
+                rule: Some(format!("{}/src/**", target.parent().unwrap().display())),
+            }],
+            already_allowed: 0,
+            other_parts: false,
+            refusal: None,
+            persistent_unavailable: None,
+            marker_to_create: None,
+            subjects: crate::grants::GrantSubjects::Single(crate::grants::GrantSubject::Path(
+                target.clone(),
+            )),
+            workspace_root: PathBuf::from("/work"),
+        }
+    }
+
+    fn state_with_preview(preview: crate::agent::GrantPreview) -> (AppState, Uuid) {
+        let id = preview.id;
+        let mut state = AppState::new();
+        state.focus = Focus::ToolApproval {
+            tool_id: id,
+            tool_name: "search".to_string(),
+        };
+        state.open_grant_dialog(preview);
+        (state, id)
+    }
+
+    fn hidden_marker_state() -> (AppState, Uuid) {
+        state_with_preview(path_preview(
+            Uuid::new_v4(),
+            PathBuf::from("/home/user/.cargo/registry/src/crates/index.example-1.2.3/.cargo-ok"),
+        ))
+    }
+
+    #[test]
+    fn the_selected_hidden_target_mismatch_disables_confirmation_with_a_hidden_reason() {
+        let (state, _) = hidden_marker_state();
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(!dialog.can_confirm(), "a covering-off rule cannot confirm");
+        let reason = dialog.confirm_disabled_reason().expect("a reason");
+        assert!(
+            reason.contains("hidden file"),
+            "the reason names the hidden target, {reason:?}"
+        );
+    }
+
+    #[test]
+    fn a_literal_tilde_rule_reports_itself_as_the_blocked_cause() {
+        let (mut state, _) = hidden_marker_state();
+        state.focus_grant_row(0);
+        state.begin_grant_edit();
+        state.end_grant_edit(true);
+        if let Some(dialog) = state.grant_dialog.as_mut() {
+            dialog.rows[0].draft.rule = Some("~/notes".to_string());
+        }
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(!dialog.can_confirm());
+        let row_error = dialog.row_error(0).expect("a row error");
+        assert!(
+            row_error.contains("~") && row_error.contains("literal"),
+            "the row error identifies the literal tilde, {row_error:?}"
+        );
+        let reason = dialog.confirm_disabled_reason().expect("a reason");
+        assert_eq!(reason, row_error, "the row error is the disabled reason");
+    }
+
+    #[test]
+    fn an_explicit_hidden_basename_allows_confirmation_and_stays_explained_while_scrolled() {
+        let (mut state, _) = hidden_marker_state();
+        if let Some(dialog) = state.grant_dialog.as_mut() {
+            dialog.rows[0].draft.rule =
+                Some("/home/user/.cargo/registry/src/**/.cargo-ok".to_string());
+        }
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(dialog.can_confirm(), "the covering rule can confirm");
+        assert!(
+            dialog.confirm_disabled_reason().is_none(),
+            "a grantable selection needs no disabled reason"
+        );
+        // An empty selection keeps Grant disabled for its own visible reason.
+        state.select_grant_row(0, GrantRowSelection::OneTime);
+        let reason = state
+            .grant_dialog
+            .as_ref()
+            .unwrap()
+            .confirm_disabled_reason()
+            .expect("a reason");
+        assert!(
+            reason.contains("one-time") || reason.contains("temporar"),
+            "the empty-selection reason names the scopes, {reason:?}"
+        );
+    }
+
+    #[test]
+    fn editing_and_outstanding_answers_block_confirmation_with_visible_reasons() {
+        let (mut state, _) = hidden_marker_state();
+        state.focus_grant_row(0);
+        state.begin_grant_edit();
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(
+            !dialog.can_confirm() && dialog.confirm_disabled_reason().is_some(),
+            "an active edit blocks confirmation"
+        );
+        let reason = dialog.confirm_disabled_reason().unwrap();
+        assert!(
+            reason.to_lowercase().contains("enter"),
+            "the edit reason points at keeping the edit, {reason:?}"
+        );
+        state.end_grant_edit(true);
+        state.grant_dialog.as_mut().unwrap().awaiting_answer = true;
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        let reason = dialog.confirm_disabled_reason().expect("a reason");
+        assert!(
+            reason.to_lowercase().contains("waiting") || reason.to_lowercase().contains("answer"),
+            "the awaiting reason names the outstanding answer, {reason:?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_blocks_confirmation_with_the_refusal_reason() {
+        let mut preview = path_preview(
+            Uuid::new_v4(),
+            PathBuf::from("/home/user/.cargo/registry/src/crates/index.example-1.2.3/.cargo-ok"),
+        );
+        preview.refusal = Some("this call cannot be granted".to_string());
+        let (state, _) = state_with_preview(preview);
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(!dialog.can_confirm());
+        let reason = dialog.confirm_disabled_reason().expect("a reason");
+        assert!(reason.contains("cannot be granted"), "{reason:?}");
     }
 }
