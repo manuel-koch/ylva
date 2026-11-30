@@ -450,13 +450,13 @@ the renderer's layout; it is not a runtime configuration file.
 
 ### Listing and maintenance
 
-`ylva session list [--include-subagents]` lists every session for the canonicalized
-launch directory as `<timestamp> <session-id> <title>`. The timestamp is last-use
-time: the latest persisted event timestamp, with creation time as the baseline
-when no later timestamp exists. Resuming records a new startup event; committing
-messages and other timestamped activity advances last use. Listing, title
-rewrites, source cloning, and maintenance do not advance it. Titles are rendered
-on one safe line. By default only roots are shown, least recently used first.
+`ylva session list [--include-subagents] [--format <text|json>]` lists every session for the
+canonicalized launch directory as `<timestamp> <session-id> <title>`. The timestamp is last-use
+time: the latest persisted event timestamp, with creation time as the baseline when no later
+timestamp exists. Resuming records a new startup event; committing messages and other timestamped
+activity advances last use. Listing, title rewrites, source cloning, and maintenance do not advance
+it. Titles are rendered on one safe line. By default only roots are shown, least recently used
+first.
 
 On Unix, a row ends with `[live]` if an exclusive session lock was held when
 checked. This means the session can be open and idle, not necessarily generating
@@ -477,6 +477,31 @@ parent-grouped listing, not a globally chronological timeline. Subagents with
 missing or unreadable parents remain visible with `[parent unavailable: <uuid>]`.
 Parent cycles produce warnings without hiding sessions. Grouping follows the
 stored parent identity; shared subagent transcripts are not duplicated under clones.
+
+#### JSON output
+
+`--format json` (default `text`) writes one JSON array to stdout, one object per
+session, in exactly the order and set the text mode prints for the same flags
+(empty inventory: `[]`). The array is flat; hierarchy is expressed by
+`parent_session_id` and `depth`. Warnings and diagnostics stay on stderr and
+the exit code does not depend on the format (see
+[session exit codes](#session-exit-codes)).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | string | Session UUID |
+| `title` | string | Title on one safe line; may be empty |
+| `last_used_at` | string | RFC 3339 last use, as printed by text mode |
+| `created_at` | string | RFC 3339 creation time |
+| `has_messages` | boolean | Whether the session has committed messages |
+| `parent_session_id` | string or `null` | Stored parent UUID; `null` for roots |
+| `depth` | integer | `0` for roots, `1` and deeper for subagents |
+| `live` | boolean or `null` | Writer lock held; `null` where the lock cannot be checked (non-Unix or check error, which also warns on stderr) |
+| `parent_unavailable` | boolean | `true` only when the parent session is missing or unreadable; parent cycles only warn on stderr |
+
+Conventions: `snake_case` names, RFC 3339 timestamps, explicit `null` rather
+than omitted fields. Changes are additive only and there is no schema version
+field, so consumers must ignore unknown fields.
 
 Listing is read-only, includes active sessions, and reports unreadable entries
 on stderr. Session commands do not load provider configuration, read piped prompts,

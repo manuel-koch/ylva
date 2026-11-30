@@ -370,6 +370,9 @@ pub enum SessionCommand {
         /// Include subagent transcripts grouped beneath their parents
         #[arg(long)]
         include_subagents: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: ListFormat,
     },
     /// Delete selected sessions and unshared descendants
     Delete {
@@ -435,6 +438,15 @@ pub struct SessionExport {
     /// Replace an unchanged standalone file or manifest
     #[arg(long)]
     pub force: bool,
+}
+
+/// Output format of `session list`.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListFormat {
+    /// Human-readable lines.
+    Text,
+    /// One JSON array with one object per session.
+    Json,
 }
 
 /// Representation produced for each transcript.
@@ -1019,6 +1031,28 @@ mod tests {
     fn profile_flag_accepts_names_inside_the_profile_name_rule() {
         let cli = parse(["--profile", "work-2", "session", "list"]).expect("parses");
         assert_eq!(cli.profile.as_deref(), Some("work-2"));
+    }
+
+    #[test]
+    fn session_list_format_defaults_to_text_and_accepts_json() {
+        fn list_format<const N: usize>(arguments: [&str; N]) -> ListFormat {
+            match parse(arguments).expect("parses").command {
+                Some(CliCommand::Session {
+                    command: SessionCommand::List { format, .. },
+                }) => format,
+                other => panic!("unexpected command {other:?}"),
+            }
+        }
+        assert_eq!(list_format(["session", "list"]), ListFormat::Text);
+        assert_eq!(
+            list_format(["session", "list", "--format", "text"]),
+            ListFormat::Text
+        );
+        assert_eq!(
+            list_format(["session", "list", "--format", "json"]),
+            ListFormat::Json
+        );
+        parse(["session", "list", "--format", "md"]).expect_err("md is an export format");
     }
 
     #[test]

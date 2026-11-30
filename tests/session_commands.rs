@@ -272,6 +272,28 @@ async fn listing_groups_archived_and_nested_subagents_with_their_parents() {
         )
     );
     assert!(output.stderr.is_empty());
+    let json_output = command(directory.path())
+        .args(["session", "list", "--include-subagents", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(json_output.status.success(), "{json_output:?}");
+    assert!(json_output.stderr.is_empty());
+    let records: serde_json::Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    let json_identities: Vec<_> = records
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["session_id"].as_str().unwrap().to_string())
+        .collect();
+    let expected_identities: Vec<_> = [1, 3, 4, 6, 2, 5, 7]
+        .iter()
+        .map(|identity| uuid::Uuid::from_u128(*identity).to_string())
+        .collect();
+    assert_eq!(json_identities, expected_identities);
+    assert_eq!(records[1]["title"], "subagent one");
+    assert_eq!(records[2]["depth"], 2);
+    assert_eq!(records[6]["parent_unavailable"], true);
+    assert_eq!(records[0]["live"], false);
     let subagent_path = session_path(
         &chats_root,
         &project_key(directory.path()),

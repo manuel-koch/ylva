@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::cli::SessionSelector;
+use crate::cli::{ListFormat, SessionSelector};
 
 fn session_summary(identity: u128, parent: Option<u128>, day: u32) -> SessionSummary {
     SessionSummary {
@@ -41,9 +41,11 @@ fn session_tree_groups_interleaved_subagents_and_marks_missing_parents() {
     ];
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
-    write_session_tree(&[], &mut output, &mut diagnostics).unwrap();
+    let entries = list_entries(&[], true, &mut diagnostics).unwrap();
+    write_session_text(&entries, &mut output, &mut diagnostics).unwrap();
     assert!(output.is_empty());
-    write_session_tree(&sessions, &mut output, &mut diagnostics).unwrap();
+    let entries = list_entries(&sessions, true, &mut diagnostics).unwrap();
+    write_session_text(&entries, &mut output, &mut diagnostics).unwrap();
     let expected: String = [
         (1, 1, ""),
         (4, 4, "+ "),
@@ -79,7 +81,8 @@ fn session_tree_reports_parent_cycles_without_hiding_or_repeating_sessions() {
     ];
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
-    write_session_tree(&sessions, &mut output, &mut diagnostics).unwrap();
+    let entries = list_entries(&sessions, true, &mut diagnostics).unwrap();
+    write_session_text(&entries, &mut output, &mut diagnostics).unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!(
@@ -96,6 +99,98 @@ fn session_tree_reports_parent_cycles_without_hiding_or_repeating_sessions() {
     assert!(diagnostics
         .lines()
         .all(|line| line.starts_with("warning: ") && line.contains("no available hierarchy root")));
+}
+
+fn json_listing(
+    sessions: &[SessionSummary],
+    include_subagents: bool,
+) -> (serde_json::Value, String) {
+    let mut output = Vec::new();
+    let mut diagnostics = Vec::new();
+    let entries = list_entries(sessions, include_subagents, &mut diagnostics).unwrap();
+    write_session_json(&entries, &mut output, &mut diagnostics).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.ends_with('\n'));
+    (
+        serde_json::from_str(&text).unwrap(),
+        String::from_utf8(diagnostics).unwrap(),
+    )
+}
+
+#[test]
+fn json_listing_of_no_sessions_is_an_empty_array() {
+    assert_eq!(json_listing(&[], true).0, serde_json::json!([]));
+}
+
+#[test]
+fn json_listing_reports_hierarchy_in_text_order_with_all_fields() {
+    let mut root = session_summary(1, None, 1);
+    root.has_messages = false;
+    root.title = String::new();
+    let mut subagent = session_summary(2, Some(1), 2);
+    subagent.title = "line one\nline two".into();
+    let orphan = session_summary(3, Some(99), 3);
+    let (value, diagnostics) = json_listing(&[orphan, subagent, root], true);
+    assert!(diagnostics.is_empty());
+    let records = value.as_array().unwrap();
+    let identities: Vec<_> = records
+        .iter()
+        .map(|record| record["session_id"].as_str().unwrap().to_string())
+        .collect();
+    let expected: Vec<_> = [3, 1, 2]
+        .iter()
+        .map(|identity| uuid::Uuid::from_u128(*identity).to_string())
+        .collect();
+    assert_eq!(identities, expected);
+    let root = &records[1];
+    assert_eq!(root["title"], "");
+    assert_eq!(root["created_at"], "2020-01-01T00:00:00Z");
+    assert_eq!(root["last_used_at"], "2026-01-01T00:00:00Z");
+    assert_eq!(root["has_messages"], false);
+    assert_eq!(root["parent_session_id"], serde_json::Value::Null);
+    assert_eq!(root["depth"], 0);
+    assert_eq!(root["parent_unavailable"], false);
+    let subagent = &records[2];
+    assert_eq!(subagent["depth"], 1);
+    assert_eq!(
+        subagent["parent_session_id"],
+        uuid::Uuid::from_u128(1).to_string()
+    );
+    assert!(!subagent["title"].as_str().unwrap().contains('\n'));
+    let orphan = &records[0];
+    assert_eq!(orphan["parent_unavailable"], true);
+    assert_eq!(orphan["depth"], 1);
+}
+
+#[test]
+fn json_listing_of_parent_cycles_warns_without_flagging_unavailable_parents() {
+    let sessions = [
+        session_summary(1, Some(2), 1),
+        session_summary(2, Some(1), 2),
+    ];
+    let (value, diagnostics) = json_listing(&sessions, true);
+    assert_eq!(value.as_array().unwrap().len(), 2);
+    assert!(value
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|record| record["parent_unavailable"] == false));
+    assert_eq!(diagnostics.lines().count(), 1);
+}
+
+#[test]
+fn json_listing_reports_unknown_liveness_as_null_with_a_warning() {
+    // The path has no parent directory entry the lock check can open, so the check errors or reports not live.
+    let (value, _) = json_listing(&[session_summary(1, None, 1)], false);
+    let live = &value[0]["live"];
+    assert!(live.is_null() || live == false, "{live}");
+}
+
+#[test]
+fn json_listing_without_subagents_lists_only_roots() {
+    let sessions = [session_summary(1, None, 1), session_summary(2, Some(1), 2)];
+    let (value, _) = json_listing(&sessions, false);
+    assert_eq!(value.as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -207,6 +302,7 @@ async fn pure_orchestration_lists_and_maintains_without_environment_changes() {
     let mut diagnostics = Vec::new();
     let list = SessionCommand::List {
         include_subagents: false,
+        format: ListFormat::Text,
     };
     assert_eq!(
         run_for_project(

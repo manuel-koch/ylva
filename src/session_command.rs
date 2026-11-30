@@ -14,7 +14,7 @@
 
 //! Provider-independent session command orchestration.
 
-use crate::cli::SessionCommand;
+use crate::cli::{ListFormat, SessionCommand};
 use crate::exit_code::ExitCode;
 use crate::store::{
     default_chats_root, project_key, session_is_live, MaintenanceAction, SessionSelection,
@@ -74,47 +74,41 @@ pub fn run(
     )
 }
 
-fn write_session_line(
-    session: &SessionSummary,
-    depth: usize,
-    annotation: &str,
-    output: &mut dyn Write,
-    diagnostics: &mut dyn Write,
-) -> std::io::Result<()> {
-    let marker = if depth == 0 {
-        String::new()
-    } else {
-        format!("{}+ ", "  ".repeat(depth - 1))
-    };
-    let live_marker = match session_is_live(&session.path, session.session_id) {
-        Ok(true) => " [live]",
-        Ok(false) => "",
-        Err(error) => {
-            let session_id = session.session_id;
-            writeln!(
-                diagnostics,
-                "warning: cannot check whether session '{session_id}' is live: {error}"
-            )?;
-            tracing::warn!(%session_id, %error, "cannot check session liveness");
-            ""
-        }
-    };
-    writeln!(
-        output,
-        "{} {}{} {}{}{live_marker}",
-        session.last_used_at,
-        marker,
-        session.session_id,
-        single_line_display(&session.title),
-        annotation
-    )
+/// How a listed session relates to its parent in the listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParentState {
+    /// Root session, or a subagent whose parent is listed before it.
+    Resolved,
+    /// The parent session is missing or unreadable.
+    Unavailable(uuid::Uuid),
+    /// Malformed parent cycle without an available hierarchy root.
+    Unresolved(uuid::Uuid),
 }
 
-fn write_session_tree(
-    sessions: &[SessionSummary],
-    output: &mut dyn Write,
+/// One session to print, in final output order; shared by the text and JSON renderers.
+#[derive(Debug)]
+struct ListEntry<'a> {
+    session: &'a SessionSummary,
+    depth: usize,
+    parent_state: ParentState,
+}
+
+fn list_entries<'a>(
+    sessions: &'a [SessionSummary],
+    include_subagents: bool,
     diagnostics: &mut dyn Write,
-) -> std::io::Result<()> {
+) -> std::io::Result<Vec<ListEntry<'a>>> {
+    if !include_subagents {
+        return Ok(sessions
+            .iter()
+            .filter(|session| session.parent_session.is_none())
+            .map(|session| ListEntry {
+                session,
+                depth: 0,
+                parent_state: ParentState::Resolved,
+            })
+            .collect());
+    }
     let identities: BTreeSet<_> = sessions.iter().map(|session| session.session_id).collect();
     let mut subagents = BTreeMap::<_, Vec<_>>::new();
     for session in sessions {
@@ -127,13 +121,14 @@ fn write_session_tree(
             .parent_session
             .is_none_or(|parent| !identities.contains(&parent))
     });
+    let mut entries = Vec::with_capacity(sessions.len());
     let mut visited = BTreeSet::new();
     // Remaining entries cover malformed parent cycles without hiding transcripts.
     for root in roots.chain(sessions.iter()) {
         if visited.contains(&root.session_id) {
             continue;
         }
-        let annotation = match root.parent_session {
+        let root_parent_state = match root.parent_session {
             Some(parent) if identities.contains(&parent) => {
                 let warning = format!(
                     "session '{}' has no available hierarchy root; parent '{parent}'",
@@ -141,27 +136,25 @@ fn write_session_tree(
                 );
                 writeln!(diagnostics, "warning: {warning}")?;
                 tracing::warn!(%warning, "unresolved session hierarchy");
-                format!(" [unresolved parent: {parent}]")
+                ParentState::Unresolved(parent)
             }
-            Some(parent) => format!(" [parent unavailable: {parent}]"),
-            None => String::new(),
+            Some(parent) => ParentState::Unavailable(parent),
+            None => ParentState::Resolved,
         };
         let mut pending = vec![(root, usize::from(root.parent_session.is_some()))];
         while let Some((session, depth)) = pending.pop() {
             if !visited.insert(session.session_id) {
                 continue;
             }
-            write_session_line(
+            entries.push(ListEntry {
                 session,
                 depth,
-                if session.session_id == root.session_id {
-                    &annotation
+                parent_state: if session.session_id == root.session_id {
+                    root_parent_state
                 } else {
-                    ""
+                    ParentState::Resolved
                 },
-                output,
-                diagnostics,
-            )?;
+            });
             if let Some(descendants) = subagents.get(&session.session_id) {
                 pending.extend(
                     descendants
@@ -172,7 +165,98 @@ fn write_session_tree(
             }
         }
     }
+    Ok(entries)
+}
+
+/// `None` when liveness cannot be determined; the reason goes to diagnostics.
+fn session_liveness(
+    session: &SessionSummary,
+    diagnostics: &mut dyn Write,
+) -> std::io::Result<Option<bool>> {
+    match session_is_live(&session.path, session.session_id) {
+        Ok(live) => Ok(Some(live)),
+        Err(error) => {
+            let session_id = session.session_id;
+            writeln!(
+                diagnostics,
+                "warning: cannot check whether session '{session_id}' is live: {error}"
+            )?;
+            tracing::warn!(%session_id, %error, "cannot check session liveness");
+            Ok(None)
+        }
+    }
+}
+
+fn write_session_text(
+    entries: &[ListEntry],
+    output: &mut dyn Write,
+    diagnostics: &mut dyn Write,
+) -> std::io::Result<()> {
+    for entry in entries {
+        let session = entry.session;
+        let marker = if entry.depth == 0 {
+            String::new()
+        } else {
+            format!("{}+ ", "  ".repeat(entry.depth - 1))
+        };
+        let annotation = match entry.parent_state {
+            ParentState::Resolved => String::new(),
+            ParentState::Unavailable(parent) => format!(" [parent unavailable: {parent}]"),
+            ParentState::Unresolved(parent) => format!(" [unresolved parent: {parent}]"),
+        };
+        let live_marker = if session_liveness(session, diagnostics)? == Some(true) {
+            " [live]"
+        } else {
+            ""
+        };
+        writeln!(
+            output,
+            "{} {}{} {}{}{live_marker}",
+            session.last_used_at,
+            marker,
+            session.session_id,
+            single_line_display(&session.title),
+            annotation
+        )?;
+    }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct SessionListRecord {
+    session_id: uuid::Uuid,
+    title: String,
+    last_used_at: String,
+    created_at: String,
+    has_messages: bool,
+    parent_session_id: Option<uuid::Uuid>,
+    depth: usize,
+    live: Option<bool>,
+    parent_unavailable: bool,
+}
+
+fn write_session_json(
+    entries: &[ListEntry],
+    output: &mut dyn Write,
+    diagnostics: &mut dyn Write,
+) -> std::io::Result<()> {
+    let mut records = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let session = entry.session;
+        records.push(SessionListRecord {
+            session_id: session.session_id,
+            title: single_line_display(&session.title),
+            last_used_at: session.last_used_at.clone(),
+            created_at: session.created_at.clone(),
+            has_messages: session.has_messages,
+            parent_session_id: session.parent_session,
+            depth: entry.depth,
+            live: session_liveness(session, diagnostics)?,
+            parent_unavailable: matches!(entry.parent_state, ParentState::Unavailable(_)),
+        });
+    }
+    serde_json::to_writer(&mut *output, &records)?;
+    writeln!(output)
 }
 
 fn run_for_project(
@@ -198,7 +282,10 @@ fn run_for_project(
             writeln!(diagnostics, "error: session export requires Unix")?;
             Ok(u8::from(ExitCode::UsageError))
         }
-        SessionCommand::List { include_subagents } => {
+        SessionCommand::List {
+            include_subagents,
+            format,
+        } => {
             let (mut sessions, warnings) =
                 Store::list_sessions_with_diagnostics(chats_root, project_key)?;
             for warning in warnings {
@@ -206,17 +293,11 @@ fn run_for_project(
                 tracing::warn!(%warning, "unreadable session");
             }
             sessions.reverse();
-            if *include_subagents {
-                write_session_tree(&sessions, output, diagnostics)?;
-            } else {
-                for session in sessions
-                    .iter()
-                    .filter(|session| session.parent_session.is_none())
-                {
-                    write_session_line(session, 0, "", output, diagnostics)?;
-                }
+            let entries = list_entries(&sessions, *include_subagents, diagnostics)?;
+            match format {
+                ListFormat::Text => write_session_text(&entries, output, diagnostics)?,
+                ListFormat::Json => write_session_json(&entries, output, diagnostics)?,
             }
-
             Ok(0)
         }
         SessionCommand::Delete { selector, .. }
