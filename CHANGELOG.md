@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0](https://github.com/manuel-koch/ylva/compare/v0.39.0...v0.40.0) - 2026-11-30
+
+### Added
+
+- Enhance sed grammar to allow something like `sed -n
+- Validate workspace config before trusting it
+- *(grants)* Consolidate grants for multiple tools of the same rule
+- status slash-command shows accumulated tool call count too
+- Show canonical path for read/write/edit/search/glob tool argument
+
+### Documentation
+
+- Sharpen guideline on how to treat user supplied data in bug
+
+### Fixed
+
+- *(grant)* Preserve "~" to create user independant portable workspace
+- *(grant)* Don't propose web_fetch rule with default port for
+- *(llm)* Fix max-output-token parsing from EdenAI model catalog
+- Improve rule validation and button availability in grant-dialog
+- *(llm)* Preserve tool calls in mixed SSE deltas
+- Improve glob tool handling of symlinks
+
 ## [0.39.0](https://github.com/manuel-koch/ylva/compare/v0.38.0...v0.39.0) - 2026-11-27
 
 ### Added
