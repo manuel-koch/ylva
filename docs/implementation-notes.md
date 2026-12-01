@@ -524,6 +524,19 @@ See [features](./features.md#cli-mode).
   estimate with provider-reported usage; it never serializes messages,
   credentials or bodies and is not session data or billed usage
   ([CLI options](./cli-options.md#debug)).
+- `YLVA_RUN_REPORT_PATH` is backed by one process-wide, mutex-guarded recorder
+  in `run_report.rs`, started once the session store opened and finished with
+  the run's exit code (also on SIGHUP, which exits directly). Counters are fed
+  from the transport (per request, after the `CostLedger` record so the cost
+  is included), the agent loop (turns) and tool execution, so root, subagent,
+  title and compaction work all land in one flat total. `run_bash` removes the
+  variable so a nested `ylva` cannot overwrite the outer report
+  ([CLI options](./cli-options.md#run-report-ylva_run_report_path)).
+- `YLVA_SESSION_ID` for `bash` children comes from `active_session.rs`, a
+  tokio task-local scoped around each tool task in `PendingTool::execute`
+  instead of an exported process variable: `/clear`, session switches and
+  concurrent subagents make the session differ per call. The ID is
+  `own_run_id.or(session_id)`: a subagent's session ID equals its run ID.
 
 ### Model usage cost ledger
 

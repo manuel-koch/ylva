@@ -59,12 +59,29 @@ impl Drop for ProcessGroupGuard {
 pub async fn run_bash(args: BashInputArgs, timeout_secs: u64) -> Result<BashResult, ToolError> {
     tracing::debug!(command = %args.command, "executing bash command");
 
-    let mut child = tokio::process::Command::new("bash")
+    let mut command = tokio::process::Command::new("bash");
+    command
         .arg("-c")
         .arg(&args.command)
+        // Nested `ylva` runs must not overwrite this run's report.
+        .env_remove(crate::run_report::RUN_REPORT_PATH_ENVIRONMENT_VARIABLE)
         .process_group(0)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // Always set from the current session (never inherited), so a stale value
+    // from an outer `ylva` cannot leak into this run's children.
+    match crate::active_session::get() {
+        Some(session_id) => {
+            command.env(
+                crate::active_session::SESSION_ID_ENVIRONMENT_VARIABLE,
+                session_id.to_string(),
+            );
+        }
+        None => {
+            command.env_remove(crate::active_session::SESSION_ID_ENVIRONMENT_VARIABLE);
+        }
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| ToolError::failed("bash", format!("failed to spawn: {error}")))?;
 

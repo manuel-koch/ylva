@@ -71,6 +71,7 @@ impl RunState {
                 self.current_cancel = None;
                 self.context
                     .push_assistant(partial, AssistantStatus::Complete);
+                crate::run_report::record_turn_completed();
                 // Signal the driver only after the completed
                 // assistant message has entered Context and
                 // the session store. This ordering lets
@@ -234,6 +235,7 @@ impl RunState {
                 }
             }
             AgentEvent::ToolCall { calls } => {
+                crate::run_report::record_turn_completed();
                 let unknown_only_round = tool_queue::admit_tool_batch(
                     calls,
                     &self.registry,
@@ -279,6 +281,10 @@ impl RunState {
                 } else {
                     Some(crate::tui_reducer_state::result_section_ids::HIDDEN.to_string())
                 };
+                crate::run_report::record_tool_call(
+                    &name,
+                    crate::run_report::ToolCallOutcome::Completed,
+                );
                 self.context.push_tool_result(ToolResult {
                     id,
                     name: name.clone(),
@@ -354,6 +360,10 @@ impl RunState {
                     error = %error,
                     "tool failed"
                 );
+                crate::run_report::record_tool_call(
+                    &name,
+                    crate::run_report::ToolCallOutcome::Failed,
+                );
                 self.context.push_tool_error(
                     id,
                     name,
@@ -392,7 +402,11 @@ impl RunState {
                 }
                 self.advance_tool_queue(true).await;
             }
-            AgentEvent::ToolKilled { id, name: _ } => {
+            AgentEvent::ToolKilled { id, name } => {
+                crate::run_report::record_tool_call(
+                    &name,
+                    crate::run_report::ToolCallOutcome::Failed,
+                );
                 tracing::info!(%id, "tool killed; agent returning to idle");
                 self.current_tool_cancel = None;
                 self.pending_tools.clear();

@@ -134,6 +134,20 @@ fn parses_reported_prompt_and_input_usage_from_usage_only_chunks() {
 }
 
 #[test]
+fn parses_reported_output_and_reasoning_usage() {
+    let chat = r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":31,"completion_tokens_details":{"reasoning_tokens":12}}}"#;
+    assert_eq!(parse_reported_output_tokens(chat), Some(31));
+    assert_eq!(parse_reported_reasoning_tokens(chat), Some(12));
+    let responses = r#"{"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}}"#;
+    assert_eq!(parse_reported_output_tokens(responses), Some(8));
+    assert_eq!(parse_reported_reasoning_tokens(responses), Some(2));
+    let without_details = r#"{"usage":{"completion_tokens":5}}"#;
+    assert_eq!(parse_reported_output_tokens(without_details), Some(5));
+    assert_eq!(parse_reported_reasoning_tokens(without_details), None);
+    assert_eq!(parse_reported_output_tokens("not json"), None);
+}
+
+#[test]
 fn parse_empty_data_is_skipped() {
     assert!(parse_single_sse_event("").is_none());
 }

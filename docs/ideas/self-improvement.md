@@ -347,7 +347,10 @@ boundaries.
   - `proposer_engine`: strong coding/reasoning engine used for Stage 1 mining
     and candidate generation.
   - `judge_engine`: strong reasoning engine evaluating anonymized candidates.
-- **Live run-report environment variable (`YLVA_RUN_REPORT_PATH`)**: session
+- **Live run-report environment variable (`YLVA_RUN_REPORT_PATH`)**
+  (implemented; schema and write points in
+  [run report](../cli-options.md#run-report-ylva_run_report_path); an absent
+  `costs` field means cost is unknown, which is the cost capability check): session
   `.jsonl` files do not persist billed costs or provider-reported token totals
   (see [model usage costs](../features.md#model-usage-costs)), and an exit-only
   JSON dump (`--format json` in [`cli-json-output.md`](./cli-json-output.md))
@@ -356,9 +359,9 @@ boundaries.
   [debug environment variables](../cli-options.md#debug)), when
   `YLVA_RUN_REPORT_PATH` is set Ylva resolves it at startup, atomically rewrites
   that JSON file (temp file + `rename`, preventing partial reads) at startup
-  (`status: "running"`), after every completed model request across root,
-  subagent, compaction, and title calls, and on exit (`session_id`, status/run
-  outcome, turn and tool counts, local token estimates, provider-reported
+  (`exit_code: null`), after every completed model request across root,
+  subagent, compaction, and title calls, and on exit (`session_id`, exit
+  code, turn and tool counts, local token estimates, provider-reported
   tokens, and `CostLedger` totals), and **strips `YLVA_RUN_REPORT_PATH` from
   `run_bash` child environments** so nested `ylva` runs (for example inside
   `cargo test`) never overwrite the outer session's report.

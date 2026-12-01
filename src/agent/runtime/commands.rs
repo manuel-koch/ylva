@@ -116,6 +116,7 @@ impl RunState {
                 self.agent_tx.clone(),
                 self.generation,
                 allowance,
+                self.own_run_id.or(self.session_id),
             ));
             let _ = self
                 .ui_tx
@@ -158,6 +159,7 @@ impl RunState {
                 ". Here is their reason for the denial:\n\n{reason}"
             ));
         }
+        crate::run_report::record_tool_call(&name, crate::run_report::ToolCallOutcome::Denied);
         self.context.push_tool_error(
             call_id,
             name.clone(),
@@ -725,6 +727,10 @@ impl RunState {
                         .take()
                         .map(|started| started.elapsed())
                         .unwrap_or(std::time::Duration::ZERO);
+                    crate::run_report::record_tool_call(
+                        tools::clarify::ClarifyTool::NAME,
+                        crate::run_report::ToolCallOutcome::Completed,
+                    );
                     self.context.push_tool_result(ToolResult {
                         id: call_id,
                         name: tools::clarify::ClarifyTool::NAME.to_string(),
@@ -769,6 +775,10 @@ impl RunState {
                     let pending = self.pending_tools.pop_front().expect("checked front");
                     let call_id = pending.call.id();
                     let error = "User aborted the clarify question without answering.".to_string();
+                    crate::run_report::record_tool_call(
+                        tools::clarify::ClarifyTool::NAME,
+                        crate::run_report::ToolCallOutcome::Denied,
+                    );
                     self.context.push_tool_error(
                         call_id,
                         tools::clarify::ClarifyTool::NAME.to_string(),
@@ -900,6 +910,10 @@ impl RunState {
                                 ". Here is their reason for the denial:\n\n{reason}"
                             ));
                         }
+                        crate::run_report::record_tool_call(
+                            &name,
+                            crate::run_report::ToolCallOutcome::Denied,
+                        );
                         self.context.push_tool_error(
                             id,
                             name,
@@ -929,6 +943,10 @@ impl RunState {
                                 ". Here is their reason for the denial:\n\n{reason}"
                             ));
                         }
+                        crate::run_report::record_tool_call(
+                            &name,
+                            crate::run_report::ToolCallOutcome::Denied,
+                        );
                         self.context.push_tool_error(
                             id,
                             name,
@@ -958,6 +976,10 @@ impl RunState {
                                 ". Here is their reason for the denial:\n\n{reason}"
                             ));
                         }
+                        crate::run_report::record_tool_call(
+                            &name,
+                            crate::run_report::ToolCallOutcome::Denied,
+                        );
                         self.context.push_tool_error(
                             id,
                             name,

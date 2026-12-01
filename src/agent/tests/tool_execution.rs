@@ -103,7 +103,7 @@ fn tool_execution_log_events_carry_spanned_tool_call_id() {
                 )
                 .expect("write tool registered"),
         );
-        let _cancel = pending.execute(agent_tx, 0, None);
+        let _cancel = pending.execute(agent_tx, 0, None, None);
         tokio::time::timeout(Duration::from_secs(2), async {
             while let Some((_generation, event)) = agent_rx.recv().await {
                 if matches!(event, AgentEvent::ToolDone { .. }) {
@@ -133,4 +133,38 @@ fn tool_execution_log_events_carry_spanned_tool_call_id() {
     );
     let written = std::fs::read_to_string(&write_path).expect("read written file");
     assert_eq!(written, "XYZ");
+}
+
+#[test]
+fn bash_tool_receives_the_session_id_passed_to_execute() {
+    crate::test_support::run_locked(async {
+        let (agent_tx, mut agent_rx) = mpsc::channel(8);
+        let registry = tools::default_registry(
+            std::sync::Arc::new(std::sync::RwLock::new(crate::sandbox::Sandbox::new())),
+            tools::ToolRegistryConfig::default(),
+        )
+        .expect("valid sandbox fixture");
+        let session_id = Uuid::new_v4();
+        let pending = PendingTool::new(
+            registry
+                .create_call(
+                    "bash",
+                    Uuid::new_v4(),
+                    serde_json::json!({"command": "echo \"$YLVA_SESSION_ID\""}),
+                )
+                .expect("bash tool registered"),
+        );
+        let _cancel = pending.execute(agent_tx, 0, None, Some(session_id));
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some((_generation, event)) = agent_rx.recv().await {
+                if let AgentEvent::ToolDone { result, .. } = event {
+                    return result;
+                }
+            }
+            panic!("no tool result");
+        })
+        .await
+        .expect("tool completes in time");
+        assert!(result.contains(&session_id.to_string()), "{result}");
+    });
 }

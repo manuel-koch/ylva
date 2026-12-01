@@ -873,6 +873,7 @@ implementation kind. API keys and expanded environment values are never written 
 | --- | --- | --- |
 | `YLVA_REQUEST_DUMP_PATH` | — | When set, every outbound HTTP request is dumped, including model catalogs, Ollama metadata, chat/SSE, and web search. Request and response files share a timestamp and per-request id. A relative directory is resolved against the process working directory. Used by `make build-debug-and-run-with-logs`. |
 | `YLVA_TOKEN_USAGE_DUMP_PATH` | — | When set, append one metadata-only JSONL record per model request to this file. Records pair the pre-send `cl100k_base` estimate of the serialized Chat Completions body with provider-reported input usage for that request when present. Each record includes its UTC request timestamp and session ID when associated with a persisted session (`null` for standalone utility requests). A relative path is resolved against the process working directory. No conversation content, credentials, or request payload is written. This is diagnostic data, not billed usage, and is independent of `YLVA_REQUEST_DUMP_PATH` and session persistence. |
+| `YLVA_RUN_REPORT_PATH` | — | When set, Ylva keeps one JSON file up to date with the live state of the current chat run (headless or TUI): at startup, after every completed model request and at exit. A relative path is resolved against the process working directory at startup. Removed from the environment of every `bash` tool child. See [Run report](#run-report-ylva_run_report_path). |
 
 #### Token usage dump (`YLVA_TOKEN_USAGE_DUMP_PATH`)
 
@@ -886,6 +887,37 @@ is `null`, never zero.
 The local estimate tokenizes the exact serialized request JSON with
 `cl100k_base`; it is a consistent comparison baseline, not a prediction of the
 provider's model-native token count.
+
+#### Run report (`YLVA_RUN_REPORT_PATH`)
+
+With the variable unset nothing is written. With it set, the file is rewritten
+atomically (temporary file in the same directory, then `rename`, so a reader
+never sees a partial file) once the session store opened (`exit_code: null`),
+after every completed model request (root, subagent, compaction and title
+requests) and at exit. Only chat runs write it, never `ylva session`,
+`profile` or other subcommands. Write failures are logged and ignored; they
+never fail a run. A hard kill (`SIGKILL`) leaves `exit_code: null`; SIGINT and
+SIGTERM still produce the final write.
+
+The report is a flat JSON object. Consumers must ignore unknown fields; fields
+are only ever added.
+
+| Field | Meaning |
+| --- | --- |
+| `session_id` | Session the run appends to. |
+| `started_at`, `updated_at` | RFC 3339 UTC timestamps. |
+| `exit_code` | `null` while running, then the process exit code (see [Exit codes](#exit-codes)). |
+| `turns` | Completed model responses, run-wide (subagents included). |
+| `tool_calls` | All tool calls that reached an outcome, run-wide (subagents included): the sum of the next three. |
+| `tool_calls_completed`, `tool_calls_failed`, `tool_calls_denied` | Calls that returned a result; calls that errored, timed out or were cancelled; calls that were never executed because the user, a policy or the batch limits refused them. |
+| `tool_calls_by_name` | Object keyed by tool name (empty until a call ends), each value `{total, completed, failed, denied}`. |
+| `estimated_input_tokens` | Sum of the local `cl100k_base` request estimates, run-wide. |
+| `reported_input_tokens`, `reported_output_tokens`, `reported_reasoning_tokens` | Sums of provider-reported prompt/input, completion (reasoning included) and reasoning tokens. Each is `null` until some request reports it, never zero. |
+| `costs` | Array of `{amount, currency}` per currency. Omitted until a request reports a cost: absence means unknown, not free. |
+
+A report with `exit_code: null` and an old `updated_at` belongs to a run that
+was killed. Costs of `bash` children (for example a nested `ylva`) are not
+metered, which is why the variable is removed from their environment.
 
 #### HTTP request and response dumps (`YLVA_REQUEST_DUMP_PATH`)
 
@@ -923,3 +955,16 @@ access token, session-token exchange) are dumped with their response bodies
 omitted (`[redacted] HTTP <status> response body omitted`), and the device code
 in the access-token request body is replaced by `[redacted]`. The release check
 is dumped like any other request.
+
+### Set for `bash` tool calls
+
+Ylva sets these in the environment of every `bash` tool call. It never reads them.
+
+| Variable | Description |
+| --- | --- |
+| `YLVA_SESSION_ID` | Session ID of the conversation that issued the call: the root conversation's current session (it follows `/clear` and session switches) or, in a subagent, that subagent's own session ID (its run ID). |
+
+Any value inherited from an outer process is replaced or removed, so a nested
+`ylva` never sees its parent's ID. `YLVA_RUN_REPORT_PATH` is removed from these
+calls, so a nested `ylva` cannot overwrite the outer
+[run report](#run-report-ylva_run_report_path).

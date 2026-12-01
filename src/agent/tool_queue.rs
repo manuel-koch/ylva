@@ -76,6 +76,7 @@ pub(super) async fn resolve_skipped_tool_call(
     content_sections: Vec<crate::agent::tools::Section>,
     reason: String,
 ) {
+    crate::run_report::record_tool_call(&name, crate::run_report::ToolCallOutcome::Denied);
     context.record_skipped_call();
     tracing::info!(tool = %name, tool_call_id = %id, %reason, "tool call skipped, not executed");
     context.push_tool_error(
@@ -414,6 +415,7 @@ pub(super) async fn advance_tool_queue(
                             agent_tx.clone(),
                             generation,
                             max_output_tokens,
+                            own_run_id.or(session_id),
                         ));
                         let _ = ui_tx
                             .send(UiUpdate::ToolStart {
@@ -441,6 +443,10 @@ pub(super) async fn advance_tool_queue(
                         let call_id = pending.call.id();
                         let title_arguments = pending.call.title_arguments();
                         let content_sections = pending.call.pending_content_sections();
+                        crate::run_report::record_tool_call(
+                            &name,
+                            crate::run_report::ToolCallOutcome::Denied,
+                        );
                         context.push_tool_error(
                             call_id,
                             name.clone(),
@@ -658,6 +664,7 @@ pub(super) async fn admit_tool_batch(
     // completions of the tool currently executing.
     for (id, name, error) in unknown_tools {
         tracing::error!(tool = %name, tool_call_id = %id, error = %error, "tool failed");
+        crate::run_report::record_tool_call(&name, crate::run_report::ToolCallOutcome::Failed);
         context.push_tool_error(
             id,
             name,

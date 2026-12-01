@@ -88,6 +88,7 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
             let error =
                 "spawn_subagent is unavailable: this agent cannot spawn subagents".to_string();
             tracing::error!(tool_call_id = %call_id, "spawn_subagent resolved with no SubagentManager wired");
+            crate::run_report::record_tool_call(&name, crate::run_report::ToolCallOutcome::Failed);
             context.push_tool_error(
                 call_id,
                 name.clone(),
@@ -122,6 +123,7 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
         "all_done": false,
     });
     let result_text = serde_json::to_string(&result_value).unwrap_or_default();
+    crate::run_report::record_tool_call(&name, crate::run_report::ToolCallOutcome::Completed);
     context.push_tool_result(ToolResult {
         id: call_id,
         name,

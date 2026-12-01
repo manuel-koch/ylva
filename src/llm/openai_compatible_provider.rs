@@ -909,6 +909,10 @@ impl Provider for OpenAiCompatibleProvider {
                         &token_usage_dump_source,
                         &token_usage_record(None),
                     );
+                    crate::run_report::record_model_request(
+                        estimated_input_tokens,
+                        crate::run_report::ReportedUsage::default(),
+                    );
                     let response_dump_path =
                         dump_context.response_path_for_content_type(None, "jsonl");
                     crate::http::dump_response_transport_error(&response_dump_path, &error);
@@ -951,6 +955,8 @@ impl Provider for OpenAiCompatibleProvider {
             tokio::spawn(async move {
                 let _request_permit = request_permit;
                 let mut reported_input_tokens = None;
+                let mut reported_output_tokens = None;
+                let mut reported_reasoning_tokens = None;
                 let mut cost_recorded = false;
                 let mut first_token_received = false;
                 let mut truncation_notified = false;
@@ -1007,6 +1013,12 @@ impl Provider for OpenAiCompatibleProvider {
                                     }
                                     if let Some(usage) = parse_reported_input_tokens(&event.data) {
                                         reported_input_tokens = Some(usage);
+                                    }
+                                    if let Some(tokens) = parse_reported_output_tokens(&event.data) {
+                                        reported_output_tokens = Some(tokens);
+                                    }
+                                    if let Some(tokens) = parse_reported_reasoning_tokens(&event.data) {
+                                        reported_reasoning_tokens = Some(tokens);
                                     }
                                     // Recorded as soon as the usage frame arrives, before the
                                     // terminal event reaches the consumer, so a redraw triggered
@@ -1103,6 +1115,14 @@ impl Provider for OpenAiCompatibleProvider {
                     &token_usage_dump_source,
                     &token_usage_record(reported_input_tokens),
                 );
+                crate::run_report::record_model_request(
+                    estimated_input_tokens,
+                    crate::run_report::ReportedUsage {
+                        input_tokens: reported_input_tokens.map(|(tokens, _)| tokens),
+                        output_tokens: reported_output_tokens,
+                        reasoning_tokens: reported_reasoning_tokens,
+                    },
+                );
             });
             Ok(rx)
         })
@@ -1196,6 +1216,40 @@ fn parse_reported_input_tokens(data: &str) -> Option<(usize, &'static str)> {
         }
     }
     None
+}
+
+/// Provider-reported completion tokens (reasoning included).
+fn parse_reported_output_tokens(data: &str) -> Option<usize> {
+    parse_first_usage_count(
+        data,
+        &[
+            "/usage/completion_tokens",
+            "/usage/output_tokens",
+            "/response/usage/output_tokens",
+        ],
+    )
+}
+
+/// Provider-reported reasoning tokens, a subset of the completion tokens.
+fn parse_reported_reasoning_tokens(data: &str) -> Option<usize> {
+    parse_first_usage_count(
+        data,
+        &[
+            "/usage/completion_tokens_details/reasoning_tokens",
+            "/usage/output_tokens_details/reasoning_tokens",
+            "/response/usage/output_tokens_details/reasoning_tokens",
+        ],
+    )
+}
+
+fn parse_first_usage_count(data: &str, pointers: &[&str]) -> Option<usize> {
+    let value: serde_json::Value = serde_json::from_str(data).ok()?;
+    pointers.iter().find_map(|pointer| {
+        value
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|tokens| usize::try_from(tokens).ok())
+    })
 }
 
 /// Parse one SSE `data:` payload into zero or more stream events.

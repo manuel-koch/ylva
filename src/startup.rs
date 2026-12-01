@@ -375,6 +375,7 @@ pub fn run(
         {
             store.record_agent_type_changed(&root_agent_type.agent_type);
         }
+        crate::run_report::start(store.session_id());
         // Captured before `store` moves into the factory, so it survives to
         // print the resume hint after the app returns.
         let session_hint = Arc::new(std::sync::Mutex::new(Some(
@@ -423,6 +424,11 @@ pub fn run(
             .run()
             .await
         };
+        // A startup-level error is mapped to the usage-error exit code by `main`.
+        crate::run_report::finish(match &result {
+            Ok(exit_code) => *exit_code,
+            Err(_) => u8::from(crate::ExitCode::UsageError),
+        });
         let snapshot = session_hint.lock().expect("exit snapshot mutex").clone();
         Ok::<_, String>((result, snapshot))
     })?;

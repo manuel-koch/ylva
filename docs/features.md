@@ -98,6 +98,10 @@ the same filters as `-n`/`--lines`; `git log -N` matches `-n`/`--max-count`
 filters before the `--` terminator.
 `git check-ignore` supports explicit path operands and `-v`/`--verbose`,
 including `--` termination; other reporting/input modes remain unsupported.
+Every `bash` call runs with `YLVA_SESSION_ID` set to the session ID of the calling
+conversation (a subagent's own session ID in subagents) so
+scripts can correlate their work with the session
+([CLI options](./cli-options.md#set-for-bash-tool-calls)).
 These are approval heuristics, not proof of read-only execution or enforced
 isolation: they do not pin executables, scope Bash operand paths, or prevent
 secret reads and exfiltration. Explicit unconditional command approvals remain
@@ -283,6 +287,10 @@ without losing anything the user can still read.
   count different representations.
   Providers may omit usage, and interrupted streams retain an unavailable value
   rather than reporting zero. See [CLI options — Debug](./cli-options.md#debug).
+  With `YLVA_RUN_REPORT_PATH` set, Ylva also keeps one JSON file with the live
+  run totals (turns, tool calls, token estimates, provider-reported tokens and
+  the model usage costs) up to date for an external supervisor; see
+  [run report](./cli-options.md#run-report-ylva_run_report_path).
 - **Automatic compaction.** A completed turn or tool outcome at the soft
   threshold (default `0.7`) schedules one useful completed-prefix summary,
   including the prior summary/handoff as source. An open tool-call group is

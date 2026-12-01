@@ -190,7 +190,9 @@ fn install_hangup_restore() -> io::Result<()> {
     tokio::spawn(async move {
         if hangup.recv().await.is_some() {
             restore_terminal();
-            std::process::exit(i32::from(u8::from(crate::ExitCode::Hangup)));
+            let hangup_code = u8::from(crate::ExitCode::Hangup);
+            crate::run_report::finish(hangup_code);
+            std::process::exit(i32::from(hangup_code));
         }
     });
     Ok(())

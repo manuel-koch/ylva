@@ -58,6 +58,13 @@ from a price table. Prices shown in the `/models` picker (see
 | Ollama-Cloud | yes | no | no |
 | Plain OpenAI-compatible | yes | no (not part of the OpenAI Chat Completions protocol) | no |
 
+The run report (`YLVA_RUN_REPORT_PATH`) additionally reads provider-reported
+output tokens (`usage.completion_tokens`, or `output_tokens` for Responses) and
+reasoning tokens (`completion_tokens_details.reasoning_tokens`, or
+`output_tokens_details.reasoning_tokens`). Providers that omit a field leave it
+`null`; per-provider presence of these two fields has not been verified against
+live endpoints.
+
 ### OpenRouter
 
 - The cost is part of the usage-only SSE frame and is read by the provider's

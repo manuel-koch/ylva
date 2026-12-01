@@ -48,12 +48,15 @@ impl PendingTool {
     /// Spawn the tool in its own task, bounded by `timeout_secs` (or the
     /// default) and a per-tool `CancellationToken`. Completion is reported via
     /// `agent_tx` (`ToolDone`/`ToolError`/`ToolKilled`); returns the token the
-    /// outer loop stores as the running tool's cancel.
+    /// outer loop stores as the running tool's cancel. `session_id` is the
+    /// session of the calling conversation (a subagent's own run id), exposed
+    /// to `bash` children as `YLVA_SESSION_ID`.
     pub fn execute(
         self,
         agent_tx: mpsc::Sender<(u64, AgentEvent)>,
         generation: u64,
         _max_output_tokens: Option<usize>,
+        session_id: Option<Uuid>,
     ) -> CancellationToken {
         let cancel = CancellationToken::new();
         let run_cancel = cancel.clone();
@@ -65,7 +68,8 @@ impl PendingTool {
         // (e.g. bash's `Label`/`Command`), keeping replay identical to live.
         let pending_content_sections = self.call.pending_content_sections();
         let span = tracing::info_span!("tool_execute", tool = %name, tool_call_id = %id);
-        tokio::spawn(
+        tokio::spawn(crate::active_session::scope(
+            session_id,
             async move {
                 let outcome = tokio::select! {
                     biased;
@@ -177,7 +181,7 @@ impl PendingTool {
                 }
             }
             .instrument(span),
-        );
+        ));
         cancel
     }
 }

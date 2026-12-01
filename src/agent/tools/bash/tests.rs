@@ -303,6 +303,38 @@ fn bash_timeout_header_names_timeout_and_keeps_partial_output() {
     });
 }
 
+#[test]
+fn bash_child_does_not_inherit_the_run_report_path() {
+    run_locked(async {
+        let name = crate::run_report::RUN_REPORT_PATH_ENVIRONMENT_VARIABLE;
+        std::env::set_var(name, "/home/user/report.json");
+        let result = run_bash(make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")), 10).await;
+        std::env::remove_var(name);
+        let result = result.expect("command should succeed");
+        assert_eq!(result.output.trim(), "[unset]");
+    });
+}
+
+#[test]
+fn bash_child_sees_the_calling_session_id_and_never_an_inherited_one() {
+    run_locked(async {
+        let name = crate::active_session::SESSION_ID_ENVIRONMENT_VARIABLE;
+        let command = format!("echo \"[${{{name}-unset}}]\"");
+        std::env::set_var(name, "inherited");
+        let without_session = run_bash(make_bash_args(&command), 10).await;
+        let session_id = uuid::Uuid::new_v4();
+        let with_session =
+            crate::active_session::scope(Some(session_id), run_bash(make_bash_args(&command), 10))
+                .await;
+        std::env::remove_var(name);
+        assert_eq!(without_session.expect("run").output.trim(), "[unset]");
+        assert_eq!(
+            with_session.expect("run").output.trim(),
+            format!("[{session_id}]")
+        );
+    });
+}
+
 // ── output truncation ─────────────────────────────────────────────────────
 
 #[test]

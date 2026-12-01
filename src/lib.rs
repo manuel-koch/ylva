@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod active_session;
 pub mod agent;
 pub(crate) mod agent_factory;
 pub(crate) mod app;
@@ -44,6 +45,7 @@ pub mod profile_shim;
 pub(crate) mod prompt;
 pub mod render;
 pub(crate) mod run_outcome;
+pub(crate) mod run_report;
 pub(crate) mod sandbox;
 pub(crate) mod saturating_cast;
 pub mod session_command;
