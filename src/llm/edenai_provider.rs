@@ -91,6 +91,7 @@ struct EdenAiModelCatalog {
 impl ModelCatalog for EdenAiModelCatalog {
     fn parse(&self, body: &serde_json::Value) -> Vec<ModelInfo> {
         let models: Vec<_> = model_list_entries(body)
+            .flat_map(|entry| std::iter::once(entry).chain(nested_endpoint_entries(entry)))
             .filter(|entry| is_usable_chat_model(entry))
             .filter_map(|entry| {
                 let (reasoning_evidence, reasoning_efforts, reasoning_default) =
@@ -116,6 +117,11 @@ impl ModelCatalog for EdenAiModelCatalog {
                         .and_then(parse_input_modality_names),
                 })
             })
+            .collect();
+        let mut seen_ids = std::collections::HashSet::new();
+        let models: Vec<_> = models
+            .into_iter()
+            .filter(|model| seen_ids.insert(model.id.clone()))
             .collect();
         *self
             .models
@@ -326,6 +332,16 @@ fn parse_reasoning_evidence(
     let enumerated =
         (!efforts.is_empty() || evidence == ReasoningEvidence::Supported).then_some(efforts);
     (evidence, enumerated, default)
+}
+
+/// Provider-specific variants such as `azure/gpt-6-luna@eu` are listed only
+/// under a model's `endpoints` array, with the same shape as top-level entries.
+fn nested_endpoint_entries(entry: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    entry
+        .get("endpoints")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 fn is_usable_chat_model(entry: &serde_json::Value) -> bool {
@@ -666,6 +682,27 @@ mod tests {
         );
         assert_eq!(models[2].input_modalities, Some(vec![]));
         assert_eq!(models[3].input_modalities, None);
+    }
+
+    #[test]
+    fn catalog_lists_nested_endpoint_variants() {
+        let models = EdenAiModelCatalog::default().parse(&serde_json::json!({"data": [
+            {"id": "gpt-6-luna", "endpoints": [
+                {"id": "azure/gpt-6-luna@eu", "context_length": 1000},
+                {"id": "azure/gpt-6-luna"}
+            ]},
+            {"id": "openai/gpt-6-luna", "endpoints": [{"id": "azure/gpt-6-luna@eu"}]}
+        ]}));
+        let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "gpt-6-luna",
+                "azure/gpt-6-luna@eu",
+                "azure/gpt-6-luna",
+                "openai/gpt-6-luna"
+            ]
+        );
     }
 
     #[test]
