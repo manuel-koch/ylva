@@ -7,6 +7,8 @@ rules = [
     # Broad rules for read-only tools
     { command = ["true"],               verdict = "auto_approved" },
     { command = ["false"],              verdict = "auto_approved" },
+    { command = ["exit"],               verdict = "auto_approved" },
+    { command = ["exit", "*"],          verdict = "auto_approved" },
     { command = ["nl", "**"],           verdict = "auto_approved" },
     { command = ["cut", "**"],          verdict = "auto_approved" },
     { command = ["tr", "**"],           verdict = "auto_approved" },
@@ -38,28 +40,28 @@ rules = [
 
     { command = ["find", "**"],   verdict = "auto_approved", only_arguments = ["-name", "-iname", "-path", "-ipath", "-type", "-maxdepth", "-mindepth", "-depth", "-a", "-o", "!", "-print"] },
 
-    # One subcommand identity per filter also permits global --no-pager.
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["check-ignore", "--no-pager", "--verbose"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["diff", "--no-pager", "--stat", "--check", "--no-index", "--cached", "--numstat", "--name-only", "--unified"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["status", "--no-pager", "--short", "--branch", "--untracked-files"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["branch", "--no-pager", "--show-current"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["branch", "--no-pager", "--list", "--all", "--remotes", "--verbose", "--sort", "--contains", "--merged", "--no-merged", "--points-at"] },
+    # One subcommand identity per filter also permits global --no-pager and -C <dir>.
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["check-ignore", "--no-pager", "-C", "--verbose"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["diff", "--no-pager", "-C", "--stat", "--check", "--no-index", "--cached", "--numstat", "--name-only", "--unified"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["status", "--no-pager", "-C", "--short", "--branch", "--untracked-files"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["branch", "--no-pager", "-C", "--show-current"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["branch", "--no-pager", "-C", "--list", "--all", "--remotes", "--verbose", "--sort", "--contains", "--merged", "--no-merged", "--points-at"] },
     # tag/branch operands are only recognized together with --list, so `git tag v1` (creates) never matches.
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["tag", "--no-pager", "--list", "--sort", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "--format", "-n"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["tag", "--no-pager", "-C", "--list", "--sort", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "--format", "-n"] },
     # Git log -N (ASCII digits only) shares the -n/--max-count identity.
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["log", "--no-pager", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["show", "--no-pager", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["log", "--no-pager", "-C", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["show", "--no-pager", "-C", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified"] },
 
     # The rules below only pick which options are allowed. Git option tables omit
     # options that read files or run programs (grep -O, ls-files -x/-X, blame
     # --contents/-S), so those are unknown and never match any rule.
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["ls-files", "--no-pager", "--cached", "--others", "--exclude-standard", "--full-name"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["blame", "--no-pager", "-L", "-w", "-e", "--porcelain"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["rev-parse", "--no-pager", "--show-toplevel", "--git-dir", "--abbrev-ref", "--short", "--verify", "--is-inside-work-tree"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["ls-files", "--no-pager", "-C", "--cached", "--others", "--exclude-standard", "--full-name"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["blame", "--no-pager", "-C", "-L", "-w", "-e", "--porcelain"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["rev-parse", "--no-pager", "-C", "--show-toplevel", "--git-dir", "--abbrev-ref", "--short", "--verify", "--is-inside-work-tree"] },
     { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["grep", "--no-pager", "-n", "-i", "-e", "-F", "-E", "-l", "-c", "-A", "-B", "-C", "--no-index", "--untracked", "--cached"] },
     # The grammar requires a nested `list` or `show`; bare `git stash` (a push) and
     # other nested commands are never matched, whatever this list contains.
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["stash", "list", "show", "--no-pager", "--oneline", "--stat"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["stash", "list", "show", "--no-pager", "-C", "--oneline", "--stat"] },
 
     # sed rules must set `allowed_scripts`: regexes, each script command (split at `;` and
     # newlines) must fully match one of them. Independent of this list, the sed grammar never
