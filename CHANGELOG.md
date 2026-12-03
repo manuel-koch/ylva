@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0](https://github.com/manuel-koch/ylva/compare/v0.40.0...v0.41.0) - 2026-12-03
+
+### Added
+
+- Allow exporting session with additional template var
+- Create JSON formated run-report when envvar YLVA_RUN_REPORT_PATH
+- *(session)* Support session list as JSON output too
+
+### Fixed
+
+- Update code and docs to better distinct between tool availablility
+- Retry broken stream in SSE handling
+- Improve EdenAI model catalog parsing
+
 ## [0.40.0](https://github.com/manuel-koch/ylva/compare/v0.39.0...v0.40.0) - 2026-11-30
 
 ### Added
