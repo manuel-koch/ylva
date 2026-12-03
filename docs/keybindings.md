@@ -62,7 +62,8 @@ conversation. The original draft returns after all approvals are resolved.
 | `ctrl-c` | Approval sub-mode | Deny tool immediately without a reason, even with non-empty input; no confirmation, conversation interrupt, or quit |
 | Left-click Approve / Deny | Approval sub-mode | Approve / deny (Deny uses the input text as the reason and clears the field) |
 | `enter` / left-click *Go to agent* | Approval or clarify sub-mode, prompt belongs to another conversation | Switch to the conversation owning the prompt; the prompt stays pending and the draft is untouched |
-| click choice | Clarify sub-mode with choices | Copy the clicked choice into the input field |
+| click choice text | Clarify sub-mode with choices | Copy the complete choice into the input field, including when clicking a wrapped row |
+| `↑` / `↓`, `page-up` / `page-down`, mouse wheel over banner | Clarify sub-mode | Scroll the clarify banner |
 | `tab` / `shift-tab` | Clarify sub-mode | Move focus between the OK and Cancel buttons, plus the *Go to agent* button when the clarify belongs to another conversation than the viewed one (none focused initially) |
 | `enter` | Clarify sub-mode, OK focused | Send the current input as the clarify answer, then clear the field |
 | `enter` | Clarify sub-mode, Cancel focused | Abort the clarify prompt; sends a tool error to the model |

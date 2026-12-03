@@ -37,6 +37,9 @@ Rules:
   section labels (`Arguments:`, `Result:`, `User answered:`). Underline marks labels only, never
   values or interactive text.
 - The clarify banner is a transcript element, not a dialog: it may use `Modifier::DIM`.
+  Numbered choices wrap to the available width, with continuation rows indented when space permits.
+  Clicking choice text on any row selects the complete choice. Overflow scrolls vertically; the
+  rightmost column is reserved for scroll indicators.
 
 ## Glyphs
 

@@ -908,10 +908,12 @@ before execution unless a `[tools.web_fetch]` `network_request` rule or
 
 Ask the user a question in the TUI and wait for their answer.
 Optional `context` adds supporting detail. Optional `choices` supplies up to
-5 numbered answers; clicking a choice copies it into the input box,
-and `enter` submits it as the tool result. The TUI renders the question in a
-yellow banner above the footer. This tool is not registered in headless CLI
-mode, so it never appears in the headless `tools` array.
+5 numbered answers; choices wrap to the banner width and clicking any visible
+text row copies the complete choice into the input box. The banner scrolls when
+its content exceeds the available height. Use the Answer button to submit; see
+[keybindings](keybindings.md) for controls. The TUI renders the question in a
+banner above the footer. This tool is not registered in headless CLI mode, so it
+never appears in the headless `tools` array.
 
 ### `spawn_subagent`
 

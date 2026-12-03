@@ -14,6 +14,25 @@
 
 use ratatui::text::{Line, Span};
 
+/// Visual rows for a numbered clarify choice, shared by rendering and input handling.
+pub(crate) fn clarify_choice_rows(index: usize, choice: &str, width: usize) -> Vec<String> {
+    let prefix = format!("{}. ", index + 1);
+    if width <= prefix.len() {
+        return textwrap::wrap(&format!("{prefix}{choice}"), width.max(1))
+            .into_iter()
+            .map(|line| line.into_owned())
+            .collect();
+    }
+    let indent = " ".repeat(prefix.len());
+    let options = textwrap::Options::new(width.max(1))
+        .initial_indent(&prefix)
+        .subsequent_indent(&indent);
+    textwrap::wrap(choice, options)
+        .into_iter()
+        .map(|line| line.into_owned())
+        .collect()
+}
+
 pub(crate) fn terminal_display_width(text: &str) -> usize {
     Line::from(text).width()
 }
@@ -46,7 +65,21 @@ pub(crate) fn slice_by_display_columns(
 
 #[cfg(test)]
 mod tests {
-    use super::slice_by_display_columns;
+    use super::{clarify_choice_rows, slice_by_display_columns, terminal_display_width};
+
+    #[test]
+    fn clarify_rows_wrap_unicode_long_words_and_explicit_newlines() {
+        let rows = clarify_choice_rows(0, "日本語 日本語\nabcdefghijk", 9);
+        assert_eq!(
+            rows,
+            vec!["1. 日本語", "   日本語", "   abcdef", "   ghijk"]
+        );
+        assert!(rows.iter().all(|row| terminal_display_width(row) <= 9));
+        let narrow = clarify_choice_rows(0, "abcdef", 2);
+        assert!(narrow.iter().all(|row| terminal_display_width(row) <= 2));
+        assert!(narrow.join("").contains("abcdef"));
+        assert_eq!(clarify_choice_rows(0, "", 9), vec!["1. "]);
+    }
 
     #[test]
     fn display_column_slices_respect_wide_and_zero_width_characters() {

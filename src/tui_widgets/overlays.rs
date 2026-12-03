@@ -1217,7 +1217,7 @@ pub(super) fn draw_clarify_banner(
     scroll_offset: &mut usize,
     content_height: usize,
 ) {
-    let wrap_width = area.width as usize;
+    let wrap_width = usize::from(area.width.saturating_sub(1)).max(1);
     let mut lines: Vec<Line> = vec![];
     let mut content_row: usize = 0;
 
@@ -1274,12 +1274,13 @@ pub(super) fn draw_clarify_banner(
     // Choice lines.
     if let Some(choices) = choices {
         for (index, choice) in choices.iter().enumerate() {
-            let abs_row = abs_row_for(content_row);
-            let text = format!("{}. {}", index + 1, choice);
-            lines.push(banner_line_with_selection(
-                text, abs_row, area.x, drag, false,
-            ));
-            content_row += 1;
+            for text in crate::terminal_text::clarify_choice_rows(index, choice, wrap_width) {
+                let abs_row = abs_row_for(content_row);
+                lines.push(banner_line_with_selection(
+                    text, abs_row, area.x, drag, false,
+                ));
+                content_row += 1;
+            }
         }
     }
     let _ = content_row;
@@ -1371,8 +1372,7 @@ fn banner_line_with_selection(
         return Line::styled(text, normal_style);
     }
 
-    let chars: Vec<char> = text.chars().collect();
-    let line_len = chars.len();
+    let line_len = crate::terminal_text::terminal_display_width(&text);
 
     // Column offsets relative to the area's left edge.
     let (sel_start, sel_end) = if sel.start_row == sel.end_row {
@@ -1394,9 +1394,9 @@ fn banner_line_with_selection(
         return Line::styled(text, normal_style);
     }
 
-    let before: String = chars[..sel_start].iter().collect();
-    let selected: String = chars[sel_start..sel_end].iter().collect();
-    let after: String = chars[sel_end..].iter().collect();
+    let before = crate::terminal_text::slice_by_display_columns(&text, 0, sel_start);
+    let selected = crate::terminal_text::slice_by_display_columns(&text, sel_start, sel_end);
+    let after = crate::terminal_text::slice_by_display_columns(&text, sel_end, usize::MAX);
 
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(3);
     if !before.is_empty() {

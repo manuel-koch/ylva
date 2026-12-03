@@ -304,16 +304,25 @@ fn draw_internal(
         .pending_clarify
         .as_ref()
         .map(|(question, choices, context)| {
-            let context_rows = context.as_deref().map_or(0, |ctx| {
-                saturating_u16(render_markdown(ctx, area.width as usize).len())
-            });
+            let width = usize::from(area.width.saturating_sub(1)).max(1);
+            let context_rows = context
+                .as_deref()
+                .map_or(0, |ctx| saturating_u16(render_markdown(ctx, width).len()));
             let context_spacer = u16::from(context.is_some());
-            let question_rows =
-                saturating_u16(render_markdown(question, area.width as usize).len().max(1));
+            let question_rows = saturating_u16(render_markdown(question, width).len().max(1));
+            let choice_rows = choices.as_ref().map_or(0, |choices| {
+                choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        crate::terminal_text::clarify_choice_rows(index, choice, width).len()
+                    })
+                    .sum()
+            });
             context_rows
                 .saturating_add(context_spacer)
                 .saturating_add(question_rows)
-                .saturating_add(saturating_u16(choices.as_ref().map_or(0, Vec::len)))
+                .saturating_add(saturating_u16(choice_rows))
         })
         .unwrap_or(0);
     // Cap the visible height so the banner never consumes more than 40 % of

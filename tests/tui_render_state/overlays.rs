@@ -15,6 +15,62 @@
 use super::*;
 
 #[test]
+fn clarify_choices_wrap_in_a_narrow_terminal() {
+    let mut state = ylva::AppState::new();
+    state.mode = ylva::tui_reducer_state::TuiMode::ClarifyPending {
+        id: uuid::Uuid::new_v4(),
+        question: "Pick?".into(),
+        context: None,
+        choices: Some(vec!["alpha beta gamma delta epsilon zeta".into()]),
+    };
+    let buffer = render_offline(&mut state, 20, 30);
+    let banner = state.layout.clarify_banner;
+    let rows: Vec<String> = (banner.y..banner.y + banner.height)
+        .map(|row| {
+            (banner.x..banner.x + banner.width)
+                .map(|column| buffer[(column, row)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    assert!(
+        rows.iter().any(|row| row.contains("1. alpha beta")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("delta epsilon")),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|row| row.contains("zeta")), "{rows:?}");
+}
+
+#[test]
+fn clarify_wrapped_choices_scroll_and_reflow_after_resize() {
+    let mut state = ylva::AppState::new();
+    state.mode = ylva::tui_reducer_state::TuiMode::ClarifyPending {
+        id: uuid::Uuid::new_v4(),
+        question: "Pick?".into(),
+        context: None,
+        choices: Some(vec![
+            "alpha beta gamma delta epsilon zeta eta theta".into(),
+            "last option".into(),
+        ]),
+    };
+    state.clarify_banner_state.clarify_scroll_offset = usize::MAX;
+    let buffer = render_offline(&mut state, 20, 12);
+    let banner = state.layout.clarify_banner;
+    assert!(banner.height <= 4);
+    assert!(state.clarify_banner_state.clarify_scroll_offset > 0);
+    assert!(rendered_text(&buffer).contains("last option"));
+    state.clarify_banner_state.clarify_scroll_offset = 0;
+    let buffer = render_offline(&mut state, 20, 12);
+    assert!(rendered_text(&buffer).contains("alpha beta"));
+    assert!(rendered_text(&buffer).contains("▼"));
+    let buffer = render_offline(&mut state, 80, 30);
+    assert!(rendered_text(&buffer).contains("1. alpha beta gamma delta epsilon zeta eta theta"));
+    assert_eq!(state.clarify_banner_state.clarify_scroll_offset, 0);
+}
+
+#[test]
 fn session_picker_renders_actions_timestamps_and_elided_titles_on_small_terminals() {
     use ylva::tui_reducer_state::{
         SessionAction, SessionChoice, SessionPicker, SessionPickerPhase, SlashOverlay,

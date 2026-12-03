@@ -16,7 +16,7 @@
 
 use super::TextareaContext;
 use crate::markdown::render_markdown;
-use crate::terminal_text::slice_by_display_columns;
+use crate::terminal_text::{clarify_choice_rows, slice_by_display_columns, terminal_display_width};
 use crate::tui_reducer_state::{
     model_picker_row_entries, slash_overlay_text_rows, AppState, ChatEntry, ChatSelection, Effect,
     EngineSaveFocus, Focus, PickerRow, SlashOverlay, TuiMode,
@@ -54,12 +54,17 @@ fn extract_clarify_banner_text(
         }
         all_lines.push(String::new()); // spacer between context and question
     }
-    for md_line in render_markdown(question, wrap_width) {
-        all_lines.push(md_line.spans.iter().map(|s| s.content.as_ref()).collect());
+    let question_lines = render_markdown(question, wrap_width);
+    if question_lines.is_empty() {
+        all_lines.push(question.clone());
+    } else {
+        for md_line in question_lines {
+            all_lines.push(md_line.spans.iter().map(|s| s.content.as_ref()).collect());
+        }
     }
     if let Some(ref choices_list) = choices {
-        for (i, c) in choices_list.iter().enumerate() {
-            all_lines.push(format!("{}. {}", i + 1, c));
+        for (index, choice) in choices_list.iter().enumerate() {
+            all_lines.extend(clarify_choice_rows(index, choice, wrap_width));
         }
     }
 
@@ -779,14 +784,23 @@ pub(super) fn route_mouse(
                     let relative_row = row.saturating_sub(banner.y);
                     let content_row =
                         relative_row as usize + state.clarify_banner_state.clarify_scroll_offset;
-                    if content_row >= choices_start_row as usize {
-                        let choice_index = content_row - choices_start_row as usize;
-                        if let Some(choice_text) = choices_list.get(choice_index) {
-                            let rendered = format!("{}. {}", choice_index + 1, choice_text);
-                            let text_end_col = banner.x + rendered.chars().count() as u16;
-                            if column < text_end_col {
-                                return vec![Effect::SetInputText(choice_text.clone())];
+                    if let Some(mut choice_row) =
+                        content_row.checked_sub(choices_start_row as usize)
+                    {
+                        for (index, choice_text) in choices_list.iter().enumerate() {
+                            let rows = clarify_choice_rows(index, choice_text, wrap_width);
+                            if let Some(rendered) = rows.get(choice_row) {
+                                let column_offset = usize::from(column.saturating_sub(banner.x));
+                                let indentation =
+                                    rendered.len() - rendered.trim_start_matches(' ').len();
+                                if column_offset >= indentation
+                                    && column_offset < terminal_display_width(rendered)
+                                {
+                                    return vec![Effect::SetInputText(choice_text.clone())];
+                                }
+                                break;
                             }
+                            choice_row -= rows.len();
                         }
                     }
                 }

@@ -140,6 +140,86 @@ fn clarify_choice_click_fills_textarea() {
 }
 
 #[test]
+fn wrapped_clarify_choices_select_and_copy_the_visible_rows() {
+    let mut state = AppState::new();
+    let first = "alpha beta gamma delta epsilon";
+    state.mode = TuiMode::ClarifyPending {
+        id: Uuid::new_v4(),
+        question: "Pick?".into(),
+        context: None,
+        choices: Some(vec![first.into(), "second".into()]),
+    };
+    state.layout.clarify_banner = ratatui::layout::Rect::new(0, 5, 20, 6);
+    // Rows: question, "1. alpha beta gamma", "   delta epsilon", "2. second".
+    for (row, column, expected) in [
+        (6, 4, Some(first)),
+        (7, 4, Some(first)),
+        (8, 4, Some("second")),
+        (7, 1, None),
+    ] {
+        for kind in [
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            MouseEventKind::Up(crossterm::event::MouseButton::Left),
+        ] {
+            let effects = update(
+                &mut state,
+                TuiEvent::Mouse(crossterm::event::MouseEvent {
+                    kind,
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                &empty_textarea(),
+            );
+            if matches!(kind, MouseEventKind::Up(_)) {
+                assert_eq!(
+                    effects,
+                    expected
+                        .map(|text| vec![Effect::SetInputText(text.into())])
+                        .unwrap_or_default()
+                );
+            }
+        }
+    }
+    state.clarify_banner_state.clarify_scroll_offset = 2;
+    for kind in [
+        MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        MouseEventKind::Up(crossterm::event::MouseButton::Left),
+    ] {
+        let effects = update(
+            &mut state,
+            TuiEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: 4,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &empty_textarea(),
+        );
+        if matches!(kind, MouseEventKind::Up(_)) {
+            assert_eq!(effects, vec![Effect::SetInputText(first.into())]);
+        }
+    }
+    let down = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: 3,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    let up = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+        column: 9,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    update(&mut state, TuiEvent::Mouse(down), &empty_textarea());
+    assert_eq!(
+        update(&mut state, TuiEvent::Mouse(up), &empty_textarea()),
+        vec![Effect::CopyToClipboard("delta ".into())]
+    );
+}
+
+#[test]
 fn clarify_choice_click_on_blank_area_does_not_select() {
     let mut state = AppState::new();
     state.mode = TuiMode::ClarifyPending {
