@@ -166,6 +166,14 @@ and the host's approval capability.
 The filesystem boundary that governs which paths tools may access and when user
 approval is required.
 
+**Tool availability**:
+Whether a tool is registered for an agent (`allowed_tools`, `can_spawn`). Availability never grants
+approval: an available tool may still need approval before each call.
+
+**Tool approval**:
+The decision that lets one available tool call run: automatic (sandbox rules or `--auto-approve-*`
+flags) or by the user. The CLI has no interactive approval, so an unapproved call is denied.
+
 **Tool approval trail**:
 Linked diagnostic events that explain why a tool call was automatically
 approved, automatically denied, or required user approval. The **approval

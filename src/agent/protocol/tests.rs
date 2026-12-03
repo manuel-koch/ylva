@@ -128,3 +128,21 @@ async fn session_switch_reply_clones_compare_by_identity_and_send_only_once() {
     duplicate.send(false);
     assert!(receiver.await.expect("barrier reply"));
 }
+
+#[test]
+fn cli_approval_denial_separates_availability_from_approval_and_names_the_flag() {
+    let reason = cli_approval_unavailable_reason("spawn_subagent");
+    assert!(reason.contains("not supported in CLI mode"), "{reason}");
+    assert!(reason.contains("available but not approved"), "{reason}");
+    assert!(reason.contains("not approval"), "{reason}");
+    assert!(reason.contains("--auto-approve-spawn"), "{reason}");
+
+    let bash_reason = cli_approval_unavailable_reason("bash");
+    assert!(bash_reason.contains("--auto-approve-bash"), "{bash_reason}");
+}
+
+#[test]
+fn cli_approval_denial_for_tool_without_flag_has_no_flag_hint() {
+    let reason = cli_approval_unavailable_reason("clarify");
+    assert_eq!(reason, "tool requires approval, not supported in CLI mode");
+}

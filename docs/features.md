@@ -153,12 +153,12 @@ starts, so its content is not printed twice. A tool still running after
 (`bash`, `web_fetch`, `web_search`) show they are alive. Lines from a subagent are
 prefixed with `[subagent <run_id>]` so concurrent subagents can be told apart.
 
-`--auto-approve-spawn` lets a spawned subagent (see
-[Subagent delegation](#subagent-delegation)) run to completion before
-the one-shot CLI process exits, instead of exiting as soon as the parent
-turn finishes. Without this flag, `spawn_subagent` is denied outright in CLI
-mode. See [implementation notes](./implementation-notes.md#cli-driver) for
-details.
+`--auto-approve-spawn` lets a spawned subagent (see [Subagent delegation](#subagent-delegation)) run
+to completion before the one-shot CLI process exits, instead of exiting as soon as the parent turn
+finishes. Without this flag, `spawn_subagent` is denied outright in CLI mode, even when the agent
+can spawn: availability (`can_spawn`) is not approval, and the denial names this flag. The TUI
+prompts for approval instead. See [CLI options](./cli-options.md) for a constrained example. See
+[implementation notes](./implementation-notes.md#cli-driver) for details.
 
 Provider configuration is loaded from the selected profile's optional `.env`
 file and the process environment; see [CLI options — Environment
@@ -1008,8 +1008,9 @@ parent keeps processing its own messages and tools while the subagent works.
   time in strict arrival order; a prompt on screen is never displaced by a later
   one, and a subagent waiting behind another prompt stays blocked while other
   subagents continue running.
-- Use `--auto-approve-spawn` to skip the human-approval prompt for
-  `spawn_subagent` calls (mirrors `--auto-approve-edit` / `--auto-approve-write`).
+- Use `--auto-approve-spawn` to skip the human-approval prompt for `spawn_subagent` calls;
+  `allowed_tools` cannot grant it and the CLI has no prompt (mirrors `--auto-approve-edit` /
+  `--auto-approve-write`).
 - Concurrent subagents share a filesystem. They may write the same file at the
   same time; the scheduler does not serialize or merge those writes.
 - A subagent spawned after a root `/models` switch uses the root's active

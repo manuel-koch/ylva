@@ -36,6 +36,12 @@ provides read-only catalog discovery.
 | `--strict-config` | none | — | — | Treat configuration warnings (unknown keys, unknown tool names) and problems in `model-scores.toml` as a startup error (exit code 2) instead of a warning. |
 | `--max-concurrent-subagents <N>` | signed integer | any integer | profile setting | Override the profile's maximum number of simultaneously running subagents for this run. A value `<= 0` means unlimited. |
 
+`--auto-approve-*` flags grant approval, not availability: the tool must also be available
+(`allowed_tools`, `can_spawn`). Listing a tool in `allowed_tools` never approves it, and the CLI has
+no interactive approval, so an unapproved call is denied with a message naming the matching flag. To
+let a headless run delegate read-only work, give the subagent type `allowed_tools = ["read"]` and
+run `ylva --profile example --auto-approve-spawn --auto-approve-read --prompt "Summarize ./docs"`.
+
 An invalid `--color`, `--log-level`, `--log-format`, or `--conversation-id`
 value, an unknown flag, a flag missing its required value (for any
 value-taking flag, including `--profile`), `--clone` without

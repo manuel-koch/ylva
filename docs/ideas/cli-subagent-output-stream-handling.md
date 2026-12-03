@@ -88,11 +88,5 @@ auto-approved. `allowed_tools` controls tool registration, not approval (and
 cannot be configured through `[tools.*]` rules; headless use requires
 `--auto-approve-spawn`. The release workflow added that flag.
 
-A later reflection found the distinction was still easy to miss: the user
-expected `allowed_tools` to permit spawning, despite the denial stating that
-approval was required. Improvement opportunity: make the denial explain that
-registration and approval are separate, name `--auto-approve-spawn`, and point
-to CLI guidance with a constrained example. This is one observed confusion,
-not evidence of recurrence. Any guidance should clarify that the flag
-intentionally auto-approves spawning in a headless run, rather than implying
-that `allowed_tools` or general tool rules provide that approval.
+The denial message now separates availability from approval and names
+`--auto-approve-spawn`; see [CLI options](../cli-options.md).

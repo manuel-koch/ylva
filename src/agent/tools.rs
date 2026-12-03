@@ -928,6 +928,39 @@ pub enum AutoApproveTool {
     Spawn,
 }
 
+impl AutoApproveTool {
+    /// The `--auto-approve-*` CLI flag that approves this tool.
+    pub fn cli_flag(self) -> &'static str {
+        match self {
+            AutoApproveTool::Read => "--auto-approve-read",
+            AutoApproveTool::Write => "--auto-approve-write",
+            AutoApproveTool::Glob => "--auto-approve-glob",
+            AutoApproveTool::Bash => "--auto-approve-bash",
+            AutoApproveTool::Search => "--auto-approve-search",
+            AutoApproveTool::Edit => "--auto-approve-edit",
+            AutoApproveTool::WebSearch => "--auto-approve-web-search",
+            AutoApproveTool::WebFetch => "--auto-approve-web-fetch",
+            AutoApproveTool::Spawn => "--auto-approve-spawn",
+        }
+    }
+
+    /// The auto-approvable tool registered under `tool_name`, if any.
+    pub fn from_tool_name(tool_name: &str) -> Option<Self> {
+        Some(match tool_name {
+            read::ReadTool::NAME => AutoApproveTool::Read,
+            write::WriteTool::NAME => AutoApproveTool::Write,
+            glob::GlobTool::NAME => AutoApproveTool::Glob,
+            bash::BashTool::NAME => AutoApproveTool::Bash,
+            search::SearchTool::NAME => AutoApproveTool::Search,
+            edit::EditTool::NAME => AutoApproveTool::Edit,
+            web_search::WebSearchTool::NAME => AutoApproveTool::WebSearch,
+            web_fetch::WebFetchTool::NAME => AutoApproveTool::WebFetch,
+            spawn_subagent::SpawnSubagentTool::NAME => AutoApproveTool::Spawn,
+            _ => return None,
+        })
+    }
+}
+
 /// Configuration for [`default_registry`], controlling per-tool approval policies
 /// and the explicit set of tools to register.
 ///

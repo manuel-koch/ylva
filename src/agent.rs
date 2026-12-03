@@ -62,8 +62,8 @@ pub use context::{Context, MessageTier};
 pub use message::{
     AssistantStatus, Message, ToolAttachment, ToolCallRequest, ToolResult, UserMessageKind,
 };
+pub(crate) use protocol::cli_approval_unavailable_reason;
 use protocol::log_agent_command;
-pub(crate) use protocol::CLI_APPROVAL_UNAVAILABLE_REASON;
 pub use protocol::{
     AgentCommand, AgentEvent, AgentMode, ContextUsageSource, DeltaChunk, GrantPreview,
     StatusSnapshot, StreamEvent, StreamInterrupted, UiUpdate,

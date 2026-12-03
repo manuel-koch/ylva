@@ -540,20 +540,9 @@ impl Cli {
     pub(crate) fn auto_approve_overrides(
         &self,
     ) -> impl Iterator<Item = (AutoApproveTool, crate::RuleOrigin)> {
-        self.auto_approve_tools().into_iter().map(|tool| {
-            let flag = match tool {
-                AutoApproveTool::Read => "--auto-approve-read",
-                AutoApproveTool::Write => "--auto-approve-write",
-                AutoApproveTool::Glob => "--auto-approve-glob",
-                AutoApproveTool::Bash => "--auto-approve-bash",
-                AutoApproveTool::Search => "--auto-approve-search",
-                AutoApproveTool::Edit => "--auto-approve-edit",
-                AutoApproveTool::WebSearch => "--auto-approve-web-search",
-                AutoApproveTool::WebFetch => "--auto-approve-web-fetch",
-                AutoApproveTool::Spawn => "--auto-approve-spawn",
-            };
-            (tool, crate::RuleOrigin::CliFlag(flag))
-        })
+        self.auto_approve_tools()
+            .into_iter()
+            .map(|tool| (tool, crate::RuleOrigin::CliFlag(tool.cli_flag())))
     }
 }
 

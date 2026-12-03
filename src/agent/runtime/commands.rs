@@ -700,13 +700,10 @@ impl RunState {
                             .await;
                     }
                     ApprovalVerdict::UserApprovalRequired => {
-                        self.deny_pending_tool(
-                            id,
-                            crate::agent::CLI_APPROVAL_UNAVAILABLE_REASON,
-                            Disposition::CliUnavailable,
-                            parent,
-                        )
-                        .await;
+                        let reason =
+                            crate::agent::cli_approval_unavailable_reason(front.call.name());
+                        self.deny_pending_tool(id, &reason, Disposition::CliUnavailable, parent)
+                            .await;
                     }
                 }
             }

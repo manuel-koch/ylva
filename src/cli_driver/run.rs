@@ -25,10 +25,11 @@ use super::invocation_render::{
 };
 use super::output::{flush_stream_section, write_cli_styled_line, CliOutputOptions, StreamSection};
 use super::title_driver::TitleDriver;
+use crate::agent::cli_approval_unavailable_reason;
 use crate::agent::tools::clarify::ClarifyTool;
 use crate::agent::tools::spawn_subagent::SpawnSubagentTool;
 use crate::agent::tools::Tool;
-use crate::agent::{AgentCommand, AgentLoop, UiUpdate, CLI_APPROVAL_UNAVAILABLE_REASON};
+use crate::agent::{AgentCommand, AgentLoop, UiUpdate};
 use crate::llm::engine::{EngineConfig, EngineImpl};
 use crate::llm::Provider;
 use crate::run_outcome::RunOutcome;
@@ -386,7 +387,7 @@ pub(super) async fn run_cli_to_with_title(
                     }
                     ApprovalVerdict::UserApprovalRequired => {
                         outcome.record_approval_denied();
-                        let reason = CLI_APPROVAL_UNAVAILABLE_REASON;
+                        let reason = cli_approval_unavailable_reason(&name);
                         let denied_invocation = render_denied_invocation(&title, &title_arguments);
                         write_cli_styled_line(
                             out,

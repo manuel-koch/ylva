@@ -17,8 +17,20 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-pub(crate) const CLI_APPROVAL_UNAVAILABLE_REASON: &str =
-    "tool requires approval, not supported in CLI mode";
+/// Denial reason for a tool that needs approval in the CLI, which has no
+/// interactive approval path. Separates availability (`allowed_tools`) from
+/// approval and names the flag that grants it, when one exists.
+pub(crate) fn cli_approval_unavailable_reason(tool_name: &str) -> String {
+    let base = "tool requires approval, not supported in CLI mode";
+    match crate::agent::tools::AutoApproveTool::from_tool_name(tool_name) {
+        Some(tool) => format!(
+            "{base}; '{tool_name}' is available but not approved (`allowed_tools` controls \
+             availability, not approval). To approve it for this headless run, pass {}",
+            tool.cli_flag()
+        ),
+        None => base.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentMode {
