@@ -105,7 +105,8 @@ fn trusted_workspace_configuration_is_used_until_it_changes() {
     fixture.write_config(&format!("{UNRESOLVABLE_ENGINE_CONFIG}\n[tools.bash]\n"));
     let stderr = fixture.run_prompt();
     assert!(
-        stderr.contains("is not trusted") && stderr.contains("changed since it was trusted"),
+        stderr.contains("is not trusted")
+            && stderr.contains("may have changed since it was trusted"),
         "{stderr}"
     );
 }
@@ -133,6 +134,97 @@ fn write_grants(fixture: &Fixture, contents: &str) {
 }
 
 const BASH_GRANT: &str = "[[grants]]\ntool = \"bash\"\nrule = \"make test\"\n";
+
+fn install_legacy_approval(fixture: &Fixture, digest: &str) {
+    let workspace = fixture.workspace.path().canonicalize().unwrap();
+    let store = format!(
+        "[workspaces.{}]\ndefault = \"{digest}\"\n",
+        toml::Value::String(workspace.display().to_string())
+    );
+    fs::write(fixture.home.path().join("trusted-workspaces.toml"), store).unwrap();
+}
+
+#[test]
+fn legacy_valid_grants_require_reapproval_before_startup() {
+    let fixture = Fixture::new();
+    fs::remove_file(
+        fixture
+            .workspace
+            .path()
+            .join(".ylva/profiles/default/config.toml"),
+    )
+    .unwrap();
+    write_grants(&fixture, BASH_GRANT);
+    let home_profile = fixture.home.path().join("profiles/default");
+    fs::create_dir_all(&home_profile).unwrap();
+    fs::write(home_profile.join("config.toml"), UNRESOLVABLE_ENGINE_CONFIG).unwrap();
+    // Legacy SHA-256 of the path, NUL, length and normalized grants TOML.
+    install_legacy_approval(
+        &fixture,
+        "757abc0920197d4660ffe4012ca8378e3e8afcd02814729a821aa0b05c8c0039",
+    );
+
+    for arguments in [
+        &["--no-tui", "--prompt", "hi"][..],
+        &["--no-tui", "--no-workspace-grants", "--prompt", "hi"][..],
+    ] {
+        let output = fixture.run(arguments);
+        let stderr = stderr_of(&output);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("grant interpretation may have changed"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("references engine 'missing'"), "{stderr}");
+    }
+
+    let trust = fixture.run(&["trust"]);
+    assert!(trust.status.success(), "{}", stderr_of(&trust));
+    assert!(fixture.run_prompt().contains("references engine 'missing'"));
+    assert!(
+        stderr_of(&fixture.run(&["--no-tui", "--no-workspace-grants", "--prompt", "hi"]))
+            .contains("references engine 'missing'")
+    );
+}
+
+#[test]
+fn legacy_empty_grants_require_reapproval() {
+    let fixture = Fixture::new();
+    fs::remove_file(
+        fixture
+            .workspace
+            .path()
+            .join(".ylva/profiles/default/config.toml"),
+    )
+    .unwrap();
+    write_grants(&fixture, "");
+    // Legacy normalized empty TOML is an empty table, not a missing file.
+    install_legacy_approval(
+        &fixture,
+        "d5aa9644b4b190e060d2438726fad0eb3d4f76dd4343e8326391da7486458700",
+    );
+    let stderr = fixture.run_prompt();
+    assert!(
+        stderr.contains("grant interpretation may have changed"),
+        "{stderr}"
+    );
+    let trust = fixture.run(&["trust"]);
+    assert!(trust.status.success(), "{}", stderr_of(&trust));
+    assert!(!fixture.run_prompt().contains("is not trusted"));
+}
+
+#[test]
+fn legacy_config_only_approval_remains_valid() {
+    let fixture = Fixture::new();
+    // Legacy SHA-256 of the path, NUL, length and normalized config TOML.
+    install_legacy_approval(
+        &fixture,
+        "37a8f5f20cc2798d2c4952ac00dd9c8e1639b9a7fc67d388daad9460953ff00a",
+    );
+    let stderr = fixture.run_prompt();
+    assert!(stderr.contains("references engine 'missing'"), "{stderr}");
+    assert!(!stderr.contains("is not trusted"), "{stderr}");
+}
 
 fn assert_rejected_without_trust(contents: &str, reason: &str) {
     let fixture = Fixture::new();
@@ -228,7 +320,8 @@ fn a_changed_grants_file_needs_trust_again_but_comment_edits_do_not() {
     );
     let stderr = fixture.run_prompt();
     assert!(
-        stderr.contains("is not trusted") && stderr.contains("changed since it was trusted"),
+        stderr.contains("is not trusted")
+            && stderr.contains("may have changed since it was trusted"),
         "{stderr}"
     );
 }
@@ -251,7 +344,10 @@ fn rejected_grants_do_not_replace_existing_trust() {
     );
     assert_eq!(fs::read(&store_path).expect("trust store"), original_store);
     let stderr = fixture.run_prompt();
-    assert!(stderr.contains("changed since it was trusted"), "{stderr}");
+    assert!(
+        stderr.contains("may have changed since it was trusted"),
+        "{stderr}"
+    );
 
     write_grants(&fixture, BASH_GRANT);
     let stderr = fixture.run_prompt();
@@ -311,7 +407,7 @@ fn trust_validates_only_the_selected_profile_and_revoke_skips_validation() {
 }
 
 #[test]
-fn previously_trusted_malformed_grants_fail_startup_unless_disabled() {
+fn legacy_approval_of_malformed_grants_requires_review_even_when_disabled() {
     let fixture = Fixture::new();
     fs::remove_file(
         fixture
@@ -326,50 +422,24 @@ fn previously_trusted_malformed_grants_fail_startup_unless_disabled() {
     fs::write(home_profile.join("config.toml"), UNRESOLVABLE_ENGINE_CONFIG).unwrap();
     // Legacy trust store entry: SHA-256 of the grants path, NUL, little-endian
     // byte length, and the malformed bytes. Older versions could approve this.
-    let workspace = fixture.workspace.path().canonicalize().unwrap();
-    let store = format!(
-        "[workspaces.{}]\ndefault = \"0b4e1696f18e8e858e641217779236c53891ba1230feb0f24f9dd991843bff29\"\n",
-        toml::Value::String(workspace.display().to_string())
+    install_legacy_approval(
+        &fixture,
+        "0b4e1696f18e8e858e641217779236c53891ba1230feb0f24f9dd991843bff29",
     );
-    fs::write(fixture.home.path().join("trusted-workspaces.toml"), store).unwrap();
 
-    let output = fixture.run(&["--no-tui", "--prompt", "hi"]);
-    let stderr = stderr_of(&output);
-    assert!(!output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("grants.toml") && stderr.contains("TOML parse error"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("is not trusted"), "{stderr}");
+    for arguments in [
+        &["--no-tui", "--prompt", "hi"][..],
+        &["--no-tui", "--no-workspace-grants", "--prompt", "hi"][..],
+    ] {
+        let output = fixture.run(arguments);
+        let stderr = stderr_of(&output);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("is not trusted"), "{stderr}");
+        assert!(!stderr.contains("TOML parse error"), "{stderr}");
+    }
 
-    // The flag skips loading grants, not the preceding trust check. Add a
-    // config to give the post-loading failure a deterministic marker.
-    fs::write(
-        fixture
-            .workspace
-            .path()
-            .join(".ylva/profiles/default/config.toml"),
-        UNRESOLVABLE_ENGINE_CONFIG,
-    )
-    .unwrap();
-    let output = fixture.run(&["--no-tui", "--no-workspace-grants", "--prompt", "hi"]);
-    assert!(
-        stderr_of(&output).contains("changed since it was trusted"),
-        "{}",
-        stderr_of(&output)
-    );
-    fs::remove_file(
-        fixture
-            .workspace
-            .path()
-            .join(".ylva/profiles/default/config.toml"),
-    )
-    .unwrap();
-    let output = fixture.run(&["--no-tui", "--no-workspace-grants", "--prompt", "hi"]);
-    let stderr = stderr_of(&output);
-    assert!(stderr.contains("references engine 'missing'"), "{stderr}");
-    assert!(
-        !stderr.contains("grants.toml") && !stderr.contains("is not trusted"),
-        "{stderr}"
-    );
+    let trust = fixture.run(&["trust"]);
+    let stderr = stderr_of(&trust);
+    assert!(!trust.status.success(), "{stderr}");
+    assert!(stderr.contains("TOML parse error"), "{stderr}");
 }

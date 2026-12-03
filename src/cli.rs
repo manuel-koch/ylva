@@ -19,7 +19,11 @@
 //! arguments. `--version` is intentionally handled in `main()` before parsing
 //! so the rich `BUILD_INFO` rendering pre-empts everything else.
 
+mod grants_help;
+
 use std::path::PathBuf;
+
+use grants_help::GRANTS_HELP;
 
 use clap::{Parser, Subcommand};
 use uuid::Uuid;
@@ -190,6 +194,9 @@ pub struct Cli {
 /// Subcommands of the `ylva` binary.
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 pub enum CliCommand {
+    /// Explain tool-approval grants and their matching rules
+    #[command(long_about = GRANTS_HELP)]
+    Grants,
     /// Discover locally installed Agent Skills without loading a profile
     Skill {
         #[command(subcommand)]
@@ -235,8 +242,9 @@ pub enum CliCommand {
     /// Ylva refuses to start in a workspace whose configuration is not trusted.
     /// Trust applies to the selected profile only. Any later effective edit to its
     /// config.toml, .env, or grants.toml, or to a file under .ylva/agents
-    /// (shared by all profiles), requires reapproval. Review the files before
-    /// trusting. A present grants.toml must contain valid grants.
+    /// (shared by all profiles), or a grant-semantics revision change when a grants
+    /// file is present, requires reapproval. Review the files and `ylva grants`
+    /// before trusting. A present grants.toml must contain valid grants.
     Trust {
         /// Withdraw the trust instead of granting it
         #[arg(long)]

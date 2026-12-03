@@ -105,7 +105,7 @@ pub fn run_trust_command(
         .collect::<Vec<_>>()
         .join("\n");
     Ok(format!(
-        "Trusted profile '{profile_name}' in {workspace_display}. Any effective edit to these files revokes the trust:\n{listing}"
+        "Trusted profile '{profile_name}' in {workspace_display}. Effective edits to these files or changes to grant interpretation when a grants file exists require renewed trust:\n{listing}"
     ))
 }
 

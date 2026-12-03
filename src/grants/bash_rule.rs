@@ -28,6 +28,7 @@ use crate::sandbox::bash_command_extractor::{
     extract, token_has_unquoted_brace_expansion, token_has_unquoted_glob, ExtractedStatement,
     ExtractionResult,
 };
+use std::path::{Path, PathBuf};
 
 /// Longest leading token run [`propose_command_rule`] copies verbatim.
 pub const MAXIMUM_PROPOSED_TOKENS: usize = 4;
@@ -83,6 +84,16 @@ impl CommandRule {
         if command.backgrounded {
             return Err(GrantError::new("the command rule must not be backgrounded"));
         }
+        if command.argv.first().is_some_and(|program| {
+            relative_program_path(&program.text).is_some()
+                && (token_has_unquoted_glob(program)
+                    || token_has_unquoted_brace_expansion(program)
+                    || program.unquoted_text.starts_with('~'))
+        }) {
+            return Err(GrantError::new(
+                "the executable path in a `./` rule must be literal",
+            ));
+        }
         let mut tokens = Vec::new();
         let mut trailing_wildcard = false;
         let last_index = command.argv.len().saturating_sub(1);
@@ -127,8 +138,7 @@ impl CommandRule {
         command: &CommandSubject,
     ) -> Result<CommandRule, GrantError> {
         let rule = CommandRule::parse(text)?;
-        let program = command.tokens.first().map(|token| token.text.as_str());
-        if program != Some(rule.tokens[0].text.as_str()) {
+        if !rule.program_matches(command) {
             return Err(GrantError::new(
                 "the program of the rule must stay the program of the command",
             ));
@@ -155,6 +165,25 @@ impl CommandRule {
     /// The literal program token.
     pub fn program(&self) -> Option<&str> {
         self.tokens.first().map(|token| token.text.as_str())
+    }
+
+    /// Whether this rule's executable selector covers `command`'s program.
+    pub(crate) fn program_matches(&self, command: &CommandSubject) -> bool {
+        let Some(expected) = self.tokens.first() else {
+            return false;
+        };
+        let Some(actual) = command.tokens.first() else {
+            return false;
+        };
+        match relative_program_path(&expected.text) {
+            Some(relative) => program_paths_match(
+                relative,
+                &actual.text,
+                &command.launch_directory,
+                command.launch_directory_is_current,
+            ),
+            None => expected.text == actual.text,
+        }
     }
 
     pub fn scope(&self) -> CommandRuleScope {
@@ -186,12 +215,61 @@ impl CommandRule {
             argv.len() == self.tokens.len()
         };
         length_matches
+            && self.program_matches(command)
             && self
                 .tokens
                 .iter()
-                .zip(argv)
+                .skip(1)
+                .zip(argv.iter().skip(1))
                 .all(|(expected, actual)| expected.text == actual.text)
     }
+}
+
+fn relative_program_path(program: &str) -> Option<&Path> {
+    let relative = program.strip_prefix("./")?;
+    (!relative.is_empty()).then(|| Path::new(program))
+}
+
+fn resolve_program_path(path: &Path, current_directory: Option<&Path>) -> Option<PathBuf> {
+    if !path.is_absolute() && !path.to_string_lossy().contains('/') {
+        return None;
+    }
+    let requested = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        current_directory?.join(path)
+    };
+    let absolute = std::path::absolute(&requested).unwrap_or(requested);
+    Some(crate::sandbox::SandboxContext::canonicalize_best_effort(
+        &absolute,
+    ))
+}
+
+fn program_paths_match(
+    relative_program: &Path,
+    actual_program: &str,
+    launch_directory: &Path,
+    launch_directory_is_current: bool,
+) -> bool {
+    let Some(expected) = resolve_program_path(&launch_directory.join(relative_program), None)
+    else {
+        return false;
+    };
+    let actual_path = Path::new(actual_program);
+    let actual_directory = if actual_path.is_absolute() {
+        if !launch_directory_is_current && !expected.starts_with(launch_directory) {
+            return false;
+        }
+        None
+    } else if launch_directory_is_current {
+        Some(launch_directory)
+    } else {
+        return false;
+    };
+    let Some(actual) = resolve_program_path(actual_path, actual_directory) else {
+        return false;
+    };
+    expected == actual
 }
 
 /// Programs that run whatever file they are given.
@@ -321,23 +399,58 @@ fn is_path_like(text: &str) -> bool {
     text.contains('/') || text.starts_with('.') || text.starts_with('~')
 }
 
+fn proposed_relative_program(command: &CommandSubject, program: &str) -> Option<String> {
+    if !Path::new(program).is_absolute() {
+        return None;
+    }
+    let absolute_program = resolve_program_path(Path::new(program), None)?;
+    let relative_program = absolute_program
+        .strip_prefix(&command.launch_directory)
+        .ok()?;
+    if relative_program.as_os_str().is_empty() {
+        return None;
+    }
+    let relative_program = relative_program.to_string_lossy().replace('\\', "/");
+    let rule_program = format!("./{relative_program}");
+    let relative = relative_program_path(&rule_program)?;
+    program_paths_match(
+        relative,
+        program,
+        &command.launch_directory,
+        command.launch_directory_is_current,
+    )
+    .then_some(rule_program)
+}
+
 /// Propose the default matcher for a dialog row: leading tokens verbatim
 /// (flags included), capped at [`MAXIMUM_PROPOSED_TOKENS`]; stops at the
-/// first path-like, quoted or glob/expansion token; a trailing `*` only when
-/// tokens were dropped, so a short all-literal command proposes an exact
-/// matcher. `None` when the proposal is not grantable.
+/// first path-like, quoted or glob/expansion argument; a trailing `*` only
+/// when tokens were dropped, so a short all-literal command proposes an exact
+/// matcher. An absolute executable below the launch directory is proposed as
+/// `./<relative-path>`. `None` when the proposal is not grantable.
 pub fn propose_command_rule(command: &CommandSubject) -> Option<CommandRule> {
     let mut kept = Vec::new();
     for (index, token) in command.tokens.iter().enumerate() {
-        let stops = index >= MAXIMUM_PROPOSED_TOKENS
-            || (index > 0
-                && (token.quoted
-                    || is_path_like(&token.text)
-                    || token.text.contains(['*', '?', '[', '{', '$', '\\', '`'])));
+        if index >= MAXIMUM_PROPOSED_TOKENS {
+            break;
+        }
+        if index == 0 {
+            if let Some(relative_program) = proposed_relative_program(command, &token.text) {
+                kept.push(quote_token(
+                    &CommandToken::new(relative_program, false),
+                    true,
+                ));
+                continue;
+            }
+        }
+        let stops = index > 0
+            && (token.quoted
+                || is_path_like(&token.text)
+                || token.text.contains(['*', '?', '[', '{', '$', '\\', '`']));
         if stops {
             break;
         }
-        kept.push(quote_token(&command.tokens[index], index == 0));
+        kept.push(quote_token(token, index == 0));
     }
     let dropped = kept.len() < command.tokens.len();
     let mut text = kept.join(" ");
@@ -353,6 +466,16 @@ mod tests {
     use super::*;
 
     fn command(source: &str) -> CommandSubject {
+        command_at(source, Path::new("/work"), true)
+    }
+
+    fn command_at(
+        source: &str,
+        launch_directory: &Path,
+        launch_directory_is_current: bool,
+    ) -> CommandSubject {
+        let launch_directory =
+            crate::sandbox::SandboxContext::canonicalize_best_effort(launch_directory);
         match extract(source) {
             ExtractionResult::Statements(statements) => match &statements[0] {
                 ExtractedStatement::Command(extracted) => CommandSubject {
@@ -361,6 +484,8 @@ mod tests {
                         .iter()
                         .map(|token| CommandToken::new(token.text.clone(), token.quoted))
                         .collect(),
+                    launch_directory,
+                    launch_directory_is_current,
                     has_unquoted_expansion: extracted.argv.iter().any(|token| {
                         token_has_unquoted_glob(token)
                             || token_has_unquoted_brace_expansion(token)
@@ -404,9 +529,82 @@ mod tests {
     }
 
     #[test]
+    fn trailing_wildcard_rule_with_relative_program_still_matches_by_executable_path() {
+        let temporary_directory = tempfile::Builder::new().prefix("ylva-").tempdir().unwrap();
+        let launch_directory = temporary_directory.path();
+        let executable_path = launch_directory.join("tools/run.sh");
+        std::fs::create_dir_all(executable_path.parent().unwrap()).unwrap();
+        std::fs::write(&executable_path, "").unwrap();
+        let rule = CommandRule::parse("./tools/run.sh *").unwrap();
+        let command_for = |source: &str| command_at(source, launch_directory, true);
+
+        assert!(rule.matches(&command_for("./tools/run.sh -a -b")));
+        assert!(rule.matches(&command_for("tools/run.sh -a")));
+        assert!(!rule.matches(&command_for("./tools/run.sh")));
+        assert!(!rule.matches(&command_for("./other/run.sh -a")));
+    }
+
+    #[test]
     fn program_is_matched_literally() {
         assert!(!covers("make foo", "/usr/bin/make foo"));
         assert!(!covers("/usr/bin/make foo", "make foo"));
+        assert!(CommandRule::parse("./tools/*.sh").is_err());
+    }
+
+    #[test]
+    fn explicit_relative_program_rule_matches_only_same_executable_path() {
+        let temporary_directory = tempfile::Builder::new().prefix("ylva-").tempdir().unwrap();
+        let launch_directory = temporary_directory.path();
+        let executable_path = launch_directory.join("tools/run.sh");
+        std::fs::create_dir_all(executable_path.parent().unwrap()).unwrap();
+        std::fs::write(&executable_path, "").unwrap();
+        let absolute_program = std::fs::canonicalize(&executable_path).unwrap();
+        let rule = CommandRule::parse("./tools/run.sh --flag").unwrap();
+        let command_for =
+            |program: &str| command_at(&format!("{program} --flag"), launch_directory, true);
+
+        for program in [
+            "./tools/run.sh".to_string(),
+            "tools/run.sh".to_string(),
+            absolute_program.to_string_lossy().into_owned(),
+        ] {
+            assert!(
+                rule.matches(&command_for(&program)),
+                "the `./` rule must cover path spelling {program:?}"
+            );
+        }
+        assert!(!rule.matches(&command_for("./other/run.sh")));
+        assert!(rule.matches(&command_for("./tools/../tools/run.sh")));
+        assert!(!rule.matches(&command_for("run.sh")));
+        assert!(!rule.matches(&command_for("./tools/run.sh --different")));
+
+        let mut changed_directory_subject = command_for("./tools/run.sh");
+        changed_directory_subject.launch_directory_is_current = false;
+        assert!(!rule.matches(&changed_directory_subject));
+
+        assert!(!CommandRule::parse("tools/run.sh --flag")
+            .unwrap()
+            .matches(&command_for(&absolute_program.to_string_lossy())));
+        assert!(!CommandRule::parse(".ylva/skills/task.sh")
+            .unwrap()
+            .matches(&command_for("/home/user/workspace/.ylva/skills/task.sh")));
+    }
+
+    #[test]
+    fn relative_rule_matches_best_effort_even_when_target_does_not_exist_yet() {
+        let temporary_directory = tempfile::Builder::new().prefix("ylva-").tempdir().unwrap();
+        let launch_directory = temporary_directory.path();
+        let rule = CommandRule::parse("./tools/not-yet-created.sh").unwrap();
+        let command_for = |program: &str| command_at(program, launch_directory, true);
+
+        assert!(rule.matches(&command_for("./tools/not-yet-created.sh")));
+        assert!(rule.matches(&command_for("tools/not-yet-created.sh")));
+        assert!(rule.matches(&command_for(
+            &launch_directory
+                .join("tools/not-yet-created.sh")
+                .to_string_lossy()
+        )));
+        assert!(!rule.matches(&command_for("tools/other-not-yet-created.sh")));
     }
 
     #[test]
@@ -551,6 +749,42 @@ mod tests {
     }
 
     #[test]
+    fn repeated_slashes_in_relative_rule_remain_launch_directory_relative() {
+        let rule = CommandRule::parse(".//tools/run.sh").unwrap();
+        assert!(rule.matches(&command("./tools/run.sh")));
+        assert!(!rule.matches(&command("/tools/run.sh")));
+    }
+
+    #[test]
+    fn absolute_executable_outside_launch_directory_is_not_matched_after_directory_change() {
+        let rule = CommandRule::parse("./../other/run.sh").unwrap();
+        let subject = command_at("/other/run.sh", Path::new("/work"), false);
+        assert!(!rule.matches(&subject));
+    }
+
+    #[test]
+    fn absolute_executable_under_launch_directory_proposes_relative_rule() {
+        let temporary_directory = tempfile::Builder::new().prefix("ylva-").tempdir().unwrap();
+        let launch_directory = temporary_directory.path();
+        let executable_path = launch_directory.join(".ylva/skills/task.sh");
+        std::fs::create_dir_all(executable_path.parent().unwrap()).unwrap();
+        std::fs::write(&executable_path, "").unwrap();
+        let absolute_program = std::fs::canonicalize(&executable_path).unwrap();
+        let subject = command_at(&absolute_program.to_string_lossy(), launch_directory, true);
+
+        let rule = propose_command_rule(&subject).unwrap();
+        assert_eq!(rule.text(), "./.ylva/skills/task.sh");
+        assert!(rule.matches(&subject));
+        assert!(CommandRule::parse_for_command(rule.text(), &subject).is_ok());
+
+        let mut changed_directory_subject = subject.clone();
+        changed_directory_subject.launch_directory_is_current = false;
+        let changed_directory_rule = propose_command_rule(&changed_directory_subject).unwrap();
+        assert_eq!(changed_directory_rule.text(), "./.ylva/skills/task.sh");
+        assert!(changed_directory_rule.matches(&changed_directory_subject));
+    }
+
+    #[test]
     fn proposal_is_none_for_non_grantable_commands() {
         assert_eq!(propose_command_rule(&command("python -c 'x'")), None);
         assert_eq!(propose_command_rule(&command("sudo ls")), None);
@@ -585,5 +819,24 @@ mod tests {
         let subject = command("rm build.log");
         assert!(CommandRule::parse_for_command("rm *", &subject).is_err());
         assert!(CommandRule::parse_for_command("rm build.log", &subject).is_ok());
+    }
+
+    #[test]
+    fn edited_relative_rule_must_keep_the_canonical_executable_path() {
+        let temporary_directory = tempfile::Builder::new().prefix("ylva-").tempdir().unwrap();
+        let launch_directory = temporary_directory.path();
+        for relative in ["tools/run.sh", "other/run.sh"] {
+            let executable_path = launch_directory.join(relative);
+            std::fs::create_dir_all(executable_path.parent().unwrap()).unwrap();
+            std::fs::write(&executable_path, "").unwrap();
+        }
+        let subject = command_at("./tools/run.sh --flag", launch_directory, true);
+
+        assert!(CommandRule::parse_for_command("./tools/run.sh --flag", &subject).is_ok());
+        assert!(CommandRule::parse_for_command("./other/run.sh --flag", &subject).is_err());
+        // `tools/run.sh` (no `./` prefix) is a literal program token, not an
+        // executable-path rule, so it is compared to the subject's literal
+        // program text (`./tools/run.sh`) and does not match.
+        assert!(CommandRule::parse_for_command("tools/run.sh --flag", &subject).is_err());
     }
 }

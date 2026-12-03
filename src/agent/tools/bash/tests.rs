@@ -74,6 +74,124 @@ fn bash_tool_description_explains_launch_working_directory() {
     assert!(description.contains("Use relative paths directly"));
 }
 
+// ── grant_subjects / launch directory tracking ──────────────────────────────
+
+fn grant_subjects_tool() -> BashTool {
+    let sandbox = crate::sandbox::Sandbox::with_root(std::path::PathBuf::from("/work"));
+    let context =
+        crate::sandbox::SandboxContext::new(std::sync::Arc::new(std::sync::RwLock::new(sandbox)));
+    BashTool::new(context)
+}
+
+fn commands_from(subjects: crate::grants::GrantSubjects) -> Vec<crate::grants::CommandStatement> {
+    match subjects {
+        crate::grants::GrantSubjects::Commands(commands) => commands,
+        other => panic!("expected Commands, got {other:?}"),
+    }
+}
+
+#[test]
+fn grant_subjects_marks_launch_directory_current_before_any_cd() {
+    let tool = grant_subjects_tool();
+    let subjects = tool.grant_subjects(&serde_json::json!({ "command": "echo hi" }));
+    let commands = commands_from(subjects);
+    assert_eq!(commands.len(), 1);
+    match &commands[0] {
+        crate::grants::CommandStatement::Command { command, .. } => {
+            assert!(command.launch_directory_is_current);
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    }
+}
+
+#[test]
+fn grant_subjects_turns_off_launch_directory_after_cd() {
+    let tool = grant_subjects_tool();
+    let subjects = tool.grant_subjects(&serde_json::json!({ "command": "cd /tmp && echo hi" }));
+    let commands = commands_from(subjects);
+    assert_eq!(commands.len(), 2);
+    match &commands[0] {
+        crate::grants::CommandStatement::Command { command, .. } => {
+            assert!(
+                command.launch_directory_is_current,
+                "the cd statement itself still starts in the launch directory"
+            );
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    }
+    match &commands[1] {
+        crate::grants::CommandStatement::Command { command, .. } => {
+            assert!(
+                !command.launch_directory_is_current,
+                "a statement after `cd` can no longer be assumed to run from the launch directory"
+            );
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    }
+}
+
+#[test]
+fn grant_subjects_keeps_launch_directory_current_for_statement_preceding_a_cd() {
+    let tool = grant_subjects_tool();
+    let subjects = tool.grant_subjects(&serde_json::json!({
+        "command": "./foo.sh ; cd bar ; make test"
+    }));
+    let commands = commands_from(subjects);
+    assert_eq!(commands.len(), 3);
+    let launch_directory_is_current = |statement: &crate::grants::CommandStatement| match statement
+    {
+        crate::grants::CommandStatement::Command { command, .. } => {
+            command.launch_directory_is_current
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    };
+    assert!(
+        launch_directory_is_current(&commands[0]),
+        "the statement before `cd` still starts in the launch directory"
+    );
+    assert!(
+        launch_directory_is_current(&commands[1]),
+        "the `cd` statement itself still starts in the launch directory"
+    );
+    assert!(
+        !launch_directory_is_current(&commands[2]),
+        "a statement after `cd` can no longer be assumed to run from the launch directory"
+    );
+}
+
+#[test]
+fn grant_subjects_turns_off_launch_directory_after_dot_source() {
+    let tool = grant_subjects_tool();
+    let subjects = tool
+        .grant_subjects(&serde_json::json!({ "command": ". ./tools/setup.sh; ./tools/run.sh" }));
+    let commands = commands_from(subjects);
+    assert_eq!(commands.len(), 2);
+    match &commands[1] {
+        crate::grants::CommandStatement::Command { command, .. } => {
+            assert!(!command.launch_directory_is_current);
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    }
+}
+
+#[test]
+fn grant_subjects_turns_off_launch_directory_after_unanalysable_statement() {
+    let tool = grant_subjects_tool();
+    let subjects = tool.grant_subjects(&serde_json::json!({ "command": "$(cmd) && echo hi" }));
+    let commands = commands_from(subjects);
+    assert_eq!(commands.len(), 2);
+    assert!(matches!(
+        commands[0],
+        crate::grants::CommandStatement::Unanalysable
+    ));
+    match &commands[1] {
+        crate::grants::CommandStatement::Command { command, .. } => {
+            assert!(!command.launch_directory_is_current);
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    }
+}
+
 #[test]
 fn bash_tool_with_timeout_description_reflects_custom_timeout() {
     let tool = BashTool::with_timeout(

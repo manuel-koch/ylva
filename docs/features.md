@@ -1419,9 +1419,10 @@ for scope, environment, and `PATH` setup.
 ### Workspace configuration trust
 
 Workspace profile configuration (`config.toml`, `.env`, `grants.toml`, `.ylva/agents/**`) blocks
-startup until approved with `ylva trust`; effective changes require reapproval. Trust validates
-grants before recording approval. See [workspace trust](configuration.md#workspace-trust)
-and the [trust command](cli-options.md#trust-command).
+startup until approved with `ylva trust`; effective content changes or a bumped grant-semantics
+revision require reapproval. Trust validates grants before recording approval. See
+[workspace trust](configuration.md#workspace-trust) and the
+[trust command](cli-options.md#trust-command).
 
 ### Tool-approval grants
 
@@ -1436,17 +1437,19 @@ it), separated by blank lines: the exact resolved path (`read`, `write`, `edit`,
 the skill name and source (`load_skill`), the canonical origin (`web_fetch`), the tool itself
 (`web_search`, `spawn_subagent`), or one rule per simple command of a `bash` call. A `web_fetch`
 origin omits default ports and retains non-default ports; explicit defaults remain accepted and
-match their omitted equivalents (see [grant rules](./configuration.md#tool-approval-grants)).
-For `bash`, commands already allowed by policy or an existing grant get no row and are counted as
-"N more commands are already allowed"; parts that can only be approved once (subshells, heredocs,
+match their omitted equivalents (see [grant rules](./configuration.md#tool-approval-grants)). For
+`bash`, commands already allowed by policy or an existing grant get no row and are counted as "N
+more commands are already allowed"; parts that can only be approved once (subshells, heredocs,
 `python -c`, destructive wildcards, …) get no row and are explained by the footnote "Other parts of
 this call can only be approved once.". Below the rows, notes name the consequences of the selected
-rows (file-modifying tools, trailing `*`, wider rules, environment and working directory not
-matched, the `.ylva` directory a save would create, the need for `ylva trust`); the dialog reserves
-the room of the persistent notes so changing a selection never resizes it. The page scrolls (mouse
-wheel, `pgup`/`pgdn`/`home`/`end`) when it does not fit, with a scrollbar and pinned buttons. On a
-terminal under 7 rows the dialog is not drawn and the footer shows a bold red hint (`esc` still goes
-back).
+rows (file-modifying tools, trailing `*`, wider rules, Bash launch-directory and environment
+semantics — with a concrete `./tools/run.sh`/`tools/run.sh`/absolute-path example — the `.ylva`
+directory a save would create, the need for `ylva trust`). An absolute Bash program under the
+launch directory is proposed as `./<relative-path>`; the dialog
+reserves the room of the persistent notes so changing a selection never resizes it. The page scrolls
+(mouse wheel, `pgup`/`pgdn`/`home`/`end`) when it does not fit, with a scrollbar and pinned buttons.
+On a terminal under 7 rows the dialog is not drawn and the footer shows a bold red hint (`esc` still
+goes back).
 
 Editing a rule validates it live with the same parsers the agent uses: it must be a valid rule and
 match a part of the pending call that policy does not already approve (a `bash` rule keeps the

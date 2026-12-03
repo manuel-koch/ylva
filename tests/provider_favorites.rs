@@ -189,7 +189,8 @@ fn a_workspace_save_needs_explicit_trust_and_never_approves_itself() {
     let stderr = stderr_of(&output);
     assert!(!output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("is not trusted") && stderr.contains("changed since it was trusted"),
+        stderr.contains("is not trusted")
+            && stderr.contains("grant interpretation may have changed"),
         "{stderr}"
     );
 

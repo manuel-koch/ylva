@@ -167,11 +167,13 @@ profile whenever the current directory is inside the workspace.
 
 ### Workspace trust
 
-A cloned repository must not be able to redirect your API keys, read other
-environment variables or disable approval prompts, so Ylva uses a workspace's
-profile configuration only after you approved its exact content
-([ADR-0003](architecture-design-records/0003-trust-workspace-configuration-by-content-hash.md)).
-The approval covers, for the selected profile:
+A cloned repository must not be able to redirect your API keys, read other environment variables or
+disable approval prompts, so Ylva uses a workspace's profile configuration only after you approved
+its covered content and the current persistent-grant interpretation
+([ADR-0003](architecture-design-records/0003-trust-workspace-configuration-by-content-hash.md),
+supplemented by
+[ADR-0008](architecture-design-records/0008-include-grant-semantics-in-workspace-trust.md)). The
+approval covers, for the selected profile:
 
 - `<workspace-root>/.ylva/profiles/<profile-name>/config.toml`
 - `<workspace-root>/.ylva/profiles/<profile-name>/.env`
@@ -179,7 +181,8 @@ The approval covers, for the selected profile:
   formatting do not count; see [tool-approval grants](#tool-approval-grants))
 - every file below `<workspace-root>/.ylva/agents/`
 
-Review those files, then run `ylva trust` (or `ylva --profile <name> trust`
+Review those files and use `ylva grants` for the built-in grant-rule reference,
+available even in an untrusted workspace. Then run `ylva trust` (or `ylva --profile <name> trust`
 for a non-default profile) inside the workspace. Before recording trust, the
 command validates the selected profile's workspace `grants.toml`, if present,
 including its tool-specific semantic rules. Invalid or unreadable grants make
@@ -188,9 +191,15 @@ is still required when using `--no-workspace-grants`: that flag disables loading
 and saving persistent grants during a run, not their coverage or validation
 when establishing trust.
 
-Until approved, and again after any effective change, Ylva refuses to start in
-that workspace and says why; it does not fall back to the home profile. Commands
-that load no profile (`--version`, `init`, `session`, `skill`, `profile`,
+Until approved, and again after an effective content change or a change to the
+persistent-grant semantics revision, Ylva refuses to start in that workspace; it
+does not fall back to the home profile. When a selected profile has a grants
+file (including an empty or invalid file), its fingerprint includes an internal
+grant-semantics revision. Introducing or changing that revision requires
+re-trust even if the file did not change; profiles without a grants file keep
+their existing fingerprints. Switching between Ylva versions may require
+re-trust again. Commands
+that load no profile (`--version`, `grants`, `init`, `session`, `skill`, `profile`,
 `connect`, `trust`) keep working.
 `config.toml` and `.env` are compared by
 effective content, so comments, whitespace, quoting and ordering changes keep
@@ -1235,21 +1244,31 @@ names, and duplicates are ignored.
   Redirects can reach other public origins, while deny and private-address
   checks still apply to every hop.
 - `web_search`, `spawn_subagent`: no `rule` or `name`.
-- `bash`: `rule` is one simple command, program and arguments matched
-  literally by whole argument (`make test` does not match `make tests`).
-  A trailing `*` matches **one or more** further arguments, unlike configured
-  [`bash` command rules](#bash-command-rules) where a trailing `*` matches
-  exactly one. `**` is invalid. Every simple command of a call must be allowed
-  by policy or a grant; unquoted globs, brace expansion, variable-assignment
-  prefixes and unanalysable constructs are never covered. Interpreters with
-  inline code (`python -c`, `node -e`, `sh -c`, …), wrappers (`env`, `sudo`,
-  `xargs`, …) and destructive programs with a trailing `*` are rejected.
-  The working directory and environment are not matched.
+- `bash`: `rule` is one simple command; arguments and, except for `./` rules described below,
+  program tokens match literally by whole argument (`make test` does not match `make tests`). A
+  trailing `*` matches **one or more** further arguments, unlike configured
+  [`bash` command rules](#bash-command-rules) where a trailing `*` matches exactly one. `**` is
+  invalid. Every simple command of a call must be allowed by policy or a grant; unquoted globs,
+  brace expansion, variable-assignment prefixes and unanalysable constructs are never covered.
+  Interpreters with inline code (`python -c`, `node -e`, `sh -c`, …), wrappers (`env`, `sudo`,
+  `xargs`, …) and destructive programs with a trailing `*` are rejected. Unprefixed and absolute
+  program rules remain literal; existing rules are not rewritten. A rule whose program starts with
+  `./` uses executable-path identity anchored at Ylva's launch directory (not the workspace root).
+  It matches the same target as `./tools/run.sh`, `tools/run.sh`, or an equivalent absolute path,
+  not a different path with the same basename or a bare name looked up through `PATH`. This also
+  changes the meaning of previously stored `./` Bash rules without changing `grants.toml`; the
+  grant-semantics revision requires renewed workspace trust so users can review them. Resolution
+  follows symlinks and uses a lexically normalized non-existent tail when necessary, so filesystem
+  changes can change coverage. Environment variables are never matched. The shell's current
+  directory matters only to whether a `./` rule matches: once a statement may have changed
+  directories (`cd`, `pushd`, `popd`, `source`, `.`, `eval`, `exec`, `command`, `builtin`), a `./`
+  rule no longer covers later statements in the same Bash call, except that an absolute invocation
+  whose canonical target is still under the launch directory can still be matched.
 
-Paths are judged after the same resolution the sandbox applies (symlinks
-followed, `~`/`$ENVVAR` in tool arguments expanded). A rule starting with `~/`
-(or `~` alone) is anchored at the current `HOME`; `./` anchors at the workspace,
-and absolute rules remain absolute. Environment variables in rules are not
+File-tool paths are judged after the same resolution the sandbox applies
+(symlinks followed, `~`/`$ENVVAR` in tool arguments expanded). A file-tool rule
+starting with `~/` (or `~` alone) is anchored at the current `HOME`; `./`
+anchors at the workspace, and absolute rules remain absolute. Environment variables in rules are not
 expanded. For `read`, `write`, `edit`, `search` and `glob`, a path supplied with
 `~` proposes a home-relative rule when its resolved target is inside the home;
 otherwise the resolved target is proposed. `glob` grants its search root, not

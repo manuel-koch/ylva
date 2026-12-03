@@ -257,6 +257,8 @@ mod tests {
                     .iter()
                     .map(|word| CommandToken::new(*word, false))
                     .collect(),
+                launch_directory: PathBuf::from("/work"),
+                launch_directory_is_current: true,
                 has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
@@ -317,6 +319,8 @@ mod tests {
         let policy_approved = CommandStatement::Command {
             command: CommandSubject {
                 tokens: vec![CommandToken::new("ls", false)],
+                launch_directory: PathBuf::from("/work"),
+                launch_directory_is_current: true,
                 has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
@@ -360,6 +364,8 @@ mod tests {
                         CommandToken::new("cargo", false),
                         CommandToken::new("test", false),
                     ],
+                    launch_directory: PathBuf::from("/work"),
+                    launch_directory_is_current: true,
                     has_unquoted_expansion: expansion,
                     has_variable_assignment_prefix: assignment,
                 },

@@ -36,6 +36,8 @@ mod execution;
 mod output;
 mod result;
 
+use std::path::Path;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -45,6 +47,18 @@ use super::{Section, Tool, ToolCall, ToolCallResult, ToolError};
 use crate::sandbox::{ApprovalCheck, ApprovalVerdict, SandboxContext};
 use execution::run_bash;
 use result::label_and_command_display_sections;
+
+fn shell_command_may_change_directory(program: &str) -> bool {
+    if program == "." {
+        return true;
+    }
+    matches!(
+        Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some("cd" | "pushd" | "popd" | "source" | "." | "eval" | "exec" | "command" | "builtin",)
+    )
+}
 
 /// Default timeout for bash commands (seconds). Separate from
 /// [`crate::agent::DEFAULT_TOOL_TIMEOUT_SECS`] because shell commands
@@ -294,37 +308,48 @@ impl Tool for BashTool {
         let Some(statements) = self.sandbox_context.analyse_command_statements(command) else {
             return GrantSubjects::NotGrantable;
         };
-        GrantSubjects::Commands(
-            statements
-                .into_iter()
-                .map(|statement| match statement {
-                    StatementAnalysis::Unanalysable => CommandStatement::Unanalysable,
-                    StatementAnalysis::Command { extracted, verdict } => {
-                        CommandStatement::Command {
-                            command: CommandSubject {
-                                tokens: extracted
-                                    .argv
-                                    .iter()
-                                    .map(|token| {
-                                        CommandToken::new(token.text.clone(), token.quoted)
-                                    })
-                                    .collect(),
-                                has_unquoted_expansion: extracted.argv.iter().any(|token| {
-                                    token_has_unquoted_glob(token)
-                                        || token_has_unquoted_brace_expansion(token)
-                                        || token.unquoted_text.starts_with('~')
-                                }),
-                                has_variable_assignment_prefix: extracted
-                                    .has_variable_assignment_prefix,
-                            },
-                            policy_approved: verdict.is_some_and(|check| {
-                                check.verdict == ApprovalVerdict::AutoApproved
-                            }),
-                        }
+        let launch_directory = self.sandbox_context.launch_directory();
+        let mut launch_directory_is_current = true;
+        let mut subjects = Vec::with_capacity(statements.len());
+        for statement in statements {
+            match statement {
+                StatementAnalysis::Unanalysable => {
+                    launch_directory_is_current = false;
+                    subjects.push(CommandStatement::Unanalysable);
+                }
+                StatementAnalysis::Command { extracted, verdict } => {
+                    let command_starts_in_launch_directory = launch_directory_is_current;
+                    if extracted
+                        .argv
+                        .first()
+                        .is_some_and(|program| shell_command_may_change_directory(&program.text))
+                    {
+                        launch_directory_is_current = false;
                     }
-                })
-                .collect(),
-        )
+                    subjects.push(CommandStatement::Command {
+                        command: CommandSubject {
+                            tokens: extracted
+                                .argv
+                                .iter()
+                                .map(|token| CommandToken::new(token.text.clone(), token.quoted))
+                                .collect(),
+                            launch_directory: launch_directory.clone(),
+                            launch_directory_is_current: command_starts_in_launch_directory,
+                            has_unquoted_expansion: extracted.argv.iter().any(|token| {
+                                token_has_unquoted_glob(token)
+                                    || token_has_unquoted_brace_expansion(token)
+                                    || token.unquoted_text.starts_with('~')
+                            }),
+                            has_variable_assignment_prefix: extracted
+                                .has_variable_assignment_prefix,
+                        },
+                        policy_approved: verdict
+                            .is_some_and(|check| check.verdict == ApprovalVerdict::AutoApproved),
+                    });
+                }
+            }
+        }
+        GrantSubjects::Commands(subjects)
     }
 
     fn non_default_redacted_arguments(&self, arguments: &Value) -> Vec<(String, Value)> {

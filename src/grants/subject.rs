@@ -39,6 +39,11 @@ impl CommandToken {
 pub struct CommandSubject {
     /// Program followed by its arguments.
     pub tokens: Vec<CommandToken>,
+    /// Canonical directory from which the Bash tool starts.
+    pub launch_directory: PathBuf,
+    /// Whether this command is known to run from the launch directory.
+    /// False after a command may have changed the shell's current directory.
+    pub launch_directory_is_current: bool,
     /// The command has an unquoted glob, brace expansion or `~`. No grant
     /// covers it.
     pub has_unquoted_expansion: bool,

@@ -42,6 +42,13 @@ threshold, so running `make test` in addition is redundant and is not required.
 When dependencies change (`Cargo.toml` or `Cargo.lock`), also run `make audit`
 (see [Dependency audit](#dependency-audit)).
 
+When an implementation change can materially alter which calls existing persistent
+`grants.toml` entries approve, bump `GRANT_SEMANTICS_REVISION` in
+[`src/config/workspace_trust.rs`](../src/config/workspace_trust.rs). This requires
+review and renewed workspace trust even when the file is unchanged; do not bump it
+for unrelated changes. See
+[ADR-0008](./architecture-design-records/0008-include-grant-semantics-in-workspace-trust.md).
+
 The [styleguide](./styleguide.md) is authoritative for the UX/UI of TUI elements and,
 where applicable, the CLI. Code changes that add or alter such elements follow it.
 A deliberate deviation updates the styleguide in the same commit.

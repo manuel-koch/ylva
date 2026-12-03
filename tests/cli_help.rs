@@ -46,6 +46,7 @@ fn help_flag_prints_usage_and_exits_zero() {
         "Maximum subagents running at once",
         "init",
         "profile",
+        "grants",
     ] {
         assert!(
             stdout.contains(expected),
@@ -87,6 +88,71 @@ fn help_lists_every_exit_code_with_its_meaning() {
             "help must list `{expected}`: {stdout}"
         );
     }
+}
+
+/// Grant guidance must be available before workspace trust or configuration loading.
+#[test]
+fn grants_help_is_standalone_and_explains_matching_and_upgrade_risks() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = temporary.path().join("workspace");
+    let home = temporary.path().join("home");
+    let profile = workspace.join(".ylva/profiles/default");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(profile.join("config.toml"), "not valid TOML = [").unwrap();
+    std::fs::write(profile.join("grants.toml"), "not valid TOML = [").unwrap();
+
+    for arguments in [
+        vec!["grants"],
+        vec!["grants", "--help"],
+        vec!["help", "grants"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ylva"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("YLVA_HOME", home.join(".ylva"))
+            .current_dir(&workspace)
+            .args(&arguments)
+            .output()
+            .expect("spawn the ylva binary");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for expected in [
+            "ordinary approval",
+            "denials",
+            "grants.toml",
+            "--no-workspace-grants",
+            "launch directory",
+            "./tools/run.sh",
+            "tools/run.sh",
+            "PATH",
+            "symlinks",
+            "one or more",
+            "Upgrade caveat",
+            "trust",
+        ] {
+            assert!(
+                stdout.contains(expected),
+                "{arguments:?} lacks {expected:?}: {stdout}"
+            );
+        }
+    }
+    assert!(
+        !home.exists(),
+        "help must not create configuration or trust state"
+    );
+    assert_eq!(
+        std::fs::read_to_string(profile.join("grants.toml")).unwrap(),
+        "not valid TOML = ["
+    );
 }
 
 /// An unknown flag is rejected with clap's error on stderr and exit code 2

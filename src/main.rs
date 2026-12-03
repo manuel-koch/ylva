@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 use ylva::logging::init_logging;
 use ylva::startup::{cli_color_enabled, run_init_command, run_trust_command, version_report};
@@ -48,6 +48,14 @@ fn main() {
     if cli.engine.is_some() && cli.command.is_some() {
         eprintln!("error: --engine is only valid for chat runs, not subcommands");
         exit_with(ExitCode::UsageError);
+    }
+
+    if let Some(CliCommand::Grants) = &cli.command {
+        let mut command = Cli::command();
+        if let Some(grants) = command.find_subcommand_mut("grants") {
+            print!("{}", grants.render_long_help());
+        }
+        return;
     }
 
     if let Some(CliCommand::Init { workspace, force }) = &cli.command {

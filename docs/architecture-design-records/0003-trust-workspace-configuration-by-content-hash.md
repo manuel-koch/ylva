@@ -106,3 +106,6 @@ Keep today's behavior and print a notice when sensitive keys appear.
 * [ADR-0007](./0007-validate-workspace-grants-before-recording-trust.md) specifies
   validation of workspace `grants.toml` when recording trust while keeping the file
   covered by this ADR's content-hash trust boundary.
+* [ADR-0008](./0008-include-grant-semantics-in-workspace-trust.md) supplements
+  this decision by including a grant-semantics revision in the fingerprint when
+  the selected profile has a `grants.toml` file.

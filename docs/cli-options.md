@@ -11,6 +11,7 @@ provides read-only catalog discovery.
 | --- | --- | --- | --- | --- |
 | `--version` | none | — | — | Print build provenance (`Version`, `Commit`, `Built`, `Profile`, `Features`), the Ylva home (`Ylva home:`), and the workspace root (`Workspace root:`) for the current directory, then exit. Paths under `$HOME` are shown with a leading `~`. When a newer release is cached by the daily check, the `Version:` line is followed by `(vX.Y.Z available: <url>)` (no network request). Takes precedence over all other arguments. |
 | `--help` | none | — | — | Print usage (all flags and subcommands) to stdout and exit with code `0`. |
+| `grants` | subcommand | — | — | Explain tool-approval grant rules without loading a profile or trusting a workspace. `grants --help` displays the same reference. |
 | `init [--workspace] [--force]` | subcommand | `--workspace`, `--force` | — | Write configuration starters and exit before provider/session startup. Without `--workspace`, writes `SOUL.md`, `profiles/default/config.toml`, and an annotated `profiles/default/.env` under `YLVA_HOME` (or `${HOME}/.ylva`); `--workspace` writes the default profile config and `.env` starters plus `.gitignore` under the discovered workspace root's `.ylva/`; both modes write-if-missing unless `--force` is supplied. The workspace `.gitignore` lists `.env`, `.envrc`, and `chats/`; an existing one keeps its lines and only the missing entries are appended. Agent-type files are not seeded. |
 | `--no-tui` | none | — | — | Force headless (CLI) mode even when stdout is a terminal. Useful for scripting or debugging without the TUI. |
 | `--no-workspace-grants` | none | — | — | Do not load or save persistent grants during a run. Temporary grants stay available in the TUI; the grant dialog reports that persistent grants are unavailable. Workspace trust still covers `grants.toml`, and establishing trust still requires it to be valid. See [tool-approval grants](configuration.md#tool-approval-grants). |
@@ -54,7 +55,7 @@ value-taking flags may not be repeated.
 `--color`, `--log-file`, `--log-level`, and `--log-format` are global, so they work
 before or after a subcommand. Every other top-level flag, including `--profile`
 and `--no-tui`, must come before the subcommand (`ylva --no-tui init --workspace`).
-The `init`, `session`, `profile`, and `skill` subcommands ignore `--profile` and never
+The `grants`, `init`, `session`, `profile`, and `skill` subcommands ignore `--profile` and never
 load a profile. `--engine` is rejected with **every**
 subcommand, including `models`, `connect`, and `trust`, with exit `2` before
 command dispatch or side effects, even when placed before the subcommand.
@@ -711,10 +712,11 @@ recording trust, it validates a present grants file, including its semantic
 rules; invalid or unreadable grants cause the command to fail without recording
 a new approval. Fix the file and retry. `--no-workspace-grants` does not bypass
 this validation or remove grants from trust coverage. Until approved, and after
-any effective change, Ylva refuses to start in the workspace. `--revoke`
-withdraws the approval, even if the grants file is invalid. The command needs
-a discovered workspace root and does not load a profile. See
-[workspace trust](configuration.md#workspace-trust).
+an effective content change or a grant-semantics revision change, Ylva refuses
+to start in the workspace. `ylva grants` explains the current grant rules without
+loading a profile or trusting a workspace. `--revoke` withdraws the approval,
+even if the grants file is invalid. The command needs a discovered workspace
+root and does not load a profile. See [workspace trust](configuration.md#workspace-trust).
 
 ## Connect commands
 

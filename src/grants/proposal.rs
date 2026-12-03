@@ -123,8 +123,7 @@ pub fn validate_draft(
                 match CommandRule::parse_for_command(rule.text(), command) {
                     Ok(_) => return Ok(grant),
                     Err(error) => {
-                        let same_program = command.tokens.first().map(|token| token.text.as_str())
-                            == rule.program();
+                        let same_program = rule.program_matches(command);
                         if same_program && explanation.is_none() {
                             explanation = Some(error);
                         }
@@ -167,7 +166,7 @@ pub fn grant_warnings(grants: &[Grant], persistent: bool, marker: Option<&Path>)
     }
     if grants.iter().any(|grant| grant.tool == GrantTool::Bash) {
         warnings.push(
-            "Environment variables and working directory are not part of a command rule."
+            "Environment variables are not matched; a ./ program is launch-dir anchored."
                 .to_string(),
         );
     }
@@ -263,6 +262,8 @@ mod tests {
                     .iter()
                     .map(|word| CommandToken::new(*word, false))
                     .collect(),
+                launch_directory: PathBuf::from("/work"),
+                launch_directory_is_current: true,
                 has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },

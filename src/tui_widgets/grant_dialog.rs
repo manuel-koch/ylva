@@ -39,7 +39,8 @@ const CONFIRM_LABEL: &str = " [ ✓ Grant ] ";
 const RELOAD_LABEL: &str = " [ ⟳ Reload ] ";
 const BACK_LABEL: &str = " [ ← Back ] ";
 
-const COMMAND_RULE_HINT: &str = "Use * to match one or more arguments.";
+const COMMAND_RULE_HINT: &str =
+    "Use * to match one or more arguments. A ./ program is anchored at the launch directory.";
 /// Shown while a rule is being edited, whatever the rule's validity: the edit
 /// must be kept before the row can be granted again.
 const RULE_EDIT_HINT: &str = "Enter keeps the edited rule, Esc restores the previous one. \
@@ -293,6 +294,17 @@ fn build_sections(dialog: &GrantDialogState, text_width: usize) -> Sections {
         );
     }
     if dialog.preview.refusal.is_none() {
+        if dialog.rows.iter().any(is_command_row) {
+            notes.extend(
+                crate::text_wrap::indented(
+                    "Example: ./tools/run.sh matches tools/run.sh and its absolute path.",
+                    " • ",
+                    text_width,
+                )
+                .into_iter()
+                .map(muted),
+            );
+        }
         for warning in dialog.warnings() {
             notes.extend(
                 crate::text_wrap::indented(&warning, " • ", text_width)
@@ -370,12 +382,11 @@ pub(super) fn draw_grant_dialog(
     // One column each side for padding; the right one carries the scrollbar.
     let text_width = usize::from(width.saturating_sub(4)).max(1);
     let Body {
-        lines: mut body,
+        lines: body,
         row_offsets,
         rule_line_counts,
         caret,
     } = build_body(&dialog, text_width);
-    // Reserve the lines a persistent selection, a bash wildcard hint or the
     // Reserve the lines a persistent selection, a bash wildcard hint or the
     // rule-edit hint adds, so none of them resizes the dialog.
     let hint_in_body = dialog
@@ -415,8 +426,7 @@ pub(super) fn draw_grant_dialog(
             reserved = reserved.max(build_body(&worst_case, text_width).lines.len());
         }
     }
-    body.resize(reserved, Line::default());
-    let height = (body.len() as u16 + 3).min(area.height);
+    let height = (reserved as u16 + 3).min(area.height);
     let body_rows = usize::from(height - 3);
     let maximum_scroll = body.len().saturating_sub(body_rows);
     let scroll = dialog.scroll_offset.min(maximum_scroll);
@@ -617,6 +627,8 @@ mod tests {
                     .iter()
                     .map(|word| crate::grants::CommandToken::new(*word, false))
                     .collect(),
+                launch_directory: std::path::PathBuf::from("/work"),
+                launch_directory_is_current: true,
                 has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
@@ -723,6 +735,30 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_relative_program_glob_explains_the_error() {
+        let mut editing = dialog(1, None, None);
+        editing.rows[0].draft.rule = Some("./tools/*.sh".to_string());
+        editing.editing = Some(crate::tui_reducer_state::GrantRowEdit {
+            row: 0,
+            cursor: 0,
+            original: Some("make test".to_string()),
+        });
+        let (text, _) = render(120, 40, editing);
+        assert!(
+            text.contains("the executable path in a `./` rule must be literal"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn command_dialog_shows_relative_program_example_without_editing() {
+        let (text, _) = render(120, 40, dialog(1, None, None));
+        assert!(text.contains("./tools/run.sh"), "{text}");
+        assert!(text.contains("tools/run.sh"), "{text}");
+        assert!(text.contains("absolute path"), "{text}");
+    }
+
+    #[test]
     fn editing_a_command_rule_hints_at_the_wildcard_without_resizing() {
         let (idle_text, idle) = render(90, 40, dialog(2, None, None));
         assert!(!idle_text.contains("Use * to match"), "{idle_text}");
@@ -734,10 +770,15 @@ mod tests {
         });
         let (text, edited) = render(90, 40, editing);
         assert!(
+            text.contains("A ./ program is anchored at the launch"),
+            "{text}"
+        );
+        assert!(text.contains("directory."), "{text}");
+        assert!(
             text.contains("Use * to match one or more arguments."),
             "{text}"
         );
-        // Both edit-mode hints (the wildcard hint and the keep/restore hint)
+        // Both edit-mode hints (the wildcard and launch-directory hint and the keep/restore hint)
         // are reserved while editing, so the dialog keeps its height.
         assert!(text.contains("Enter keeps the edited rule"), "{text}");
         assert_eq!(idle.rect.height, edited.rect.height);
@@ -880,10 +921,11 @@ mod tests {
         long.scroll_offset = usize::MAX;
         let (text, layout) = render(40, 12, long);
         assert!(!layout.confirm_button.is_empty(), "{text}");
-        assert!(
-            text.contains("Persistent unavailable") || text.contains("Notes"),
-            "{text}"
-        );
+        assert!(text.contains("launch-dir anchored."), "{text}");
+        let last_line = build_body(&dialog(6, Some("no profile directory"), None), 36)
+            .lines
+            .len();
+        assert_eq!(layout.maximum_scroll, last_line - 6, "{text}");
         assert!(layout.rows.iter().all(|row| row.is_empty()));
         let (_, layout) = render(
             40,

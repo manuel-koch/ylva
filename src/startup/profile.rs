@@ -93,12 +93,18 @@ pub(crate) fn trusted_profile_workspace_root(
             return Ok(Some(workspace_root.to_path_buf()))
         }
         Ok(WorkspaceTrust::Untrusted) => "it was never trusted".to_string(),
-        Ok(WorkspaceTrust::Changed) => "it changed since it was trusted".to_string(),
+        Ok(WorkspaceTrust::Changed) => "workspace configuration content or grant interpretation may have changed since it was trusted".to_string(),
         Err(error) => format!("its trust status is unavailable: {error}"),
+    };
+    let trust_command = if explicit_profile_name.is_some() {
+        format!("ylva --profile {profile_name} trust")
+    } else {
+        "ylva trust".to_string()
     };
     Err(format!(
         "workspace configuration of profile '{profile_name}' in {} is not trusted: {reason}; \
-         review it, then run `ylva trust` to use it",
+         review its configuration and grants (`ylva grants` explains grant rules), \
+         then run `{trust_command}` to use it",
         display_path(&workspace_root.join(crate::YLVA_DIR_NAME))
     ))
 }

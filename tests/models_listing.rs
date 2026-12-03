@@ -72,6 +72,27 @@ fn assert_code(output: &Output, code: i32) {
     );
 }
 
+#[test]
+fn untrusted_named_profile_points_to_its_own_trust_command() {
+    let fixture = Fixture::new();
+    let directory = fixture.workspace.path().join(".ylva/profiles/work");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(
+        directory.join("config.toml"),
+        "default_engine = 'default'\n",
+    )
+    .unwrap();
+
+    let output = fixture
+        .command(&["--profile", "work", "models"])
+        .output()
+        .unwrap();
+    assert_code(&output, 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("ylva --profile work trust"), "{stderr}");
+    assert!(stderr.contains("ylva grants"), "{stderr}");
+}
+
 fn connection(name: &str, url: &str) -> String {
     format!("[provider_connections.{name}]\nprovider='ollama'\napi_base_url='{url}'\n")
 }
@@ -290,7 +311,13 @@ async fn workspace_trust_blocks_requests_until_approved_and_again_after_changes(
     );
     let output = fixture.command(&["models"]).output().unwrap();
     assert_code(&output, 2);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("changed since it was trusted"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("grant interpretation may have changed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("ylva trust"), "{stderr}");
+    assert!(stderr.contains("ylva grants"), "{stderr}");
     assert_eq!(server.cumulative_connections(), before_change);
     fixture.assert_read_only();
 }

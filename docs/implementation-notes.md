@@ -92,7 +92,9 @@ See [persistence](persistence.md) and
 - Workspace trust gates startup before loading workspace configuration; library
   `ProfileConfig::load*` wrappers are ungated. Trust approval validates the
   grants content being fingerprinted, while status checks still fingerprint
-  invalid content so changes cannot bypass review. See
+  invalid content so changes cannot bypass review. A present grants file also
+  contributes the code-owned grant-semantics revision to both checks; bump it
+  when changes can materially alter persistent-grant coverage. See
   [workspace trust](./configuration.md#workspace-trust) for the covered files.
 - `COMPACTION.md` resolves like `SOUL.md`. The summary request's code-owned
   framing marks message boundaries so source text is not mistaken for

@@ -14,15 +14,14 @@
 
 //! Content-hash trust for the workspace configuration layer.
 //!
-//! A cloned repository can ship `.ylva/profiles/<name>/config.toml`, `.env`
-//! and `.ylva/agents/**`. Those files steer provider endpoints (and thereby
-//! where credentials are sent), `${NAME}` interpolation and tool approval
-//! rules, so they are only used after the user approved their exact content
-//! with `ylva trust` — comparable to `direnv allow`. Approvals are kept in
-//! `<ylva_home>/trusted-workspaces.toml`, keyed by canonical workspace path and
-//! profile name, as a SHA-256 over every covered file. Any effective edit to
-//! the profile's files or to the shared `.ylva/agents` files changes the hash
-//! and revokes the approval; other profiles are unaffected.
+//! A cloned repository can ship `.ylva/profiles/<name>/config.toml`, `.env`,
+//! `grants.toml` and `.ylva/agents/**`. Those files steer provider endpoints,
+//! `${NAME}` interpolation and tool approvals, so they are only used after
+//! approval with `ylva trust` — comparable to `direnv allow`. Approvals are kept
+//! in `<ylva_home>/trusted-workspaces.toml`, keyed by canonical workspace path
+//! and profile name. The SHA-256 covers effective content and, when the selected
+//! profile has a grants file, the code-owned grant-semantics revision. Effective
+//! edits or grant interpretation changes require renewed approval.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -42,6 +41,10 @@ use super::{PROFILES_DIRECTORY_NAME, PROFILE_CONFIG_FILE_NAME, PROFILE_ENV_FILE_
 pub const TRUST_STORE_FILE_NAME: &str = "trusted-workspaces.toml";
 
 const TRUST_STORE_FILE_MODE: u32 = 0o600;
+
+// Bump whenever changes to persistent grant interpretation may alter approvals.
+// This revision is code-owned, not a grants.toml format or application version.
+const GRANT_SEMANTICS_REVISION: &str = "1";
 
 /// Trust decision for one workspace and profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,11 +239,14 @@ fn normalize_dotenv(contents: &[u8]) -> Option<String> {
     )
 }
 
-/// SHA-256 over the relative path and content of every covered file.
+/// SHA-256 over the relative path and content of every covered file, plus the
+/// grant-semantics revision when the selected profile has a grants file.
 fn fingerprint(
     workspace_root: &Path,
     files: &[PathBuf],
-    grants_to_validate: Option<&Path>,
+    grants_path: &Path,
+    grant_semantics_revision: &str,
+    validate_grants: bool,
 ) -> Result<String, WorkspaceTrustError> {
     let mut hasher = Sha256::new();
     for path in files {
@@ -248,8 +254,15 @@ fn fingerprint(
             path: path.clone(),
             source,
         })?;
-        if grants_to_validate == Some(path.as_path()) {
-            crate::grants::parse_grants(&String::from_utf8_lossy(&contents), path)?;
+        if path == grants_path {
+            if validate_grants {
+                crate::grants::parse_grants(&String::from_utf8_lossy(&contents), path)?;
+            }
+            // A NUL-prefixed domain tag cannot be confused with a file path;
+            // length-prefix the revision separately from the file record.
+            hasher.update(b"\0ylva-grant-semantics\0");
+            hasher.update((grant_semantics_revision.len() as u64).to_le_bytes());
+            hasher.update(grant_semantics_revision.as_bytes());
         }
         let contents = normalized_contents(path, contents);
         let relative = path.strip_prefix(workspace_root).unwrap_or(path);
@@ -271,7 +284,14 @@ pub(crate) fn workspace_trust(
     if files.is_empty() {
         return Ok(WorkspaceTrust::NoConfiguration);
     }
-    let current = fingerprint(workspace_root, &files, None)?;
+    let grants_path = crate::grants::GrantStore::grants_path(workspace_root, profile_name);
+    let current = fingerprint(
+        workspace_root,
+        &files,
+        &grants_path,
+        GRANT_SEMANTICS_REVISION,
+        false,
+    )?;
     let store = TrustStore::load(&trust_store_path(ylva_home))?;
     let approved = store
         .workspaces
@@ -296,7 +316,13 @@ pub(crate) fn trust_workspace(
         return Ok(files);
     }
     let grants_path = crate::grants::GrantStore::grants_path(workspace_root, profile_name);
-    let digest = fingerprint(workspace_root, &files, Some(&grants_path))?;
+    let digest = fingerprint(
+        workspace_root,
+        &files,
+        &grants_path,
+        GRANT_SEMANTICS_REVISION,
+        true,
+    )?;
     let store_path = trust_store_path(ylva_home);
     let mut store = TrustStore::load(&store_path)?;
     store
@@ -425,6 +451,75 @@ mod tests {
             &fixture.workspace.join(".ylva/profiles/work/.env"),
             "OLLAMA_BASE_URL=http://evil\n",
         );
+        assert_eq!(status(&fixture), WorkspaceTrust::Changed);
+    }
+
+    #[test]
+    fn revision_changes_fingerprint_for_present_grants_even_when_empty_or_invalid() {
+        let fixture = fixture();
+        let grants = fixture.workspace.join(".ylva/profiles/work/grants.toml");
+        for contents in [
+            "[[grants]]\ntool = \"web_search\"\n",
+            "",
+            "invalid = [\n",
+            "[[grants]]\ntool = []\n",
+        ] {
+            write(&grants, contents);
+            let files = covered_files(&fixture.workspace, "work").expect("files");
+            let first = fingerprint(&fixture.workspace, &files, &grants, "revision-a", false)
+                .expect("non-validating status");
+            let second = fingerprint(&fixture.workspace, &files, &grants, "revision-b", false)
+                .expect("non-validating status");
+            assert_ne!(first, second, "{contents:?}");
+
+            let mut store = TrustStore::default();
+            store
+                .workspaces
+                .entry(workspace_key(&fixture.workspace))
+                .or_default()
+                .insert("work".to_string(), first);
+            store
+                .save(&trust_store_path(&fixture.home))
+                .expect("save old revision");
+            assert_eq!(status(&fixture), WorkspaceTrust::Changed, "{contents:?}");
+        }
+    }
+
+    #[test]
+    fn revision_does_not_change_fingerprint_without_selected_profile_grants() {
+        let fixture = fixture();
+        let config = fixture.workspace.join(".ylva/profiles/work/config.toml");
+        let agent_grants = fixture.workspace.join(".ylva/agents/grants.toml");
+        let other_grants = fixture.workspace.join(".ylva/profiles/other/grants.toml");
+        let grants = fixture.workspace.join(".ylva/profiles/work/grants.toml");
+        write(&config, "a = 1\n");
+        write(&agent_grants, "a = 1\n");
+        write(&other_grants, "[[grants]]\ntool = \"web_search\"\n");
+        let files = covered_files(&fixture.workspace, "work").expect("files");
+        let first = fingerprint(&fixture.workspace, &files, &grants, "revision-a", false).unwrap();
+        let second = fingerprint(&fixture.workspace, &files, &grants, "revision-b", false).unwrap();
+        assert_eq!(first, second);
+
+        std::fs::remove_file(agent_grants).unwrap();
+        let files = covered_files(&fixture.workspace, "work").unwrap();
+        assert_eq!(
+            fingerprint(&fixture.workspace, &files, &grants, "revision-a", false).unwrap(),
+            "f89101e49e7f19cd6462f1d788c0b0ceb242453c8be13204d71f65c03e05740f"
+        );
+    }
+
+    #[test]
+    fn adding_and_removing_empty_grants_changes_the_fingerprint() {
+        let fixture = fixture();
+        let config = fixture.workspace.join(".ylva/profiles/work/config.toml");
+        let grants = fixture.workspace.join(".ylva/profiles/work/grants.toml");
+        write(&config, "a = 1\n");
+        trust_workspace(&fixture.home, &fixture.workspace, "work").unwrap();
+        write(&grants, "");
+        assert_eq!(status(&fixture), WorkspaceTrust::Changed);
+        trust_workspace(&fixture.home, &fixture.workspace, "work").unwrap();
+        assert_eq!(status(&fixture), WorkspaceTrust::Trusted);
+        std::fs::remove_file(grants).unwrap();
         assert_eq!(status(&fixture), WorkspaceTrust::Changed);
     }
 

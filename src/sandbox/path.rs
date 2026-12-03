@@ -252,6 +252,12 @@ impl SandboxContext {
         crate::config::layered::discover_workspace_root(&sandbox_root).unwrap_or(sandbox_root)
     }
 
+    /// The canonical launch directory that Bash starts in. This can differ
+    /// from the discovered workspace root.
+    pub(crate) fn launch_directory(&self) -> PathBuf {
+        self.canonical_sandbox_root()
+    }
+
     fn canonical_sandbox_root(&self) -> PathBuf {
         let sandbox_root = self
             .sandbox

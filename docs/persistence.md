@@ -44,7 +44,8 @@ out of conversations.
 
 `~/.ylva/trusted-workspaces.toml` (mode `0600`) records the approvals you give
 with `ylva trust`. For each workspace path it maps every approved profile name to
-a fingerprint of the workspace files the approval covers. See
+a fingerprint of the covered workspace files and, when `grants.toml` is present,
+the current grant-semantics revision. See
 [workspace trust](configuration.md#workspace-trust).
 
 ### Workspace grants file

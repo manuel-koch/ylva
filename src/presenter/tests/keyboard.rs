@@ -936,6 +936,8 @@ fn grant_command(words: &[&str]) -> crate::grants::CommandStatement {
                 .iter()
                 .map(|word| crate::grants::CommandToken::new(*word, false))
                 .collect(),
+            launch_directory: std::path::PathBuf::from("/work"),
+            launch_directory_is_current: true,
             has_unquoted_expansion: false,
             has_variable_assignment_prefix: false,
         },
