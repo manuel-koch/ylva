@@ -667,6 +667,24 @@ pub struct DeltaChunk {
     pub arguments_fragment: Option<String>,
 }
 
+/// A provider stream that broke after the response had started, for example a
+/// connection reset or a close without the terminal event. The agent retries
+/// such a request a bounded number of times; it carries the timing evidence
+/// shown when the retries run out.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{detail} (no data for {:.1} s, {:.1} s into the response)",
+    .idle.as_secs_f64(),
+    .elapsed.as_secs_f64()
+)]
+pub struct StreamInterrupted {
+    pub detail: String,
+    /// Silence between the last received event and the failure.
+    pub idle: std::time::Duration,
+    /// Time from sending the request to the failure.
+    pub elapsed: std::time::Duration,
+}
+
 #[derive(Debug)]
 pub enum StreamEvent {
     Text(String),

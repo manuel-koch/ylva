@@ -768,3 +768,128 @@ fn preflight_sweep_reports_the_background_compaction_start() {
         ));
     });
 }
+
+/// Fails its first `interruptions` streams midway, then answers normally.
+struct InterruptedStreamEngine {
+    inner: EngineImpl,
+    interruptions: usize,
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+impl Engine for InterruptedStreamEngine {
+    fn chat<'a>(
+        &'a self,
+        _messages: Vec<Message>,
+        _tools: Vec<ToolSchema>,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, anyhow::Result<mpsc::Receiver<StreamEvent>>> {
+        Box::pin(async {
+            let attempt = self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (sender, receiver) = mpsc::channel(8);
+            sender
+                .send(StreamEvent::Text("partial".to_string()))
+                .await
+                .expect("send text");
+            if attempt < self.interruptions {
+                sender
+                    .send(StreamEvent::Error(anyhow::Error::new(StreamInterrupted {
+                        detail: "SSE transport error: reset".to_string(),
+                        idle: Duration::from_millis(15_600),
+                        elapsed: Duration::from_secs(20),
+                    })))
+                    .await
+                    .expect("send error");
+            } else {
+                sender.send(StreamEvent::Done).await.expect("send done");
+            }
+            Ok(receiver)
+        })
+    }
+
+    fn config(&self) -> EngineConfig {
+        self.inner.config()
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, anyhow::Result<Vec<ModelInfo>>> {
+        self.inner.list_models()
+    }
+
+    fn switch_model(&self, model: &str) -> anyhow::Result<()> {
+        self.inner.switch_model(model)
+    }
+}
+
+async fn run_interrupted_stream(interruptions: usize) -> (Vec<UiUpdate>, usize) {
+    let engine = Arc::new(InterruptedStreamEngine {
+        inner: EngineImpl::new(
+            Arc::new(MockProvider::new(Vec::new(), Duration::from_millis(0))),
+            EngineConfig {
+                provider_connection: "mock".to_string(),
+                model: "test-model".to_string(),
+                max_output_tokens: None,
+                temperature: None,
+                context_length: None,
+                api_base_url: None,
+                api_key: None,
+                reasoning: None,
+                compact_target_ratio: 0.5,
+                soft_compaction_threshold: 0.7,
+                hard_compaction_threshold: 0.9,
+            },
+        ),
+        interruptions,
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let observed = engine.clone();
+    let (mut agent, mut ui_rx) = AgentLoop::new(engine, Arc::new(ToolRegistry::new()));
+    let handle = agent.run();
+    agent
+        .send_command(AgentCommand::Prompt("hello".to_string()))
+        .await;
+    let mut updates = Vec::new();
+    loop {
+        let update = ui_rx.recv().await.expect("the UI channel stays open");
+        let finished = matches!(update, UiUpdate::StreamDone | UiUpdate::Error { .. });
+        updates.push(update);
+        if finished {
+            break;
+        }
+    }
+    drop(agent);
+    handle
+        .await
+        .expect("agent task should not panic")
+        .expect("agent should stop cleanly");
+    let attempts = observed.attempts.load(std::sync::atomic::Ordering::SeqCst);
+    (updates, attempts)
+}
+
+#[test]
+fn interrupted_stream_is_retried_and_then_completes() {
+    crate::test_support::run_locked_paused(async {
+        let (updates, attempts) = run_interrupted_stream(1).await;
+        assert_eq!(attempts, 2);
+        assert!(updates.iter().any(|update| matches!(
+            update,
+            UiUpdate::Notice { text, .. } if text.contains("retrying (1/2)")
+        )));
+        assert!(matches!(updates.last(), Some(UiUpdate::StreamDone)));
+    });
+}
+
+#[test]
+fn interrupted_stream_reports_idle_gap_after_retries_run_out() {
+    crate::test_support::run_locked_paused(async {
+        let (updates, attempts) = run_interrupted_stream(10).await;
+        assert_eq!(attempts, 3);
+        match updates.last() {
+            Some(UiUpdate::Error { message, .. }) => {
+                assert!(message.contains("no data for 15.6 s"), "{message}");
+                assert!(message.contains("gave up after 2 retries"), "{message}");
+            }
+            other => panic!("expected StreamError, got {other:?}"),
+        }
+    });
+}

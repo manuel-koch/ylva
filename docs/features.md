@@ -586,8 +586,12 @@ guarantee readable thinking.
   count and waited time, e.g. `after 6 retries over 74s`. Waits stop promptly
   on cancellation.
   Chat requests use the same retry policy before streaming begins; a provider
-  error frame or a stream that closes without `[DONE]` is surfaced as a
-  conversation error instead of a successful empty reply.
+  error frame is surfaced as a conversation error instead of a successful
+  empty reply. A stream that breaks midway (connection reset, or a close
+  without `[DONE]`) is re-sent automatically, up to 2 times with a 2 s and 4 s
+  backoff, for the root agent and subagents alike. The partial response is
+  discarded and a notice announces each retry; when retries run out, the error
+  names the silence before the failure, e.g. `no data for 15.6 s`.
 
 ### HTTP retries
 

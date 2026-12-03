@@ -1130,6 +1130,18 @@ keeps it outside `Context`. After `SteerApplied`, the loop commits it after the
 current round's emitted messages, so persisted order matches what the model
 saw. If the round is cancelled first, the steer is not sent.
 
+## Interrupted response streams
+
+The provider reports a broken stream as a typed `StreamInterrupted` error
+(carrying the idle gap) so `start_request` can tell it from provider error
+frames, which are never retried. The retry re-sends the identical request and
+drops the partial text, thinking and tool-call fragments, so the context never
+sees them; the UI has already rendered them and shows them again after the
+retry, which the notice explains. Subagents benefit equally because a stream
+error otherwise fails the whole delegation and discards its work. Gateways that
+drop silent connections (observed at about 15 s during long reasoning) are the
+motivating case.
+
 ## Copilot provider
 
 - Copilot reuses the OpenAI-compatible transport instead of a separate one

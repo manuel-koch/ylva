@@ -20,7 +20,7 @@ use reqwest::header::{HeaderMap, AUTHORIZATION, CONTENT_TYPE};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{DeltaChunk, Message, StreamEvent};
+use crate::agent::{DeltaChunk, Message, StreamEvent, StreamInterrupted};
 use crate::http::RequestConcurrencyLimiter;
 use crate::llm::engine::{EngineRuntimeConfig, EngineRuntimeConfigHandle, DEFAULT_CONTEXT_LENGTH};
 use crate::llm::openai_compatible_provider::messages::{
@@ -276,9 +276,10 @@ fn redact_data_uri(value: &str) -> Option<String> {
 /// native `/api` endpoints do.
 ///
 /// Pre-stream failures (`429`/`5xx`/connect) are retried with bounded
-/// exponential backoff honoring `Retry-After`; once streaming begins no retry
-/// occurs and provider error frames or incomplete streams surface as
-/// `StreamEvent::Error`.
+/// exponential backoff honoring `Retry-After`; once streaming begins the provider
+/// does not retry. Provider error frames surface as `StreamEvent::Error`; a
+/// broken or incomplete stream surfaces as a [`StreamInterrupted`] error that
+/// the agent re-sends a bounded number of times.
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProvider {
     name: String,
@@ -960,6 +961,7 @@ impl Provider for OpenAiCompatibleProvider {
                 let mut cost_recorded = false;
                 let mut first_token_received = false;
                 let mut truncation_notified = false;
+                let mut last_event_at = std::time::Instant::now();
                 let mut responses_decoder = use_responses
                     .then(crate::llm::openai_responses::ResponsesStreamDecoder::default);
                 let terminal_marker = if use_responses {
@@ -1000,14 +1002,19 @@ impl Provider for OpenAiCompatibleProvider {
                                 "stream ended without a terminal event"
                             );
                                 let _ = tx
-                                    .send(StreamEvent::Error(anyhow::anyhow!(
-                                        "provider stream ended before {terminal_marker}"
-                                    )))
+                                    .send(StreamEvent::Error(anyhow::Error::new(StreamInterrupted {
+                                        detail: format!(
+                                            "provider stream ended before {terminal_marker}"
+                                        ),
+                                        idle: last_event_at.elapsed(),
+                                        elapsed: request_started_at.elapsed(),
+                                    })))
                                     .await;
                                 break;
                             };
                             match event {
                                 Ok(event) => {
+                                    last_event_at = std::time::Instant::now();
                                     if let Some(dump_path) = &response_dump_path {
                                         crate::http::append_response_dump_line(&event.data, dump_path);
                                     }
@@ -1101,8 +1108,12 @@ impl Provider for OpenAiCompatibleProvider {
                                         );
                                     }
                                     let _ = tx
-                                        .send(StreamEvent::Error(anyhow::anyhow!(
-                                            "SSE transport error: {error}"
+                                        .send(StreamEvent::Error(anyhow::Error::new(
+                                            StreamInterrupted {
+                                                detail: format!("SSE transport error: {error}"),
+                                                idle: last_event_at.elapsed(),
+                                                elapsed: request_started_at.elapsed(),
+                                            },
                                         )))
                                         .await;
                                     break;

@@ -80,14 +80,19 @@ Two directions:
   in the CLI loop (today there is a single `current_section` for the root), so
   it is a larger change than the other two fixes.
 
-## Related, resolved earlier: spawn denied in CLI mode
+## Related: spawn approval confusion in CLI mode
 
-The original blocker, root-caused separately: `spawn_subagent` was registered
-but not auto-approved. `allowed_tools` only decides registration (and
-`spawn_subagent` is not even gated by it — it is structural via `can_spawn`,
-which defaults to `true`). Approval for `spawn_subagent` cannot be configured
-via `[tools.*]` rules at all; `SpawnSubagentTool::needs_approval` holds only
-the `--auto-approve-spawn` override. The headless CLI denies anything
-requiring approval (`CLI_APPROVAL_UNAVAILABLE_REASON`, "tool requires approval,
-not supported in CLI mode"), so the workflow must pass `--auto-approve-spawn`,
-which the script now does.
+The original blocker was that `spawn_subagent` was available but not
+auto-approved. `allowed_tools` controls tool registration, not approval (and
+`spawn_subagent` is structurally registered when spawning is enabled). Approval
+cannot be configured through `[tools.*]` rules; headless use requires
+`--auto-approve-spawn`. The release workflow added that flag.
+
+A later reflection found the distinction was still easy to miss: the user
+expected `allowed_tools` to permit spawning, despite the denial stating that
+approval was required. Improvement opportunity: make the denial explain that
+registration and approval are separate, name `--auto-approve-spawn`, and point
+to CLI guidance with a constrained example. This is one observed confusion,
+not evidence of recurrence. Any guidance should clarify that the flag
+intentionally auto-approves spawning in a headless run, rather than implying
+that `allowed_tools` or general tool rules provide that approval.

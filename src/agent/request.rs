@@ -15,6 +15,15 @@
 use super::*;
 use runtime::compaction_updates::send_context_usage_estimate;
 
+/// How often one request is re-sent after its response stream broke midway
+/// (connection reset, close without the terminal event). Each retry discards
+/// the partial response; nothing of it reaches the conversation context.
+const MAX_STREAM_INTERRUPTION_RETRIES: usize = 2;
+
+fn stream_interruption_backoff(retry: usize) -> Duration {
+    Duration::from_secs(2 * retry as u64)
+}
+
 fn is_context_window_rejection(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("context_length_exceeded")
@@ -237,14 +246,27 @@ pub(super) fn start_request(
                     .await;
                 return;
             }
+            type EstimateCallback =
+                Box<dyn FnOnce(usize, usize) -> futures::future::BoxFuture<'static, ()> + Send>;
+            let mut first_attempt_inputs: Option<(EstimateCallback, _)> =
+                Some((Box::new(on_request_estimate), request_dump_failure_handler));
+            let mut interruptions = 0usize;
+            'attempt: loop {
+            let (on_estimate, failure_handler) = first_attempt_inputs.take().unwrap_or_else(|| {
+                // A retry is the same request: its estimate was already reported.
+                (
+                    Box::new(|_, _| Box::pin(async {}) as futures::future::BoxFuture<'static, ()>) as EstimateCallback,
+                    crate::http::RequestDumpFailureHandler::default(),
+                )
+            });
             let mut stream = match engine
                 .chat_with_session_id_and_diagnostics(
-                    messages,
-                    request_tools,
+                    messages.clone(),
+                    request_tools.clone(),
                     inner_cancel.clone(),
                     session_id,
-                    on_request_estimate,
-                    Some(request_dump_failure_handler),
+                    on_estimate,
+                    Some(failure_handler),
                 )
                 .await
             {
@@ -300,7 +322,10 @@ pub(super) fn start_request(
                     })
                     .await;
             }
-            let _ = ui_tx.send(UiUpdate::StreamStarted).await;
+            if interruptions == 0 {
+                let _ = ui_tx.send(UiUpdate::StreamStarted).await;
+            }
+            let mut interrupted: Option<String> = None;
             let mut partial = String::new();
             let mut accumulators: std::collections::BTreeMap<usize, ToolCallAccumulator> =
                 std::collections::BTreeMap::new();
@@ -393,7 +418,21 @@ pub(super) fn start_request(
                         break;
                     }
                     StreamEvent::Error(error) => {
-                        let message = format!("{error:#}");
+                        let interruption = error.downcast_ref::<StreamInterrupted>();
+                        if interruption.is_some()
+                            && interruptions < MAX_STREAM_INTERRUPTION_RETRIES
+                            && !inner_cancel.is_cancelled()
+                        {
+                            interrupted = Some(format!("{error:#}"));
+                            break;
+                        }
+                        let mut message = format!("{error:#}");
+                        if interruption.is_some() && interruptions > 0 {
+                            message.push_str(&format!(
+                                "; gave up after {interruptions} retr{}",
+                                if interruptions == 1 { "y" } else { "ies" }
+                            ));
+                        }
                         let event = if !retrying
                             && partial.is_empty()
                             && accumulators.is_empty()
@@ -408,6 +447,38 @@ pub(super) fn start_request(
                     }
                 }
             }
+            if let Some(reason) = interrupted {
+                interruptions += 1;
+                tracing::warn!(
+                    %reason,
+                    retry = interruptions,
+                    max_retries = MAX_STREAM_INTERRUPTION_RETRIES,
+                    "response stream interrupted; re-sending the request"
+                );
+                let _ = ui_tx
+                    .send(UiUpdate::Notice {
+                        text: format!(
+                            "The response stream was interrupted ({reason}). The partial response is discarded; retrying ({interruptions}/{MAX_STREAM_INTERRUPTION_RETRIES})."
+                        ),
+                        run_id: own_run_id,
+                    })
+                    .await;
+                tokio::select! {
+                    biased;
+                    _ = inner_cancel.cancelled() => {
+                        let _ = ui_tx.send(UiUpdate::StreamCancelled).await;
+                        let _ = agent_tx
+                            .send((
+                                generation,
+                                AgentEvent::StreamCancelled { partial: String::new() },
+                            ))
+                            .await;
+                        return;
+                    }
+                    _ = tokio::time::sleep(stream_interruption_backoff(interruptions)) => {}
+                }
+                continue 'attempt;
+            }
             for text in stream_notices {
                 let _ = agent_tx
                     .send((generation, AgentEvent::OutputTruncated(text)))
@@ -415,6 +486,8 @@ pub(super) fn start_request(
             }
             if inner_cancel.is_cancelled() {
                 tracing::debug!("session request cancelled");
+            }
+            break;
             }
         }
         .instrument(span),

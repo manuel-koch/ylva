@@ -66,7 +66,7 @@ use protocol::log_agent_command;
 pub(crate) use protocol::CLI_APPROVAL_UNAVAILABLE_REASON;
 pub use protocol::{
     AgentCommand, AgentEvent, AgentMode, ContextUsageSource, DeltaChunk, GrantPreview,
-    StatusSnapshot, StreamEvent, UiUpdate,
+    StatusSnapshot, StreamEvent, StreamInterrupted, UiUpdate,
 };
 pub use status_timeline::StatusTimelineEntry;
 
