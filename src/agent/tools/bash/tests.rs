@@ -208,20 +208,46 @@ fn bash_tool_with_timeout_description_reflects_custom_timeout() {
 }
 
 #[test]
-fn bash_tool_description_mentions_optional_label_and_title_line() {
+fn bash_tool_description_mentions_optional_label() {
     let tool = BashTool::default();
     let description = tool.description();
     assert!(
         description.contains("optional short `label`"),
         "description must advertise the optional label: {description}"
     );
-    assert!(
-        description.contains("tool-call title line"),
-        "description must explain where the label is shown: {description}"
-    );
 }
 
 // ── label schema, ranking, and title suppression ──────────────────────────
+
+#[test]
+fn bash_descriptions_encourage_a_label_for_every_call_to_help_the_user() {
+    let tool = BashTool::default();
+    let schema = serde_json::to_value(tool.input_schema()).expect("schema serializes");
+    let label_description = schema["properties"]["label"]["description"]
+        .as_str()
+        .expect("label schema has a description");
+    for description in [tool.description(), label_description] {
+        assert!(description.contains("every call"), "{description}");
+        assert!(description.contains("user"), "{description}");
+        assert!(
+            description.to_lowercase().contains("optional"),
+            "{description}"
+        );
+    }
+}
+
+#[test]
+fn bash_label_remains_optional_in_schema_validation() {
+    let tool = BashTool::default();
+    for arguments in [
+        serde_json::json!({"command": "echo hello"}),
+        serde_json::json!({"command": "echo hello", "label": null}),
+        serde_json::json!({"command": "echo hello", "label": ""}),
+        serde_json::json!({"command": "echo hello", "label": "Greet the user"}),
+    ] {
+        assert!(tool.validate_args(&arguments).is_ok(), "{arguments}");
+    }
+}
 
 #[test]
 fn bash_input_args_schema_declares_optional_label_after_command() {

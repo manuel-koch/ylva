@@ -96,12 +96,9 @@ pub struct BashInputArgs {
     /// Use `cd` only when intentionally changing directories. Runs in a new
     /// process group; stdout+stderr merged into one stream.
     pub command: String,
-    /// Optional 3–6 word purpose of the shell command, e.g. "List workspace
-    /// files". Shown as a dim `label=…` prop on the (possibly collapsed)
-    /// tool-call bubble title and the CLI status line while the call is
-    /// pending approval, and as the first section of the expanded
-    /// tool-call bubble body. Omit it (or pass an empty string) when no
-    /// purpose summary is needed.
+    /// Optional 3–8 word purpose of the shell command, e.g. "List workspace
+    /// files". Include a meaningful label on every call to help the user
+    /// understand what the command does when reviewing it for approval.
     #[serde(default)]
     pub label: Option<String>,
 }
@@ -224,9 +221,9 @@ fn build_description(timeout_secs: u64) -> String {
          changing directories. stdout/stderr merged in arrival order. Output capped at \
          {} lines or {} bytes, whichever is hit first \
          (excess discarded). Times out after {} s, killing the whole process group. \
-         You may supply an optional short `label` (3–6 words) stating the purpose of \
-         the command; it is shown on the tool-call title line while the call awaits \
-         approval. Never use this tool to sleep, poll, or otherwise wait for a spawned \
+         Include an optional short `label` (3–8 words) stating the purpose of the \
+         command on every call to help the user understand it when reviewing approval. \
+         Never use this tool to sleep, poll, or otherwise wait for a spawned \
          subagent to finish (e.g. `sleep`, `wait`, status-polling loops) — the harness \
          delivers each subagent's completion automatically once it is ready.",
         BASH_OUTPUT_LIMIT_LINES, BASH_OUTPUT_LIMIT_BYTES, timeout_secs,

@@ -1018,7 +1018,7 @@ fn display_title_override_replaces_title_cased_tool_name() {
 }
 
 #[test]
-fn collapsed_title_shows_primary_and_label_with_right_aligned_time() {
+fn collapsed_bash_shows_label_below_primary_and_right_aligned_time() {
     use crate::tui_reducer_state::ResultSection;
 
     let state = ToolCallState::Done {
@@ -1063,27 +1063,256 @@ fn collapsed_title_shows_primary_and_label_with_right_aligned_time() {
     };
 
     let collapsed = render(true, 40);
-    assert_eq!(collapsed.len(), 1);
+    assert_eq!(collapsed.len(), 2);
     assert_eq!(
         collapsed[0],
-        format!(
-            "▌  ▶ Bash make test run tests{}1.500s",
-            " ".repeat(40 - 26 - 6)
-        )
+        format!("▌  ▶ Bash make test{}1.500s", " ".repeat(40 - 16 - 6))
     );
+    assert_eq!(collapsed[1], "▌    run tests");
 
-    let truncated = render(true, 24);
+    let truncated = render(true, 20);
     assert!(
         truncated[0].ends_with("…  1.500s") || truncated[0].ends_with("… 1.500s"),
         "{}",
         truncated[0]
     );
-    assert_eq!(truncated[0].chars().count(), 3 + 24);
+    assert_eq!(truncated[0].chars().count(), 3 + 20);
+    assert_eq!(truncated[1], "▌    run tests");
 
     let expanded = render(false, 40);
     assert!(expanded[0].starts_with("▌  ▼ Bash") && expanded[0].ends_with("1.500s"));
     assert!(expanded.iter().any(|line| line.contains("timeout=30")));
     assert!(expanded.iter().any(|line| line.contains("exit=0")));
+}
+
+#[test]
+fn collapsed_bash_label_matches_expanded_content_style() {
+    use crate::agent::tools::{ContentSection, Section};
+
+    let state = ToolCallState::Pending {
+        arguments: serde_json::json!({"command": "echo hi", "label": "Greet the user"}),
+        title_arguments: vec![
+            ("command".into(), serde_json::json!("echo hi")),
+            ("label".into(), serde_json::json!("Greet the user")),
+        ],
+        content_sections: vec![Section::Content(ContentSection {
+            label: Some("Label".into()),
+            content: "Greet the user".into(),
+            file_extension: None,
+            line_number_offset: None,
+        })],
+    };
+    let render = |collapsed| {
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id: uuid::Uuid::new_v4(),
+                name: "bash",
+                state: &state,
+                collapsed,
+                spinner_frame: 0,
+                elapsed_seconds: None,
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            80,
+        );
+        lines
+    };
+    let collapsed = render(true);
+    let expanded = render(false);
+    let label_span = |lines: &[ratatui::text::Line<'static>]| {
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content == "Greet the user")
+            .expect("label content")
+            .style
+    };
+    assert_eq!(label_span(&collapsed), label_span(&expanded));
+}
+
+#[test]
+fn collapsed_bash_label_is_visible_in_each_call_state() {
+    use crate::tui_reducer_state::ResultSection;
+
+    let title_arguments = vec![
+        ("command".into(), serde_json::json!("echo hi")),
+        ("label".into(), serde_json::json!("Greet the user")),
+    ];
+    let states = [
+        ToolCallState::Pending {
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: title_arguments.clone(),
+        },
+        ToolCallState::Running {
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: title_arguments.clone(),
+            progress_arguments: vec![],
+        },
+        ToolCallState::Done {
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: title_arguments.clone(),
+            result_section: ResultSection::plain(""),
+            summary: vec![],
+            duration: std::time::Duration::from_secs(2),
+        },
+        ToolCallState::Denied {
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: title_arguments.clone(),
+            error: "denied".into(),
+        },
+        ToolCallState::Error {
+            content_sections: vec![],
+            title_arguments,
+            error: "failed".into(),
+            duration: std::time::Duration::ZERO,
+        },
+    ];
+    for state in &states {
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id: uuid::Uuid::new_v4(),
+                name: "bash",
+                state,
+                collapsed: true,
+                spinner_frame: 0,
+                elapsed_seconds: Some(3),
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            80,
+        );
+        let rows: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert!(rows[0].contains("echo hi"), "{rows:?}");
+        assert!(rows[1].contains("Greet the user"), "{rows:?}");
+        if matches!(
+            state,
+            ToolCallState::Denied { .. } | ToolCallState::Error { .. }
+        ) {
+            assert!(
+                rows[2].contains(if matches!(state, ToolCallState::Denied { .. }) {
+                    "denied"
+                } else {
+                    "failed"
+                }),
+                "{rows:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn collapsed_bash_label_wraps_and_blank_labels_are_omitted() {
+    for (label, expected_rows) in [
+        (None, vec!["▌  ▶ Bash echo hi"]),
+        (Some("   "), vec!["▌  ▶ Bash echo hi"]),
+        (Some("\n\t"), vec!["▌  ▶ Bash echo hi"]),
+        (
+            Some("Inspect workspace files"),
+            vec!["▌  ▶ Bash echo hi", "▌    Inspect", "▌    workspace files"],
+        ),
+        (
+            Some("12345678901234567890"),
+            vec!["▌  ▶ Bash echo hi", "▌    1234567890123456", "▌    7890"],
+        ),
+        (
+            Some("First\nsecond"),
+            vec!["▌  ▶ Bash echo hi", "▌    First", "▌    second"],
+        ),
+    ] {
+        let mut title_arguments = vec![("command".into(), serde_json::json!("echo hi"))];
+        if let Some(label) = label {
+            title_arguments.push(("label".into(), serde_json::json!(label)));
+        }
+        let state = ToolCallState::Pending {
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments,
+        };
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id: uuid::Uuid::new_v4(),
+                name: "bash",
+                state: &state,
+                collapsed: true,
+                spinner_frame: 0,
+                elapsed_seconds: None,
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            18,
+        );
+        let rows: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rows, expected_rows, "label {label:?}");
+    }
+}
+
+#[test]
+fn collapsed_bash_label_is_not_a_command_when_command_is_missing() {
+    let state = ToolCallState::Pending {
+        arguments: serde_json::json!({"label": "Inspect files"}),
+        content_sections: vec![],
+        title_arguments: vec![("label".into(), serde_json::json!("Inspect files"))],
+    };
+    let mut lines = vec![];
+    append_tool_bubble_lines(
+        &mut lines,
+        ToolBubbleArgs {
+            id: uuid::Uuid::new_v4(),
+            name: "bash",
+            state: &state,
+            collapsed: true,
+            spinner_frame: 0,
+            elapsed_seconds: None,
+            display_title_override: None,
+            subtype_argument: None,
+            path_like_arguments: &[],
+        },
+        &mut vec![],
+        40,
+    );
+    let rows: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows, ["▌  ▶ Bash", "▌    Inspect files"]);
 }
 
 #[test]

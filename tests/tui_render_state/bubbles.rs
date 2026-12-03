@@ -1629,7 +1629,7 @@ fn expanded_bash_bubble_hides_covered_args_and_orders_label_before_command() {
 }
 
 #[test]
-fn collapsed_bash_bubble_keeps_command_and_label_in_title() {
+fn collapsed_bash_bubble_shows_label_on_second_line() {
     use ylva::ToolCallState;
 
     let tool_id = uuid::Uuid::new_v4();
@@ -1656,16 +1656,11 @@ fn collapsed_bash_bubble_keeps_command_and_label_in_title() {
 
     let title_row = rows
         .iter()
-        .find(|row| row.contains("Bash"))
+        .position(|row| row.contains("Bash"))
         .expect("collapsed title row should render");
-    assert!(
-        title_row.contains("echo hi"),
-        "collapsed title must keep the command primary: {title_row}"
-    );
-    assert!(
-        title_row.contains("echo hi Greet the user"),
-        "collapsed title must keep the label after the command: {title_row}"
-    );
+    assert!(rows[title_row].contains("echo hi"), "{rows:?}");
+    assert!(!rows[title_row].contains("Greet the user"), "{rows:?}");
+    assert!(rows[title_row + 1].contains("Greet the user"), "{rows:?}");
 }
 
 #[test]

@@ -819,10 +819,11 @@ directories only when the command needs a different working directory. See
 [sandbox roots and nested launches](configuration.md#sandbox-tool-approval-rules).
 Requires explicit human approval before execution. An
 optional `label` (3–6 word purpose of the command) describes what the
-command will do: the collapsed bubble title and the CLI status line show
-it — in the collapsed title as the bare label text after the command,
-in the CLI status line as a `label=…` prop — including while the call is
-pending approval —
+command will do. The tool description and schema encourage models to include a
+meaningful label on every call to help users understand it when reviewing approval.
+The collapsed bubble shows it below the command title in the same color as
+expanded label content; the CLI status line shows it as a `label=…` prop,
+including while the call is pending approval —
 and the expanded bubble body leads with a `Label` section followed by a
 `Command` section in every state (then an `Output` section with the
 command output once completed — or `Partial output` when the output cap
@@ -830,9 +831,9 @@ truncated the capture). A non-zero exit fails the call with the one-line
 header `command exited with code N` and the captured output as an `Output`
 section (`Partial output` when truncated); a timeout fails it with
 `command timed out after Ns` and any output captured before the kill, under
-the same section rules. Both headers are the only text shown when the bubble
-is collapsed; the output appears only when expanded, in the neutral content
-color rather than the error color. The LLM receives the header followed by
+the same section rules. The error header remains visible when the bubble
+is collapsed, after the optional label; the output appears only when expanded,
+in the neutral content color rather than the error color. The LLM receives the header followed by
 `Output:` or `Output (truncated):` and the output. When those
 sections carry both arguments the expanded args line is hidden.
 An absent or blank `label` is omitted everywhere, and approval behavior
@@ -1298,10 +1299,11 @@ for the full mechanics.
   bracketed props, so the variant is rendered once.
 - **Tool bubble collapse/expand:** clicking a tool bubble's title line or its
   left-border bar toggles whether the bubble's arguments and result are shown
-  (expanded, `▼`) or hidden (collapsed, `▶`). A collapsed bubble shows a single
-  title line: the tool title, its main argument and optional label, with the
-  running or final duration right-aligned (the left part is truncated with `…`
-  before the duration is). Remaining arguments render only when expanded. This
+  (expanded, `▼`) or hidden (collapsed, `▶`). A collapsed bubble shows the tool
+  title, its main argument and optional label, with the running or final duration
+  right-aligned (the left part is truncated with `…` before the duration is).
+  Bash labels appear on a second row and wrap at word boundaries; error details
+  follow the label. Remaining arguments render only when expanded. This
   also applies to the subagent drill-in header bubble. The profile's
   `[tui] auto_expand_tool` makes listed tools' bubbles arrive expanded and
   `[tui] auto_expand_approval` expands the bubble awaiting approval until the

@@ -36,6 +36,9 @@ Rules:
   (thinking and tool bubbles, chat) may use `Modifier::DIM`, and tool bubbles underline their
   section labels (`Arguments:`, `Result:`, `User answered:`). Underline marks labels only, never
   values or interactive text.
+- A collapsed `bash` bubble shows its optional label below the title, using the same
+  text color as the expanded `Label` section. Long labels wrap at word boundaries,
+  splitting only words that exceed the available width; errors follow the label.
 - The clarify banner is a transcript element, not a dialog: it may use `Modifier::DIM`.
   Numbered choices wrap to the available width, with continuation rows indented when space permits.
   Clicking choice text on any row selects the complete choice. Overflow scrolls vertically; the

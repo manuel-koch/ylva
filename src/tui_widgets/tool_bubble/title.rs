@@ -17,6 +17,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::highlight::{active_theme, highlighted_lines_cached, syntect_fg_span};
 use crate::text_normalization::sanitize_inline_title;
 use crate::theme::{content_color, error_color, tool_bubble_border_color};
 use crate::tui_reducer_state::ToolCallState;
@@ -120,6 +121,7 @@ pub(super) fn append_tool_chrome(
         _ => vec![],
     };
     let is_subagent = name == crate::agent::tools::spawn_subagent::SpawnSubagentTool::NAME;
+    let is_bash = name == crate::agent::tools::bash::BashTool::NAME;
     let is_queued_subagent = is_subagent
         && combined_title_arguments
             .iter()
@@ -187,19 +189,19 @@ pub(super) fn append_tool_chrome(
     };
     let mut iter = title_arguments.iter().peekable();
     // Consume the first entry only if it is a bare-worthy scalar.
-    let primary_text: Option<String> =
-        iter.next_if(|(_, v)| scalar_primary(v).is_some())
-            .and_then(|(k, v)| {
-                scalar_primary(v).map(|s| {
-                    let s = display_value(k, s);
-                    if s.contains('\n') {
-                        multiline_section(k, &s);
-                        sanitize_inline_title(&s)
-                    } else {
-                        s
-                    }
-                })
-            });
+    let primary_text: Option<String> = iter
+        .next_if(|(key, value)| !(is_bash && key == "label") && scalar_primary(value).is_some())
+        .and_then(|(k, v)| {
+            scalar_primary(v).map(|s| {
+                let s = display_value(k, s);
+                if s.contains('\n') {
+                    multiline_section(k, &s);
+                    sanitize_inline_title(&s)
+                } else {
+                    s
+                }
+            })
+        });
     let property_lines: Vec<String> = iter
         .filter_map(|(k, v)| {
             scalar_prop_value(v).map(|value| {
@@ -260,15 +262,24 @@ pub(super) fn append_tool_chrome(
         }
         _ => String::new(),
     };
-    // The optional tool label (e.g. bash's `label`) accompanies the primary
-    // argument in the collapsed title; it is never the primary itself.
+    // Bash labels get their own row; other tools retain their inline label.
     let label_text: Option<String> = title_arguments
         .iter()
-        .skip(usize::from(primary_text.is_some()))
+        .skip(if is_bash {
+            0
+        } else {
+            usize::from(primary_text.is_some())
+        })
         .find(|(key, _)| key == "label")
         .and_then(|(_, value)| scalar_prop_value(value))
-        .map(|value| sanitize_inline_title(&value))
-        .filter(|value| !value.is_empty());
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            if is_bash {
+                value
+            } else {
+                sanitize_inline_title(&value)
+            }
+        });
 
     let has_args =
         primary_text.as_ref().is_some_and(|s| !s.is_empty()) || !property_lines.is_empty();
@@ -292,10 +303,9 @@ pub(super) fn append_tool_chrome(
     // ── Title rendering ─────────────────────────────────────────────────────
     // Two display modes controlled by `collapsed`:
     //
-    //   Collapsed — single line: `{prefix} {primary_arg} {label}  {time}`
-    //     The time (running or final duration) is right-aligned. If the left
-    //     part exceeds the width left of the time, it is truncated and
-    //     terminated with "…" (dim white) so the time always stays visible.
+    //   Collapsed — `{prefix} {primary_arg} {label}  {time}`, except bash's
+    //     label renders on the following row. The time is right-aligned; the
+    //     title is truncated with "…" (dim white) to keep it visible.
     //
     //   Expanded — sections:
     //     Line 1: `{prefix}  {time}`, prefix in border colour, time right-aligned.
@@ -384,8 +394,8 @@ pub(super) fn append_tool_chrome(
     };
 
     if collapsed {
-        // ── Collapsed: single line, args truncated to always show the time ──
-        // Only the primary argument and optional label are shown. Sanitize
+        // ── Collapsed: title args truncated to always show the time ──
+        // Only the primary argument and optional inline label are shown. Sanitize
         // control characters that would break single-line rendering: newlines
         // and tabs in the bash command must become visible inline glyphs.
         let mut collapsed_args = String::new();
@@ -393,7 +403,7 @@ pub(super) fn append_tool_chrome(
             collapsed_args.push(' ');
             collapsed_args.push_str(primary);
         }
-        if let Some(label) = &label_text {
+        if let Some(label) = label_text.as_ref().filter(|_| !is_bash) {
             collapsed_args.push(' ');
             collapsed_args.push_str(label);
         }
@@ -435,6 +445,23 @@ pub(super) fn append_tool_chrome(
             prefix_end
         };
         emit_styled_line(lines, &display_text, prefix_end, primary_end, truncated);
+        if let Some(label) = label_text.as_ref().filter(|_| is_bash) {
+            let content_width = wrap_width.saturating_sub(2).max(1);
+            for text in label
+                .lines()
+                .flat_map(|line| textwrap::wrap(line, content_width))
+            {
+                for highlighted in highlighted_lines_cached(&text, None, active_theme()) {
+                    let mut spans = vec![bar.clone(), margin.clone(), Span::raw("  ")];
+                    spans.extend(
+                        highlighted
+                            .into_iter()
+                            .map(|(style, token)| syntect_fg_span(style, token)),
+                    );
+                    lines.push(Line::from(spans));
+                }
+            }
+        }
     } else {
         // ── Expanded: line 1 = prefix + right-aligned time; then args, summary ──
 
