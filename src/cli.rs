@@ -410,7 +410,8 @@ pub struct SessionExport {
         help = "Output file, bundle directory, or per-root path template.\n\
                 \n\
                 Template placeholders:\n\
-                - {project_key}: Project key\n\
+                - {project_key}: Project key (64 hex digits)\n\
+                - {project_key_short}: First 16 digits of the project key\n\
                 - {session_id}: Root session UUID\n\
                 - {session_title}: Path-safe root title (or untitled)\n\
                 - {format}: Export format (md or jsonl)\n\

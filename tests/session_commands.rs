@@ -347,6 +347,7 @@ fn export_help_lists_output_path_placeholders() {
         let help = String::from_utf8(output.stdout).unwrap();
         for placeholder in [
             "{project_key}",
+            "{project_key_short}",
             "{session_id}",
             "{session_title}",
             "{format}",
@@ -1195,6 +1196,15 @@ fn export_templates_always_make_bundles_and_reject_malformed_tokens() {
         .unwrap(),
         bytes
     );
+    let output = export("short/{project_key_short}/{session_id}");
+    assert!(output.status.success(), "{output:?}");
+    assert!(directory
+        .path()
+        .join(format!(
+            "short/{}/{identity}/session.jsonl",
+            &project_key(directory.path())[..16]
+        ))
+        .is_file());
     for template in [
         "bad/{unknown}",
         "bad/{session_id",

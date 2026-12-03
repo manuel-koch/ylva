@@ -192,7 +192,7 @@ fn expand(
     format: &str,
 ) -> Result<PathBuf, &'static str> {
     const INVALID: &str =
-        "invalid output template; use {project_key}, {session_id}, {session_title}, or {format}";
+        "invalid output template; use {project_key}, {project_key_short}, {session_id}, {session_title}, or {format}";
     let mut expanded = Vec::with_capacity(bytes.len());
     while let Some(index) = bytes.iter().position(|byte| matches!(byte, b'{' | b'}')) {
         expanded.extend_from_slice(&bytes[..index]);
@@ -207,6 +207,8 @@ fn expand(
         let token = &after_open[..end];
         match token {
             b"project_key" => expanded.extend_from_slice(project_key.as_bytes()),
+            b"project_key_short" => expanded
+                .extend_from_slice(crate::hexadecimal::short_hex_digest(project_key).as_bytes()),
             b"session_id" => expanded.extend_from_slice(root.to_string().as_bytes()),
             b"session_title" => expanded.extend_from_slice(TITLE_TOKEN.as_bytes()),
             b"format" => expanded.extend_from_slice(format.as_bytes()),

@@ -385,9 +385,12 @@ remote images; use a trusted viewer with those features disabled.
   required. With one root, `-o DIR` names its bundle. With multiple roots,
   `DIR/session-1/`, `DIR/session-2/`, and so on follow the first appearance of
   each requested UUID.
-- A path containing `{project_key}`, `{session_id}`, `{session_title}`, or `{format}`
-  is a template for each root's bundle directory, even with one transcript.
-  Quote the template to pass it literally to Ylva. `{format}` is `md` or `jsonl`.
+- A path containing `{project_key}`, `{project_key_short}`, `{session_id}`,
+  `{session_title}`, or `{format}` is a template for each root's bundle
+  directory, even with one transcript. Quote the template to pass it literally
+  to Ylva. `{format}` is `md` or `jsonl`. `{project_key_short}` is the first 16
+  hexadecimal digits of `{project_key}`, the same 64-bit short form Ylva uses
+  for hashed approval-log identifiers.
 - `{session_title}` uses the root's title from the captured transcript, after
   redaction unless `--raw` is set. It uses up to 64 lowercase ASCII letters,
   digits and hyphens, replacing runs of other characters with one hyphen and

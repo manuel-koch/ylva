@@ -134,11 +134,10 @@ fn safe_identifier(value: &str) -> Cow<'_, str> {
     {
         Cow::Borrowed(value)
     } else {
-        const IDENTIFIER_DIGEST_BYTES: usize = 8;
         let digest = Sha256::digest(value.as_bytes());
         Cow::Owned(format!(
             "sha256-64:{}",
-            crate::hexadecimal::hex_digest(&digest[..IDENTIFIER_DIGEST_BYTES])
+            crate::hexadecimal::short_digest(&digest)
         ))
     }
 }
