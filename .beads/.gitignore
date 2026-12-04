@@ -9,6 +9,8 @@ bd.sock.startlock
 sync-state.json
 last-touched
 .exclusive-lock
+# b9s
+tree-state.json
 
 # Daemon runtime (lock, log, pid)
 daemon.*
