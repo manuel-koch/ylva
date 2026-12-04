@@ -57,6 +57,7 @@ pub(super) fn push_tool_pending_bubble(
     if already_awaiting_approval || state.is_typing() {
         return vec![];
     }
+    state.remember_agents_popup_before_prompt();
     state.focus = Focus::ToolApproval {
         tool_id: id,
         tool_name: name,

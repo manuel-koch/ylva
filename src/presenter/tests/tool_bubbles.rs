@@ -839,3 +839,169 @@ fn listed_tool_stays_expanded_after_approval() {
     );
     assert!(!bubble_collapsed(&mut state, id));
 }
+
+fn open_popup_with_selection(
+    state: &mut AppState,
+    selected: crate::tui_reducer_state::AgentRowKey,
+    scroll_offset: usize,
+) {
+    state.open_agents_popup();
+    state.agents_popup.selected = selected;
+    state.agents_popup.scroll_offset = scroll_offset;
+}
+
+#[test]
+fn restore_agents_popup_after_approve_and_deny_keeps_selection_and_scroll() {
+    for deny in [false, true] {
+        let mut state = auto_expand_state(&[], false);
+        let selected = crate::tui_reducer_state::AgentRowKey::Run(Uuid::new_v4());
+        open_popup_with_selection(&mut state, selected, 3);
+        let id = Uuid::new_v4();
+        update(
+            &mut state,
+            tool_pending_event(id, "bash", None),
+            &empty_textarea(),
+        );
+        assert!(matches!(state.focus, Focus::ToolApproval { .. }));
+        let resolution = if deny {
+            TuiEvent::Domain(DomainEvent::ToolDenied { id })
+        } else {
+            tool_start_event(id, "bash", None)
+        };
+        update(&mut state, resolution, &empty_textarea());
+        assert_eq!(state.focus, Focus::AgentsPopup);
+        assert_eq!(state.agents_popup.selected, selected);
+        assert_eq!(state.agents_popup.scroll_offset, 3);
+        assert!(state.agents_popup.reveal_selection);
+        assert!(state.agents_popup_restore.is_none());
+    }
+}
+
+#[test]
+fn restore_agents_popup_waits_for_last_queued_prompt_and_starts_new_cycle() {
+    let mut state = auto_expand_state(&[], false);
+    open_popup_with_selection(&mut state, crate::tui_reducer_state::AgentRowKey::Root, 2);
+    let (first, second, third) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for id in [first, second] {
+        update(
+            &mut state,
+            tool_pending_event(id, "bash", None),
+            &empty_textarea(),
+        );
+    }
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id: first }),
+        &empty_textarea(),
+    );
+    assert!(matches!(state.focus, Focus::ToolApproval { tool_id, .. } if tool_id == second));
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id: second }),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::AgentsPopup);
+
+    update(
+        &mut state,
+        tool_pending_event(third, "bash", None),
+        &empty_textarea(),
+    );
+    assert!(state.agents_popup_restore.is_some());
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id: third }),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::AgentsPopup);
+}
+
+#[test]
+fn restore_agents_popup_with_vanished_agent_selects_root_row() {
+    let mut state = auto_expand_state(&[], false);
+    open_popup_with_selection(
+        &mut state,
+        crate::tui_reducer_state::AgentRowKey::Run(Uuid::new_v4()),
+        1,
+    );
+    let id = Uuid::new_v4();
+    update(
+        &mut state,
+        tool_pending_event(id, "bash", None),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id }),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::AgentsPopup);
+    let rows = state.agent_rows(std::time::Instant::now());
+    assert_eq!(state.agents_popup_selected_index(&rows), 0);
+    assert_eq!(state.agents_popup.scroll_offset, 1);
+}
+
+#[test]
+fn restore_agents_popup_not_taken_when_popup_was_not_open() {
+    for focus in [Focus::MainInput, Focus::HelpPopup] {
+        let mut state = auto_expand_state(&[], false);
+        state.focus = focus;
+        let id = Uuid::new_v4();
+        update(
+            &mut state,
+            tool_pending_event(id, "bash", None),
+            &empty_textarea(),
+        );
+        assert!(state.agents_popup_restore.is_none());
+        update(
+            &mut state,
+            TuiEvent::Domain(DomainEvent::ToolDenied { id }),
+            &empty_textarea(),
+        );
+        assert_ne!(state.focus, Focus::AgentsPopup);
+    }
+}
+
+#[test]
+fn restore_agents_popup_not_snapshotted_while_typing() {
+    let mut state = auto_expand_state(&[], false);
+    open_popup_with_selection(&mut state, crate::tui_reducer_state::AgentRowKey::Root, 0);
+    state.note_keystroke(std::time::Instant::now());
+    update(
+        &mut state,
+        tool_pending_event(Uuid::new_v4(), "bash", None),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::AgentsPopup);
+    assert!(state.agents_popup_restore.is_none());
+}
+
+#[test]
+fn restore_agents_popup_cleared_by_manual_open_and_dropped_when_other_popup_open() {
+    let mut state = auto_expand_state(&[], false);
+    open_popup_with_selection(&mut state, crate::tui_reducer_state::AgentRowKey::Root, 0);
+    let id = Uuid::new_v4();
+    update(
+        &mut state,
+        tool_pending_event(id, "bash", None),
+        &empty_textarea(),
+    );
+    state.open_agents_popup();
+    assert!(state.agents_popup_restore.is_none());
+
+    let mut state = auto_expand_state(&[], false);
+    open_popup_with_selection(&mut state, crate::tui_reducer_state::AgentRowKey::Root, 0);
+    update(
+        &mut state,
+        tool_pending_event(id, "bash", None),
+        &empty_textarea(),
+    );
+    state.focus = Focus::HelpPopup;
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id }),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::HelpPopup);
+    assert!(state.agents_popup_restore.is_none());
+}

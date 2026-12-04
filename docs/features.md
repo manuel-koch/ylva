@@ -1193,6 +1193,10 @@ for the full mechanics.
   tool-call count and the elapsed time flush right, three spaces apart.
   - **Label:** the root row shows the session title once generated, else
     `Root (main conversation)`.
+  - **Prompts:** a tool approval or clarify question that arrives while the popup is open closes
+    it; once the last outstanding prompt is resolved, denied or cancelled, the popup returns with
+    the same row selected and scroll position (the root row if that agent is gone). It stays
+    closed if you closed it yourself, if another popup is open by then, or after an abort.
   - **Status:** `running`, `queued`, `success`, `error`, `cancelled`, or
     `waiting for user input` (highlighted, replaces `running` while a tool
     approval or clarify answer is pending). Replayed runs show their stored

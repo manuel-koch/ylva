@@ -294,6 +294,7 @@ impl AppState {
 
     /// Opens (or switches to) the popup with the viewed conversation highlighted.
     pub fn open_agents_popup(&mut self) {
+        self.agents_popup_restore = None;
         self.focus = Focus::AgentsPopup;
         self.clear_help_selection();
         self.agents_popup.selected = match &self.active_view {
@@ -303,6 +304,14 @@ impl AppState {
         self.agents_popup.scroll_offset = 0;
         self.agents_popup.reveal_selection = true;
         self.agents_popup.last_click.reset();
+    }
+
+    /// Saves the open popup before an interactive prompt takes focus from it,
+    /// so it can return once the prompt is resolved. Keeps an earlier snapshot.
+    pub(crate) fn remember_agents_popup_before_prompt(&mut self) {
+        if self.focus == Focus::AgentsPopup && self.agents_popup_restore.is_none() {
+            self.agents_popup_restore = Some(self.agents_popup.clone());
+        }
     }
 
     /// Closes the popup, resuming an outstanding approval like the help popup.

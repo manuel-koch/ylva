@@ -106,12 +106,14 @@ impl AppState {
 
     pub(in crate::tui_reducer_state) fn resume_pending_tool_approval(&mut self) {
         self.prune_pending_approval_order();
-        if self.focus.is_modal()
-            || matches!(
-                self.mode,
-                TuiMode::ClarifyPending { .. } | TuiMode::Aborting
-            )
-        {
+        if self.focus.is_modal() {
+            self.agents_popup_restore = None;
+            return;
+        }
+        if matches!(
+            self.mode,
+            TuiMode::ClarifyPending { .. } | TuiMode::Aborting
+        ) {
             return;
         }
         if let Focus::ToolApproval { tool_id, .. } = self.focus {
@@ -138,7 +140,14 @@ impl AppState {
                 self.show_clarify(request);
                 self.queued_clarify_activated = true;
             }
-            None => {}
+            None => {
+                if let Some(mut popup) = self.agents_popup_restore.take() {
+                    popup.reveal_selection = true;
+                    popup.last_click.reset();
+                    self.agents_popup = popup;
+                    self.focus = Focus::AgentsPopup;
+                }
+            }
         }
     }
 
@@ -160,6 +169,7 @@ impl AppState {
         // Scroll the banner to the bottom so the question and choices are
         // visible immediately; clamped to max_scroll on render.
         self.clarify_banner_state.clarify_scroll_offset = usize::MAX;
+        self.remember_agents_popup_before_prompt();
         self.focus = Focus::MainInput;
         self.prompt_button_focus = None;
         self.note_interactive_pause(run_id);
@@ -186,6 +196,7 @@ impl AppState {
                     )
                     .then_some(*run_id)
             });
+        self.remember_agents_popup_before_prompt();
         self.focus = Focus::ToolApproval { tool_id, tool_name };
         self.expand_bubble_for_approval(tool_id);
         self.prompt_button_focus = None;

@@ -139,6 +139,9 @@ pub struct AppState {
 
     // ── agents popup ────────────────────────────────────────────────────────
     pub agents_popup: AgentsPopupState,
+    /// Popup state saved when an approval or clarify prompt took focus from
+    /// the open popup; restored once no prompt is outstanding.
+    pub agents_popup_restore: Option<AgentsPopupState>,
 
     // ── status popup ────────────────────────────────────────────────────────
     pub status_popup: StatusPopupState,
@@ -358,6 +361,7 @@ impl AppState {
             help_popup: HelpPopupState::default(),
 
             agents_popup: AgentsPopupState::default(),
+            agents_popup_restore: None,
 
             status_popup: StatusPopupState::default(),
             grant_dialog: None,

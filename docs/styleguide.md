@@ -135,6 +135,12 @@ Rules:
   `bash` rule is edited), muted, one sentence.
 - Pages (such as the `/models` save page) follow the same rules inside the picker's frame: the
   focus uses the foreground-only highlight and the buttons sit in the last rows.
+- Agent-triggered prompts (tool approval, clarify) take focus from an open user-opened popup
+  (such as the agents popup) without asking. Once the last outstanding prompt is resolved,
+  denied or cancelled, the popup returns with its selection and scroll preserved. It does not
+  return if the user closed it, another popup is open by then, or the run was aborted; a prompt
+  that arrives while the user is typing waits and leaves the popup open. A dynamic dialog that
+  displaces a popup must follow this rule rather than dropping the popup silently.
 
 ## Buttons
 

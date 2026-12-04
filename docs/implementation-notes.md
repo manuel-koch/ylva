@@ -803,6 +803,14 @@ See [persistence](./persistence.md) for on-disk contracts.
   from transcripts, not from `pending_approval_order`. The root row label is
   `AppState::session_title`, which the Driver refreshes on activation and
   title updates. Live durations rely on the existing spinner tick.
+  A prompt that takes focus from the open popup saves it in
+  `agents_popup_restore` on arrival (the only point where the popup closes
+  automatically, so a user close never leaves a snapshot). The single restore
+  point is the no-prompt branch of `resume_pending_tool_approval`; a clarify
+  answer must call `resume_deferred_prompt` after `mode` leaves
+  `ClarifyPending`, otherwise the restore (and any approval queued behind the
+  clarify) would wait for an unrelated resume. `StreamCancelled`/`AgentIdle`
+  clear the snapshot because abort paths set focus directly.
 
 ### Drill-in TUI conversation view internals
 

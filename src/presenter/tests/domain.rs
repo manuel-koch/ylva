@@ -1293,3 +1293,119 @@ fn domain_agent_idle_while_aborting_cancels_queued_steers() {
         ChatEntry::UserMessage { text, state: UserMessageState::Cancelled } if text == "steer me"
     )));
 }
+
+fn clarify_pending_event(id: Uuid) -> TuiEvent {
+    TuiEvent::Domain(DomainEvent::ClarifyPending {
+        id,
+        question: "Which?".to_string(),
+        context: None,
+        choices: None,
+        run_id: None,
+    })
+}
+
+fn clarify_done_event(id: Uuid) -> TuiEvent {
+    TuiEvent::Domain(DomainEvent::ToolDone {
+        id,
+        name: "clarify".to_string(),
+        result_section: ResultSection::plain(String::new()),
+        summary: vec![],
+        duration: std::time::Duration::from_secs(1),
+        duration_available: true,
+        content_sections: vec![],
+        run_id: None,
+    })
+}
+
+fn approval_pending_event(id: Uuid) -> TuiEvent {
+    TuiEvent::Domain(DomainEvent::ToolPending {
+        id,
+        name: "bash".to_string(),
+        arguments: serde_json::json!({}),
+        content_sections: vec![],
+        title_arguments: vec![],
+        run_id: None,
+    })
+}
+
+#[test]
+fn restore_agents_popup_after_clarify_answer() {
+    let mut state = AppState::new();
+    state.mode = TuiMode::Pending;
+    state.open_agents_popup();
+    state.agents_popup.scroll_offset = 4;
+    let id = Uuid::new_v4();
+    update(&mut state, clarify_pending_event(id), &empty_textarea());
+    assert_ne!(state.focus, Focus::AgentsPopup);
+    update(&mut state, clarify_done_event(id), &empty_textarea());
+    assert_eq!(state.focus, Focus::AgentsPopup);
+    assert_eq!(state.agents_popup.scroll_offset, 4);
+}
+
+#[test]
+fn restore_agents_popup_after_mixed_queue_only_once_and_shows_stranded_approval() {
+    // Approval first, then clarify queued behind it.
+    let mut state = AppState::new();
+    state.mode = TuiMode::Pending;
+    state.open_agents_popup();
+    let (approval, clarify) = (Uuid::new_v4(), Uuid::new_v4());
+    update(
+        &mut state,
+        approval_pending_event(approval),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        clarify_pending_event(clarify),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id: approval }),
+        &empty_textarea(),
+    );
+    assert_ne!(state.focus, Focus::AgentsPopup);
+    assert!(matches!(state.mode, TuiMode::ClarifyPending { .. }));
+    update(&mut state, clarify_done_event(clarify), &empty_textarea());
+    assert_eq!(state.focus, Focus::AgentsPopup);
+
+    // Clarify first, approval queued behind it must be shown once answered.
+    let mut state = AppState::new();
+    state.mode = TuiMode::Pending;
+    state.open_agents_popup();
+    let (clarify, approval) = (Uuid::new_v4(), Uuid::new_v4());
+    update(
+        &mut state,
+        clarify_pending_event(clarify),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        approval_pending_event(approval),
+        &empty_textarea(),
+    );
+    update(&mut state, clarify_done_event(clarify), &empty_textarea());
+    assert!(matches!(state.focus, Focus::ToolApproval { tool_id, .. } if tool_id == approval));
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id: approval }),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::AgentsPopup);
+}
+
+#[test]
+fn restore_agents_popup_cleared_on_abort_and_absent_on_fresh_state() {
+    assert!(AppState::new().agents_popup_restore.is_none());
+    for event in [DomainEvent::StreamCancelled, DomainEvent::AgentIdle] {
+        let mut state = AppState::new();
+        state.mode = TuiMode::Pending;
+        state.open_agents_popup();
+        let id = Uuid::new_v4();
+        update(&mut state, approval_pending_event(id), &empty_textarea());
+        assert!(state.agents_popup_restore.is_some());
+        update(&mut state, TuiEvent::Domain(event), &empty_textarea());
+        assert!(state.agents_popup_restore.is_none());
+        assert_ne!(state.focus, Focus::AgentsPopup);
+    }
+}

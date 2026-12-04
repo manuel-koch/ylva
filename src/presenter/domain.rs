@@ -65,6 +65,9 @@ pub(super) fn route_domain(state: &mut AppState, event: DomainEvent) -> Vec<Effe
     if matches!(event, DomainEvent::StreamCancelled) {
         state.compaction_requests.remove(&None);
     }
+    if matches!(event, DomainEvent::StreamCancelled | DomainEvent::AgentIdle) {
+        state.agents_popup_restore = None;
+    }
     let event_kind = event.kind();
     let correlation_id = event.correlation_id();
     let mode_before = state.mode.kind();
@@ -795,6 +798,8 @@ fn domain_clarify_pending(state: &mut AppState, event: DomainEvent) -> Vec<Effec
             if matches!(state.mode, TuiMode::ClarifyPending { id: clarify_id, .. } if clarify_id == id)
             {
                 state.mode = TuiMode::Pending;
+                // Restores the popup and shows any prompt queued behind the clarify.
+                state.resume_deferred_prompt();
             }
             vec![]
         }
