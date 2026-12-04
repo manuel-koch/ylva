@@ -144,7 +144,9 @@ pub(crate) fn project_body(
         kind: UserMessageKind::ImplicitToolNote,
     } = message
     {
-        if content.contains("Subagent completion event;") {
+        if content.contains("Subagent completion event;")
+            || content.contains("Subagent completion event for `spawn_subagent`;")
+        {
             if let Some(start) = content.find("\n{") {
                 let json_start = start + 1;
                 if let Some(end) = content[json_start..].find('\n') {
@@ -464,6 +466,7 @@ mod tests {
                     summary: vec![],
                     content_sections: vec![],
                     duration: Duration::ZERO,
+                    duration_measured: false,
                 },
             },
         ]

@@ -38,7 +38,6 @@ const STATUS_DURATION_GAP: &str = "   ";
 const AWAITING_INPUT_TEXT: &str = "waiting for user input";
 const FOCUS_MARKER: &str = "▸";
 const CURRENT_MARKER: &str = "●";
-const NO_DURATION: &str = "–";
 const TOOL_COUNT_SUFFIX: &str = " tools";
 const MINIMUM_LABEL_WIDTH: usize = 4;
 /// Border rows of the panel, above and below the list.
@@ -84,9 +83,7 @@ fn result_text(row: &AgentRow) -> &'static str {
 fn duration_text(row: &AgentRow) -> String {
     match row.status {
         AgentRowStatus::Root | AgentRowStatus::Queued => String::new(),
-        _ => row
-            .elapsed
-            .map_or_else(|| NO_DURATION.to_string(), format_elapsed),
+        _ => row.elapsed.map_or_else(String::new, format_elapsed),
     }
 }
 

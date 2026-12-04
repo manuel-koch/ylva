@@ -38,6 +38,7 @@ fn completed_render_fixture(content: String) -> ChatEntry {
         name: "read".into(),
         collapsed: false,
         state: Box::new(ylva::ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             title_arguments: vec![(
                 "path".into(),

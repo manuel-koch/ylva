@@ -342,6 +342,7 @@ fn subagent_finish_notice_is_appended_as_implicit_user_message_not_a_second_tool
         summary: vec![],
         content_sections: vec![],
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
     });
     context.push_assistant(
         "I have spawned the subagent, standing by.".into(),
@@ -386,6 +387,7 @@ fn subagent_finish_notice_is_appended_as_implicit_user_message_not_a_second_tool
                 summary: vec![],
                 content_sections: vec![],
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
             },
         },
         "the provisional result must never be rewritten"
@@ -631,6 +633,7 @@ fn root_reprompts_after_subagent_finish_arrives_mid_stream() {
         tokio::time::sleep(Duration::from_millis(20)).await;
         finish_tx
             .send(FinishResult {
+                run_duration: None,
                 run_id: Uuid::new_v4(),
                 call_id: Uuid::new_v4(),
                 origin: crate::subagent_manager::FinishResultOrigin::Agent,

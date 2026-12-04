@@ -93,6 +93,9 @@ pub struct ToolResult {
     /// Elapsed execution time displayed in the completed tool title.
     #[serde(default)]
     pub duration: std::time::Duration,
+    /// Whether `duration` is a measured value rather than a legacy placeholder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duration_measured: bool,
 }
 
 /// Distinguishes user messages that were typed explicitly by the user from
@@ -150,6 +153,9 @@ pub enum Message {
         display_error: Option<String>,
         #[serde(default)]
         duration: std::time::Duration,
+        /// Whether `duration` is a measurement rather than a legacy placeholder.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        duration_measured: bool,
         /// Structured content produced before the tool failed.
         #[serde(default)]
         content_sections: Vec<crate::agent::tools::Section>,

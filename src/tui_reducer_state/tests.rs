@@ -276,6 +276,7 @@ fn agent_mode_reports_streaming_when_no_tool_bubble_is_running() {
         id: Uuid::new_v4(),
         name: "read".to_string(),
         state: Box::new(ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             result_section: ResultSection {
                 id: "output".to_string(),

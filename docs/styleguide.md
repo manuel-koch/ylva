@@ -44,6 +44,14 @@ Rules:
   Clicking choice text on any row selects the complete choice. Overflow scrolls vertically; the
   rightmost column is reserved for scroll indicators.
 
+## Tool and subagent durations
+
+- Completed tool bubbles and Agents popup rows omit unavailable durations,
+  including never-started runs, rather than displaying zero. A measured zero is
+  displayed. Running rows retain live elapsed estimates.
+- Completed durations keep the existing UI rounding; the model-facing value is
+  truncated to whole milliseconds and can differ by one millisecond.
+
 ## Glyphs
 
 | Glyph | Meaning |

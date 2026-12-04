@@ -122,7 +122,9 @@ impl SpawnSubagentTool {
          (no sleep, status-only command, or polling). A terminal completion is delivered later \
          as a hidden harness notice, not as a second tool result; it contains the subagent's \
          run_id, tool_call_id, label, status, result/error/sources, outstanding_count, and \
-         all_done. Completion order is not a reliable ordering signal. Do not acknowledge an \
+         all_done. Its optional run_duration_ms is the elapsed monotonic AgentLoop time, \
+         excluding queue and construction and ending at loop return or an earlier parent \
+         cancellation request immediately before the signal; unknown durations are omitted. Completion order is not a reliable ordering signal. Do not acknowledge an \
          intermediate completion or tell the user to wait. Continue only genuinely independent \
          work. If no independent work remains, end this response immediately, without waiting \
          narration or timing speculation. Do not keep thinking while waiting for results. \
@@ -346,6 +348,9 @@ mod tests {
             }]),
         ] {
             let description = tool.description();
+            assert!(description.contains("run_duration_ms"));
+            assert!(description.contains("excluding queue and construction"));
+            assert!(description.contains("cancellation request"));
             assert!(description.contains("Continue only genuinely independent work"));
             assert!(description.contains("end this response immediately"));
             assert!(description.contains("without waiting narration or timing speculation"));

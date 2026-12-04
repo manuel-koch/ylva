@@ -92,6 +92,7 @@ fn oversized_subagent_result_preserves_canonical_output_and_bounds_parent_projec
         tokio::time::sleep(Duration::from_millis(20)).await;
         finish_tx
             .send(FinishResult {
+                run_duration: None,
                 run_id: Uuid::new_v4(),
                 call_id: Uuid::new_v4(),
                 origin: crate::subagent_manager::FinishResultOrigin::Agent,
@@ -490,6 +491,37 @@ fn subagent_role_iteration_cap_exceeded_returns_err_not_unstructured_ok() {
 }
 
 #[tokio::test]
+async fn unavailable_spawn_manager_reports_measured_admission_error() {
+    use crate::agent::tools::spawn_subagent::SpawnSubagentTool;
+    use crate::agent::tools::Tool;
+    let id = Uuid::new_v4();
+    let call = SpawnSubagentTool::new(true)
+        .create_call(id, serde_json::json!({"task":"task", "label":"label"}));
+    let mut manager = None;
+    let mut context = Context::new();
+    let (ui_tx, mut ui_rx) = mpsc::channel(8);
+    resolve_spawn_subagent(
+        PendingTool::new(call),
+        &mut manager,
+        &mut context,
+        &ui_tx,
+        &mut HashMap::new(),
+    )
+    .await;
+    assert!(
+        matches!(context.messages().last(), Some(Message::ToolError { id: error_id, duration_measured: true, .. }) if *error_id == id)
+    );
+    assert!(matches!(
+        ui_rx.recv().await,
+        Some(UiUpdate::ToolStart { .. })
+    ));
+    assert!(matches!(
+        ui_rx.recv().await,
+        Some(UiUpdate::ToolError { .. })
+    ));
+}
+
+#[tokio::test]
 async fn resolve_spawn_subagent_pushes_spawned_status_and_starts_subagent() {
     use crate::agent::tools::spawn_subagent::SpawnSubagentTool;
     use crate::agent::tools::Tool;
@@ -515,6 +547,7 @@ async fn resolve_spawn_subagent_pushes_spawned_status_and_starts_subagent() {
         subagent_ui_tx,
         Box::new(move |request, _cancel, _ui_tx| {
             started_clone.lock().unwrap().push(request.task.clone());
+            std::thread::sleep(Duration::from_millis(30));
             crate::subagent_manager::SpawnOutcome {
                 command_sender: None,
                 handle: tokio::spawn(async {}),
@@ -560,6 +593,7 @@ async fn resolve_spawn_subagent_pushes_spawned_status_and_starts_subagent() {
             _ => None,
         })
         .expect("spawn_subagent tool result should be pushed into context");
+    assert!(context.messages().iter().any(|message| matches!(message, Message::ToolResult { value } if value.id == call_id && value.duration_measured && value.duration >= Duration::from_millis(25))));
     let parsed: serde_json::Value = serde_json::from_str(&tool_result).unwrap();
     assert_eq!(parsed["event"], "subagent_accepted");
     assert_eq!(parsed["tool_call_id"], call_id.to_string());

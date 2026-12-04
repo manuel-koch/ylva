@@ -295,7 +295,7 @@ impl Context {
         }
         self.view_start = self.view_start.max(boundary);
         self.summary_override = projection.summary_override;
-        for (index, message) in projection.message_overrides {
+        for (index, mut message) in projection.message_overrides {
             let index = index.saturating_add(leading);
             let valid =
                 self.messages
@@ -326,6 +326,31 @@ impl Context {
                         _ => false,
                     });
             if valid {
+                match (&self.messages[index], &mut message) {
+                    (
+                        Message::ToolResult { value: canonical },
+                        Message::ToolResult { value: projected },
+                    ) => {
+                        projected.duration = canonical.duration;
+                        projected.duration_measured = canonical.duration_measured;
+                    }
+                    (
+                        Message::ToolError {
+                            duration: canonical_duration,
+                            duration_measured: canonical_measured,
+                            ..
+                        },
+                        Message::ToolError {
+                            duration,
+                            duration_measured,
+                            ..
+                        },
+                    ) => {
+                        *duration = *canonical_duration;
+                        *duration_measured = *canonical_measured;
+                    }
+                    _ => {}
+                }
                 self.model_overrides.insert(index, message);
             } else {
                 tracing::warn!(index, "ignoring invalid persisted model message override");

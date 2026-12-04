@@ -491,6 +491,7 @@ async fn advance_tool_queue_injects_pending_steers_before_starting_next_request(
         summary: vec![],
         content_sections: vec![],
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
     });
     let mut mode = AgentMode::ToolPending;
     let mut current_cancel = None;

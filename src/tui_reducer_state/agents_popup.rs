@@ -159,16 +159,12 @@ impl AppState {
         let mut finished = Vec::new();
         for (run_id, conversation) in &self.subagent_conversations {
             let is_running = self.running_subagents.contains_key(run_id);
-            let elapsed = match (
-                conversation.started_at,
-                is_running,
-                conversation.finished_at,
-            ) {
-                (Some(started_at), true, _) => Some(now.saturating_duration_since(started_at)),
-                (Some(started_at), false, Some(finished_at)) => {
-                    Some(finished_at.saturating_duration_since(started_at))
-                }
-                _ => conversation.recorded_duration,
+            let elapsed = if is_running {
+                conversation
+                    .started_at
+                    .map(|started_at| now.saturating_duration_since(started_at))
+            } else {
+                conversation.recorded_duration
             };
             let tool_call_count = if conversation.needs_lazy_load {
                 conversation.recovered_tool_call_count.unwrap_or(0)
@@ -397,6 +393,28 @@ mod tests {
     }
 
     #[test]
+    fn finished_rows_use_only_recorded_duration_while_running_rows_keep_estimates() {
+        let mut state = AppState::new();
+        let info = run_info("run");
+        state.start_subagent_run(info.clone());
+        assert!(state.agent_rows(Instant::now())[1].elapsed.is_some());
+        state.running_subagents.remove(&info.run_id);
+        let conversation = state.subagent_conversations.get_mut(&info.run_id).unwrap();
+        conversation.finished_at = Some(Instant::now());
+        conversation.recorded_duration = None;
+        assert_eq!(state.agent_rows(Instant::now())[1].elapsed, None);
+        state
+            .subagent_conversations
+            .get_mut(&info.run_id)
+            .unwrap()
+            .recorded_duration = Some(Duration::ZERO);
+        assert_eq!(
+            state.agent_rows(Instant::now())[1].elapsed,
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
     fn rows_list_root_then_running_then_finished_with_current_marker() {
         let mut state = AppState::new();
         let finished = run_info("done one");
@@ -538,6 +556,7 @@ mod tests {
                 progress_arguments: vec![],
             }),
             bubble(ToolCallState::Done {
+                duration_available: true,
                 arguments: arguments.clone(),
                 result_section: crate::tui_reducer_state::ResultSection::plain("ok"),
                 content_sections: vec![Section::Content(crate::agent::tools::ContentSection {
@@ -551,6 +570,7 @@ mod tests {
                 title_arguments: vec![],
             }),
             bubble(ToolCallState::Error {
+                duration_available: true,
                 error: "boom".to_string(),
                 title_arguments: vec![],
                 duration: Duration::ZERO,

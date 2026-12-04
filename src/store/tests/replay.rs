@@ -15,6 +15,92 @@
 use super::*;
 
 #[tokio::test]
+async fn replay_uses_measurements_only_for_new_lifecycle_results() {
+    let (directory, chats_root, _, path, _) = super::archive::fixture().await;
+    let parent = Uuid::new_v4();
+    let mut records = String::new();
+    for duration in [
+        None,
+        Some(serde_json::Value::Null),
+        Some(serde_json::json!({"secs":0,"nanos":500_000})),
+    ] {
+        let id = Uuid::new_v4();
+        let start = serde_json::json!({"type":"subagent_start", "created_at":"2026-01-01T00:00:00Z", "id":id, "parent_session":parent, "agent_type":"default", "task":"task"});
+        let mut result = serde_json::json!({"type":"subagent_result", "completed_at":"2026-01-01T00:00:10Z", "id":id, "parent_session":parent, "status":"cancelled"});
+        if let Some(duration) = duration {
+            result["run_duration"] = duration;
+        }
+        records.push_str(&format!("{start}\n{result}\n"));
+    }
+    std::fs::write(&path, records).unwrap();
+    let runs = Store::read_subagent_runs(&path).unwrap();
+    assert_eq!(runs[0].duration, Some(std::time::Duration::from_secs(10)));
+    assert_eq!(runs[1].duration, None);
+    assert_eq!(
+        runs[2].duration,
+        Some(std::time::Duration::from_micros(500))
+    );
+    drop((directory, chats_root));
+}
+
+#[tokio::test]
+async fn clone_preserves_subagent_duration_availability_and_legacy_fallback() {
+    let (directory, chats_root, identity, _path, _) = super::archive::fixture().await;
+    let root = Store::resume(&chats_root, directory.path(), identity).unwrap();
+    let mut ids = Vec::new();
+    for duration in [
+        None,
+        Some(None),
+        Some(Some(std::time::Duration::ZERO)),
+        Some(Some(std::time::Duration::from_millis(12))),
+    ] {
+        let id = Uuid::new_v4();
+        ids.push(id);
+        root.record_event(StoreEvent::SubagentStart {
+            version: EVENT_VERSION,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            id,
+            parent_session: identity,
+            call_id: Uuid::new_v4(),
+            agent_type: "default".into(),
+            task: "task".into(),
+            label: "label".into(),
+        });
+        root.record_event(StoreEvent::SubagentResult {
+            version: EVENT_VERSION,
+            completed_at: "2026-01-01T00:00:10Z".into(),
+            id,
+            parent_session: identity,
+            call_id: Uuid::nil(),
+            status: "cancelled".into(),
+            result: None,
+            sources: vec![],
+            origin: Default::default(),
+            run_duration: duration,
+        });
+    }
+    root.flush().await;
+    drop(root);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let cloned = Store::clone_session(&chats_root, directory.path(), identity, None).unwrap();
+    cloned.flush().await;
+    let runs = Store::read_subagent_runs(cloned.path()).unwrap();
+    let durations: Vec<_> = ids
+        .iter()
+        .map(|id| runs.iter().find(|run| run.run_id == *id).unwrap().duration)
+        .collect();
+    assert_eq!(
+        durations,
+        [
+            Some(std::time::Duration::from_secs(10)),
+            None,
+            Some(std::time::Duration::ZERO),
+            Some(std::time::Duration::from_millis(12))
+        ]
+    );
+}
+
+#[tokio::test]
 async fn last_use_takes_the_latest_top_level_timestamp_by_instant_not_line_order() {
     let (_directory, _chats_root, _identity, path, _bytes) = super::archive::fixture().await;
     let mut metadata = Store::read_session_meta(&path).unwrap().unwrap();
@@ -344,7 +430,10 @@ async fn read_subagent_runs_pairs_finished_and_orphaned_runs() {
     assert_eq!(finished.result.as_deref(), Some("found it"));
     assert_eq!(finished.sources, vec!["src/agent.rs".to_string()]);
     assert!(finished.completed_at.is_some());
-    assert!(finished.duration.is_some());
+    assert_eq!(
+        finished.duration, None,
+        "result recorded without loop timing"
+    );
 
     let orphaned = runs
         .iter()

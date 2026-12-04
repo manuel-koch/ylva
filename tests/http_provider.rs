@@ -36,6 +36,417 @@ use common::mock_llm_server::{
 #[path = "http_provider/mixed_sse.rs"]
 mod mixed_sse;
 
+mod tool_duration_workflow {
+    use super::*;
+    use futures::future::BoxFuture;
+    use serde_json::{json, Value};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::RwLock;
+    use ylva::{
+        default_registry, ApprovalCheck, ApprovalVerdict, DecisionMaker, RuleOrigin, Sandbox,
+        Store, Tool, ToolCall, ToolCallResult, ToolError, ToolRegistryConfig,
+    };
+
+    #[derive(schemars::JsonSchema)]
+    struct TimeoutArguments {}
+
+    struct TimeoutTool {
+        started: Arc<AtomicBool>,
+    }
+
+    struct TimeoutCall {
+        id: uuid::Uuid,
+        arguments: Value,
+        started: Arc<AtomicBool>,
+    }
+
+    impl Tool for TimeoutTool {
+        fn name(&self) -> &str {
+            "controlled_timeout"
+        }
+        fn description(&self) -> &str {
+            "Wait until the outer timeout."
+        }
+        fn input_schema(&self) -> schemars::Schema {
+            ylva::tool_schema_for::<TimeoutArguments>()
+        }
+        fn needs_approval(&self, _: &Value) -> ApprovalCheck {
+            ApprovalCheck::new(
+                ApprovalVerdict::AutoApproved,
+                DecisionMaker::Tool,
+                RuleOrigin::Programmatic,
+            )
+        }
+        fn timeout_secs(&self) -> u64 {
+            1
+        }
+        fn non_default_redacted_arguments(&self, _: &Value) -> Vec<(String, Value)> {
+            vec![]
+        }
+        fn create_call(&self, id: uuid::Uuid, arguments: Value) -> Box<dyn ToolCall> {
+            Box::new(TimeoutCall {
+                id,
+                arguments,
+                started: Arc::clone(&self.started),
+            })
+        }
+    }
+
+    impl ToolCall for TimeoutCall {
+        fn id(&self) -> uuid::Uuid {
+            self.id
+        }
+        fn name(&self) -> &str {
+            "controlled_timeout"
+        }
+        fn arguments(&self) -> &Value {
+            &self.arguments
+        }
+        fn timeout_secs(&self) -> u64 {
+            1
+        }
+        fn argument_order(&self, _: &str) -> usize {
+            usize::MAX
+        }
+        fn non_default_redacted_arguments(&self) -> Vec<(String, Value)> {
+            vec![]
+        }
+        fn run(self: Box<Self>) -> BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
+            Box::pin(async move {
+                self.started.store(true, Ordering::SeqCst);
+                std::future::pending().await
+            })
+        }
+    }
+
+    fn tool_envelope(request: &Value, id: uuid::Uuid) -> Value {
+        let tool_message = request["messages"]
+            .as_array()
+            .expect("chat messages")
+            .iter()
+            .find(|message| message["role"] == "tool" && message["tool_call_id"] == id.to_string())
+            .expect("tool outcome in later request");
+        serde_json::from_str(tool_message["content"].as_str().expect("tool content"))
+            .expect("JSON tool envelope")
+    }
+
+    async fn drive_turn(
+        agent: &AgentLoop,
+        updates: &mut mpsc::Receiver<UiUpdate>,
+    ) -> Vec<UiUpdate> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut observed = Vec::new();
+            loop {
+                let update = updates.recv().await.expect("agent update");
+                match &update {
+                    UiUpdate::ToolPending { id, .. } => {
+                        agent
+                            .send_command(AgentCommand::ApproveTool { id: *id })
+                            .await;
+                    }
+                    UiUpdate::Error { message, .. } => panic!("agent error: {message}"),
+                    _ => {}
+                }
+                let done = matches!(update, UiUpdate::StreamDone);
+                observed.push(update);
+                if done {
+                    return observed;
+                }
+            }
+        })
+        .await
+        .expect("agent turn deadline")
+    }
+
+    fn registry_for(directory: &std::path::Path) -> ToolRegistry {
+        let sandbox = Arc::new(RwLock::new(Sandbox {
+            sandbox_root: directory.to_path_buf(),
+        }));
+        default_registry(sandbox, ToolRegistryConfig::default()).expect("registry")
+    }
+
+    fn outcome(updates: &[UiUpdate]) -> (uuid::Uuid, Duration) {
+        updates
+            .iter()
+            .find_map(|update| match update {
+                UiUpdate::ToolDone {
+                    id,
+                    duration,
+                    duration_available,
+                    ..
+                }
+                | UiUpdate::ToolError {
+                    id,
+                    duration,
+                    duration_available,
+                    ..
+                } => {
+                    assert!(
+                        *duration_available,
+                        "executed tool duration must be available"
+                    );
+                    Some((*id, *duration))
+                }
+                _ => None,
+            })
+            .expect("tool outcome update")
+    }
+
+    fn assert_duration(envelope: &Value, duration: Duration) {
+        assert_eq!(
+            envelope["duration_ms"].as_u64(),
+            Some(u64::try_from(duration.as_millis()).expect("test duration fits u64")),
+            "wire duration must equal the UI measurement: {envelope}"
+        );
+    }
+
+    async fn run_tool(name: &str, arguments: Value, registry: ToolRegistry) -> (Value, Duration) {
+        let server = MockLlmServer::start_with_connection_frames(
+            MockLlmConfig {
+                end_after_frames: true,
+                ..Default::default()
+            },
+            vec![
+                vec![tool_call_frame(0, name, &arguments.to_string())],
+                vec![content_frame("finished")],
+            ],
+        )
+        .await
+        .expect("mock server");
+        let (mut agent, mut updates) = AgentLoop::new(
+            Arc::new(EngineImpl::new(
+                provider_for(&server),
+                common::test_engine_config(),
+            )),
+            Arc::new(registry),
+        );
+        let handle = agent.run();
+        agent
+            .send_command(AgentCommand::Prompt("Run the tool".to_string()))
+            .await;
+        let observed = drive_turn(&agent, &mut updates).await;
+        let (id, duration) = outcome(&observed);
+        let requests = captured_chat_requests(&server);
+        assert_eq!(requests.len(), 2, "one call and one continuation");
+        let envelope = tool_envelope(&requests[1], id);
+        drop(agent);
+        handle.await.expect("agent task").expect("agent loop");
+        server.abort();
+        (envelope, duration)
+    }
+
+    #[tokio::test]
+    async fn later_http_request_reports_bash_success_duration_and_metadata() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let (envelope, duration) = run_tool(
+            "bash",
+            json!({"command": "printf 'hello\\n'"}),
+            registry_for(directory.path()),
+        )
+        .await;
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["result"], "hello\n");
+        assert_eq!(envelope["result_metadata"], json!({"output_bytes": 6}));
+        assert!(envelope["result_metadata_schema"].is_object());
+        assert_duration(&envelope, duration);
+    }
+
+    #[tokio::test]
+    async fn later_http_request_reports_bash_nonzero_duration_and_output() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let (envelope, duration) = run_tool(
+            "bash",
+            json!({"command": "printf 'failure output\\n'; exit 7"}),
+            registry_for(directory.path()),
+        )
+        .await;
+        assert_eq!(envelope["ok"], false);
+        let error = envelope["error"].as_str().expect("failure error");
+        assert!(error.contains("command exited with code 7"), "{error}");
+        assert!(error.contains("failure output"), "{error}");
+        assert!(envelope.get("result_metadata").is_none());
+        assert!(envelope.get("result_metadata_schema").is_none());
+        assert_duration(&envelope, duration);
+    }
+
+    #[tokio::test]
+    async fn later_http_request_reports_read_duration_and_original_metadata() {
+        let directory = tempfile::Builder::new()
+            .prefix("ylva-")
+            .tempdir()
+            .expect("temporary directory");
+        let file = directory.path().join("example.txt");
+        std::fs::write(&file, "alpha\nbeta").expect("fixture file");
+        let (envelope, duration) = run_tool(
+            "read",
+            json!({"path": file}),
+            registry_for(directory.path()),
+        )
+        .await;
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["result"], "alpha\nbeta");
+        assert_eq!(
+            envelope["result_metadata"],
+            json!({"read_bytes": 10, "read_lines": 2})
+        );
+        assert!(envelope["result_metadata_schema"].is_object());
+        assert_duration(&envelope, duration);
+    }
+
+    #[tokio::test]
+    async fn later_http_request_reports_outer_timeout_duration() {
+        let started = Arc::new(AtomicBool::new(false));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(TimeoutTool {
+            started: Arc::clone(&started),
+        }));
+        let (envelope, duration) = run_tool("controlled_timeout", json!({}), registry).await;
+        assert!(started.load(Ordering::SeqCst), "tool future was polled");
+        assert_eq!(envelope["ok"], false);
+        assert!(envelope["error"]
+            .as_str()
+            .expect("timeout error")
+            .contains("Tool 'controlled_timeout' timed out after 1s"));
+        assert!(envelope.get("result_metadata").is_none());
+        assert!(
+            duration >= Duration::from_millis(900),
+            "timeout duration {duration:?}"
+        );
+        assert_duration(&envelope, duration);
+    }
+
+    #[tokio::test]
+    async fn resumed_http_request_preserves_persisted_success_and_failure_durations() {
+        let server = MockLlmServer::start_with_connection_frames(
+            MockLlmConfig {
+                end_after_frames: true,
+                ..Default::default()
+            },
+            vec![
+                vec![
+                    tool_call_frame(
+                        0,
+                        "bash",
+                        &json!({"command": "printf 'persisted success\\n'"}).to_string(),
+                    ),
+                    tool_call_frame(
+                        1,
+                        "bash",
+                        &json!({"command": "printf 'persisted failure\\n'; exit 7"}).to_string(),
+                    ),
+                ],
+                vec![content_frame("first turn complete")],
+                vec![content_frame("resumed turn complete")],
+            ],
+        )
+        .await
+        .expect("mock server");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let chats = directory.path().join("chats");
+        let session_id = uuid::Uuid::new_v4();
+        let store = Store::create(
+            &chats,
+            directory.path(),
+            session_id,
+            "test",
+            "mock-model",
+            None,
+        )
+        .expect("create session");
+        let registry = Arc::new(registry_for(directory.path()));
+        let engine = Arc::new(EngineImpl::new(
+            provider_for(&server),
+            common::test_engine_config(),
+        ));
+        let (mut agent, mut updates) = AgentLoop::new(engine.clone(), registry.clone());
+        agent = agent.with_store(store.clone());
+        let handle = agent.run();
+        agent
+            .send_command(AgentCommand::Prompt("Run both tools".to_string()))
+            .await;
+        let observed = drive_turn(&agent, &mut updates).await;
+        let outcomes = observed
+            .iter()
+            .filter_map(|update| match update {
+                UiUpdate::ToolDone {
+                    id,
+                    name,
+                    duration,
+                    duration_available,
+                    ..
+                } if name == "bash" => {
+                    assert!(*duration_available);
+                    Some((*id, *duration, true))
+                }
+                UiUpdate::ToolError {
+                    id,
+                    duration,
+                    duration_available,
+                    ..
+                } => {
+                    assert!(*duration_available);
+                    Some((*id, *duration, false))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes[0].2);
+        assert!(!outcomes[1].2);
+        let requests = captured_chat_requests(&server);
+        assert_eq!(requests.len(), 2);
+        let live_envelopes = outcomes
+            .iter()
+            .map(|(id, _, _)| tool_envelope(&requests[1], *id))
+            .collect::<Vec<_>>();
+        assert_eq!(live_envelopes[0]["ok"], true);
+        assert_eq!(live_envelopes[0]["result"], "persisted success\n");
+        assert_eq!(
+            live_envelopes[0]["result_metadata"],
+            json!({"output_bytes": 18})
+        );
+        assert_eq!(live_envelopes[1]["ok"], false);
+        assert!(live_envelopes[1]["error"]
+            .as_str()
+            .expect("error")
+            .contains("persisted failure"));
+        store.flush().await;
+        drop(agent);
+        let context = handle.await.expect("agent task").expect("agent loop");
+        drop(context);
+        drop(store);
+        // Store's writer drops its file lock asynchronously after all handles close.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let resumed_store =
+            Store::resume(&chats, directory.path(), session_id).expect("resume session");
+        let (mut resumed_agent, mut resumed_updates) = AgentLoop::new(engine, registry);
+        resumed_agent = resumed_agent.with_store(resumed_store);
+        let resumed_handle = resumed_agent.run();
+        resumed_agent
+            .send_command(AgentCommand::Prompt(
+                "Continue the conversation".to_string(),
+            ))
+            .await;
+        drive_turn(&resumed_agent, &mut resumed_updates).await;
+        let requests = captured_chat_requests(&server);
+        assert_eq!(requests.len(), 3);
+        for (index, (id, duration, _)) in outcomes.iter().enumerate() {
+            let replayed_envelope = tool_envelope(&requests[2], *id);
+            assert_eq!(
+                replayed_envelope, live_envelopes[index],
+                "replay must preserve the complete envelope"
+            );
+            assert_duration(&replayed_envelope, *duration);
+        }
+        drop(resumed_agent);
+        resumed_handle
+            .await
+            .expect("resumed agent task")
+            .expect("resumed agent loop");
+        server.abort();
+    }
+}
+
 /// A provider (`Provider` trait object) pointed at a running [`MockLlmServer`]
 /// with a fixed model. Trait-typed so consumers are decoupled from the concrete
 /// HTTP provider. Use [`openai_compatible_provider_for`] when calling `.chat()` directly —
@@ -356,6 +767,7 @@ fn image_tool_message(encoded: &str) -> Message {
             summary: vec![],
             content_sections: vec![],
             duration: Duration::ZERO,
+            duration_measured: false,
         },
     }
 }
@@ -513,6 +925,7 @@ async fn ollama_vision_request_uses_compatibility_image_shape_and_pdf_fallback()
             summary: vec![],
             content_sections: vec![],
             duration: Duration::ZERO,
+            duration_measured: false,
         },
     };
     let mut receiver = engine

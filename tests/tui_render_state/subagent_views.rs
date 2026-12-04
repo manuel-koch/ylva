@@ -286,6 +286,7 @@ fn concurrent_subagents_keep_separate_streams_and_running_modes() {
     present_render_event(
         &mut state,
         DomainEvent::SubagentDone {
+            run_duration: None,
             run_id: first_run_id,
             status: "success".to_string(),
             result: Some("first complete".to_string()),
@@ -550,7 +551,17 @@ fn spawn_subagent_running_duration_is_visible_in_parent_and_subagent_views() {
             );
             apply_event(
                 &mut state,
+                DomainEvent::SubagentDone {
+                    run_id,
+                    status: "success".to_string(),
+                    result: None,
+                    run_duration: Some(Duration::from_millis(1234)),
+                },
+            );
+            apply_event(
+                &mut state,
                 DomainEvent::ToolDone {
+                    duration_available: true,
                     id: bubble_id,
                     name: "spawn_subagent".to_string(),
                     result_section: ResultSection::plain("Finished"),
@@ -758,6 +769,7 @@ fn subagent_bubble_title_carries_the_agent_type_as_a_subtype() {
             id: uuid::Uuid::new_v4(),
             name: SpawnSubagentTool::NAME.to_string(),
             state: Box::new(ToolCallState::Done {
+                duration_available: true,
                 arguments: serde_json::json!({
                     "label": "Analyze read tool features",
                     "task": "list the read tool's features",

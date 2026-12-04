@@ -67,6 +67,7 @@ fn manual_boundary_never_splits_an_open_tool_group_even_across_a_new_task() {
         None,
         false,
         Duration::ZERO,
+        false,
         vec![],
     );
     assert_eq!(context.manual_summary_boundary(), Some(safe_boundary));
@@ -138,6 +139,7 @@ fn recovery_budgets_markers_utf8_envelopes_and_a_shrunken_window() {
         Some(&"partial \nαβ ".repeat(4_000)),
         false,
         Duration::ZERO,
+        false,
         Vec::new(),
     );
     let canonical = context.messages().to_vec();
@@ -196,6 +198,7 @@ fn each_recovery_stage_is_measured_without_shortening_a_ceiling_safe_task() {
             None,
             false,
             Duration::ZERO,
+            false,
             Vec::new(),
         );
     };
@@ -377,6 +380,7 @@ fn drop_model_view_to_cuts_only_at_complete_turn_boundaries() {
         summary: vec![],
         content_sections: vec![],
         duration: Duration::ZERO,
+        duration_measured: false,
     });
     context.push_user("and now this".to_string());
 
@@ -479,6 +483,7 @@ fn summary_boundary_for_target_never_cuts_a_tool_call_result_group() {
         summary: vec![],
         content_sections: vec![],
         duration: Duration::ZERO,
+        duration_measured: false,
     });
     context.push_user("follow-up".to_string());
 
@@ -525,6 +530,7 @@ fn recovery_after_a_large_tool_batch_keeps_the_task_and_pairs_results() {
             result_metadata_schema: None,
             summary: Vec::new(),
             duration: std::time::Duration::ZERO,
+            duration_measured: false,
             content_sections: Vec::new(),
         });
     }

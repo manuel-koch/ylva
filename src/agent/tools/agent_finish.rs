@@ -265,6 +265,7 @@ impl ToolCall for AgentFinishCall {
             // being rejected — see `AgentFinishArgs::status` doc comment.
             let status = args.resolved_status();
             let finish_result = FinishResult {
+                run_duration: None,
                 run_id: self.config.run_id,
                 call_id: self.config.call_id,
                 origin: FinishResultOrigin::Agent,

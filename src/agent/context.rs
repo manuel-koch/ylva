@@ -104,31 +104,16 @@ pub(crate) fn estimate_message_tokens(
         Message::ToolResult { value } => {
             estimator.estimate_tokens(&value.name)
                 + estimator.estimate_tokens(&value.id.to_string())
-                + estimator.estimate_tokens(
-                    &ToolEnvelope {
-                        ok: true,
-                        result: Some(value.result.clone()),
-                        error: None,
-                        result_metadata: value.result_metadata.clone(),
-                        result_metadata_schema: value.result_metadata_schema.clone(),
-                    }
-                    .to_string_checked(),
-                )
+                + estimator
+                    .estimate_tokens(&ToolEnvelope::from_result(value, None).to_string_checked())
         }
-        Message::ToolError {
-            id, name, error, ..
-        } => {
+        Message::ToolError { id, name, .. } => {
             estimator.estimate_tokens(name)
                 + estimator.estimate_tokens(&id.to_string())
                 + estimator.estimate_tokens(
-                    &ToolEnvelope {
-                        ok: false,
-                        result: None,
-                        error: Some(error.clone()),
-                        result_metadata: None,
-                        result_metadata_schema: None,
-                    }
-                    .to_string_checked(),
+                    &ToolEnvelope::from_error(message)
+                        .expect("matched tool error")
+                        .to_string_checked(),
                 )
         }
     };
@@ -141,16 +126,16 @@ pub(crate) fn complete_result_fits(
     result: &str,
     metadata: Option<serde_json::Value>,
     metadata_schema: Option<serde_json::Value>,
+    duration: Option<std::time::Duration>,
     allowance: usize,
 ) -> bool {
     let estimator = crate::llm::TokenEstimator::Tiktoken;
-    let envelope = ToolEnvelope {
-        ok: true,
-        result: Some(result.into()),
-        error: None,
-        result_metadata: metadata,
-        result_metadata_schema: metadata_schema,
-    }
+    let envelope = ToolEnvelope::success(
+        result,
+        metadata.as_ref(),
+        metadata_schema.as_ref(),
+        duration,
+    )
     .to_string_checked();
     estimator.estimate_tokens(name)
         + estimator.estimate_tokens(&id.to_string())
@@ -431,6 +416,7 @@ impl Context {
                     error: "Tool call did not complete before the session ended.".to_string(),
                     display_error: None,
                     duration: std::time::Duration::ZERO,
+                    duration_measured: false,
                     content_sections: vec![],
                 });
             }
@@ -530,6 +516,7 @@ impl Context {
         output: Option<&str>,
         is_output_truncated: bool,
         duration: std::time::Duration,
+        duration_measured: bool,
         content_sections: Vec<crate::agent::tools::Section>,
     ) {
         let (llm_error, display_error) = match output.filter(|s| !s.is_empty()) {
@@ -546,6 +533,7 @@ impl Context {
             error: llm_error,
             display_error,
             duration,
+            duration_measured,
             content_sections,
         });
     }

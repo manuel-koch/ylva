@@ -18,13 +18,11 @@ use super::{
     result_section_ids, AppState, ChatEntry, ResultSection, SubagentConversation, SubagentOutcome,
     SubagentRunInfo, ToolCallState, UserMessageState,
 };
-use crate::agent::subagent_manager::STATUS_FAILURE;
+use crate::agent::subagent_manager::{STATUS_CANCELLED, STATUS_FAILURE};
 use crate::agent::{AssistantStatus, Message, UserMessageKind};
 use crate::store::{ModelChangeRecord, SubagentRunRecord};
 use std::collections::HashMap;
 use std::time::Duration;
-use time::format_description::well_known::Rfc3339;
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Project persisted domain messages into the same terminal-free chat model
@@ -130,6 +128,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                         summary,
                         content_sections,
                         duration,
+                        duration_measured,
                         ..
                     },
             } => {
@@ -194,6 +193,8 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                         content_sections: display_sections,
                         summary: display_summary,
                         duration: *duration,
+                        duration_available: *duration_measured
+                            && name != crate::agent::tools::spawn_subagent::SpawnSubagentTool::NAME,
                         title_arguments,
                     },
                 );
@@ -204,7 +205,9 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                 error,
                 display_error,
                 duration,
+                duration_measured,
                 content_sections,
+                ..
             } => {
                 let (arguments, title_arguments) = tool_calls
                     .get(id)
@@ -220,6 +223,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                         error: display_error.as_ref().unwrap_or(error).clone(),
                         title_arguments,
                         duration: *duration,
+                        duration_available: *duration_measured,
                         content_sections: content_sections.clone(),
                     },
                 );
@@ -278,37 +282,65 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
             .unwrap_or_default();
         let subagent_state = match (&subagent_run.status, &subagent_run.completed_at) {
             (Some(status), Some(_)) => {
-                let finish_result = crate::agent::subagent_manager::FinishResult {
-                    run_id: subagent_run.run_id,
-                    call_id: subagent_run.call_id,
-                    origin: subagent_run.origin,
-                    status: status.clone(),
-                    result: if status == STATUS_FAILURE {
-                        None
-                    } else {
-                        subagent_run.result.clone()
-                    },
-                    error: if status == STATUS_FAILURE {
-                        subagent_run.result.clone()
-                    } else {
-                        None
-                    },
-                    sources: subagent_run.sources.clone(),
-                };
-                preserved_content_sections.extend(finish_result.content_sections());
+                if status == STATUS_CANCELLED {
+                    if let Some(error) = subagent_run
+                        .result
+                        .as_deref()
+                        .filter(|error| !error.is_empty())
+                    {
+                        let content = match error {
+                            // Accept cancellation records written before the UI and
+                            // persisted wording were aligned.
+                            "The parent agent stopped before the subagent finished." => {
+                                "Cancelled: the parent agent stopped before the subagent finished."
+                            }
+                            _ => error,
+                        };
+                        preserved_content_sections.push(crate::agent::tools::Section::Content(
+                            crate::agent::tools::ContentSection {
+                                label: Some("Output".to_string()),
+                                content: content.to_string(),
+                                file_extension: Some("md".to_string()),
+                                line_number_offset: None,
+                            },
+                        ));
+                    }
+                } else {
+                    let finish_result = crate::agent::subagent_manager::FinishResult {
+                        run_duration: None,
+                        run_id: subagent_run.run_id,
+                        call_id: subagent_run.call_id,
+                        origin: subagent_run.origin,
+                        status: status.clone(),
+                        result: if status == STATUS_FAILURE {
+                            None
+                        } else {
+                            subagent_run.result.clone()
+                        },
+                        error: if status == STATUS_FAILURE {
+                            subagent_run.result.clone()
+                        } else {
+                            None
+                        },
+                        sources: subagent_run.sources.clone(),
+                    };
+                    preserved_content_sections.extend(finish_result.content_sections());
+                }
                 ToolCallState::Done {
                     arguments,
                     result_section: ResultSection::plain(String::new()),
                     content_sections: preserved_content_sections,
                     summary: vec![("status".to_string(), status.clone())],
                     duration: subagent_run.duration.unwrap_or_default(),
+                    duration_available: subagent_run.duration.is_some(),
                     title_arguments,
                 }
             }
             _ => ToolCallState::Error {
                 error: "Subagent did not finish before the session ended.".to_string(),
                 title_arguments,
-                duration: duration_since_timestamp(&subagent_run.created_at),
+                duration: Duration::ZERO,
+                duration_available: false,
                 content_sections: vec![],
             },
         };
@@ -343,13 +375,6 @@ fn replace_or_append_tool_bubble(
         state: Box::new(state),
         collapsed: true,
     });
-}
-
-fn duration_since_timestamp(timestamp: &str) -> Duration {
-    let Ok(started_at) = OffsetDateTime::parse(timestamp, &Rfc3339) else {
-        return Duration::ZERO;
-    };
-    Duration::try_from(OffsetDateTime::now_utc() - started_at).unwrap_or_default()
 }
 
 impl AppState {

@@ -256,10 +256,16 @@ pub(super) fn append_tool_chrome(
                 .map(|elapsed_seconds| format_elapsed(Duration::from_secs(elapsed_seconds)))
                 .unwrap_or_default()
         }
-        ToolCallState::Done { duration, .. } => format_duration(*duration),
-        ToolCallState::Error { duration, .. } if duration.as_nanos() > 0 => {
-            format_duration(*duration)
-        }
+        ToolCallState::Done {
+            duration,
+            duration_available: true,
+            ..
+        } => format_duration(*duration),
+        ToolCallState::Error {
+            duration,
+            duration_available: true,
+            ..
+        } => format_duration(*duration),
         _ => String::new(),
     };
     // Bash labels get their own row; other tools retain their inline label.

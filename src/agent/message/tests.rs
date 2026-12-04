@@ -39,6 +39,7 @@ fn constructs_message_variants() {
             summary: vec![],
             content_sections: vec![],
             duration: std::time::Duration::ZERO,
+            duration_measured: false,
         },
     };
     let tool_error = Message::ToolError {
@@ -47,6 +48,7 @@ fn constructs_message_variants() {
         error: "err".into(),
         display_error: None,
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
         content_sections: vec![],
     };
     assert!(matches!(system, Message::System { .. }));
@@ -54,6 +56,46 @@ fn constructs_message_variants() {
     assert!(matches!(assistant, Message::Assistant { .. }));
     assert!(matches!(tool_result, Message::ToolResult { .. }));
     assert!(matches!(tool_error, Message::ToolError { .. }));
+}
+
+#[test]
+fn tool_duration_provenance_round_trips_without_inventing_legacy_measurements() {
+    let id = Uuid::new_v4();
+    for role in ["tool_result", "tool_error"] {
+        let mut message = serde_json::json!({
+            "role": role,
+            "id": id,
+            "name": "read",
+            "duration": {"secs": 0, "nanos": 0},
+        });
+        message[if role == "tool_result" {
+            "result"
+        } else {
+            "error"
+        }] = serde_json::json!("content");
+        message["duration_measured"] = serde_json::json!(true);
+        let measured: Message = serde_json::from_value(message.clone()).expect("measured message");
+        let encoded = serde_json::to_value(&measured).expect("serialize measured message");
+        assert_eq!(encoded["duration_measured"], true);
+        assert_eq!(
+            encoded["duration"],
+            serde_json::json!({"secs": 0, "nanos": 0})
+        );
+        assert_eq!(
+            serde_json::from_value::<Message>(encoded).unwrap(),
+            measured
+        );
+
+        message.as_object_mut().unwrap().remove("duration_measured");
+        message["duration"] = serde_json::json!({"secs": 1, "nanos": 2});
+        let legacy: Message = serde_json::from_value(message).expect("legacy message");
+        let encoded = serde_json::to_value(&legacy).expect("serialize legacy message");
+        assert!(encoded.get("duration_measured").is_none());
+        assert_eq!(
+            encoded["duration"],
+            serde_json::json!({"secs": 1, "nanos": 2})
+        );
+    }
 }
 
 #[test]
@@ -120,6 +162,7 @@ fn tool_messages_round_trip_replay_metadata_and_legacy_defaults() {
             summary: vec![("path".to_string(), "README.md".to_string())],
             content_sections: vec![content_section.clone()],
             duration: std::time::Duration::from_millis(37),
+            duration_measured: false,
         },
     };
     let error = Message::ToolError {
@@ -128,6 +171,7 @@ fn tool_messages_round_trip_replay_metadata_and_legacy_defaults() {
         error: "denied".to_string(),
         display_error: None,
         duration: std::time::Duration::from_millis(11),
+        duration_measured: false,
         content_sections: vec![content_section],
     };
 
@@ -174,6 +218,7 @@ fn tool_messages_round_trip_replay_metadata_and_legacy_defaults() {
                 summary: vec![],
                 content_sections: vec![],
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
             },
         }
     );
@@ -193,6 +238,7 @@ fn tool_messages_round_trip_replay_metadata_and_legacy_defaults() {
             error: "old error".to_string(),
             display_error: None,
             duration: std::time::Duration::new(1, 2),
+            duration_measured: false,
             content_sections: vec![],
         }
     );

@@ -461,6 +461,7 @@ impl Store {
                     result,
                     sources,
                     origin,
+                    run_duration,
                     ..
                 } => {
                     if let Some(index) = starts.get(&id).copied() {
@@ -468,7 +469,8 @@ impl Store {
                         if run.call_id.is_nil() {
                             run.call_id = call_id;
                         }
-                        run.duration = elapsed_duration(&run.created_at, &completed_at);
+                        run.duration = run_duration
+                            .unwrap_or_else(|| elapsed_duration(&run.created_at, &completed_at));
                         run.completed_at = Some(completed_at);
                         run.status = Some(status);
                         run.result = result;

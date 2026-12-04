@@ -658,6 +658,19 @@ pub trait Provider: Send + Sync {
 /// is present it carries structured facts about the result (e.g. byte counts,
 /// match counts); `result_metadata_schema` describes each field that actually
 /// appears — types and descriptions — so the shape is always self-documenting.
+/// `duration_ms`, when present, measures elapsed monotonic time, not CPU time.
+/// For ordinary tools it runs from entry into the tool run future after approval
+/// until return or outer timeout, excluding approval and queue wait. For
+/// `clarify` it includes the wait from prompt dispatch through answer or
+/// cancellation. For `spawn_subagent` it measures synchronous admission only.
+/// A later subagent completion harness notice is not a tool-result envelope: its
+/// optional `run_duration_ms` measures the distinct AgentLoop run from start to
+/// return or, on parent stop, the earlier cancellation request just before the
+/// signal. It excludes queue
+/// wait, construction, UI draining, transcript writing and parent-side cleanup;
+/// it includes tool and user waits. The notice duration is also truncated to
+/// whole milliseconds and saturates at u64::MAX. Unknown durations are omitted,
+/// including for queued-only cancellations.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[schemars(title = "ToolResponseEnvelope")]
 pub struct ToolEnvelope {
@@ -666,6 +679,11 @@ pub struct ToolEnvelope {
     pub(crate) result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
+    /// Elapsed monotonic time truncated to whole milliseconds; omitted if unknown.
+    /// A measured sub-millisecond duration is zero. Values saturate at u64::MAX.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64", default)]
+    pub(crate) duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) result_metadata: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -673,12 +691,66 @@ pub struct ToolEnvelope {
 }
 
 impl ToolEnvelope {
+    pub(crate) fn from_result(
+        value: &crate::agent::ToolResult,
+        result_marker: Option<&str>,
+    ) -> Self {
+        Self::success(
+            result_marker.unwrap_or(&value.result),
+            value.result_metadata.as_ref(),
+            value.result_metadata_schema.as_ref(),
+            value.duration_measured.then_some(value.duration),
+        )
+    }
+
+    pub(crate) fn success(
+        result: &str,
+        result_metadata: Option<&serde_json::Value>,
+        result_metadata_schema: Option<&serde_json::Value>,
+        duration: Option<std::time::Duration>,
+    ) -> Self {
+        Self {
+            ok: true,
+            result: Some(result.to_string()),
+            error: None,
+            duration_ms: duration.map(duration_milliseconds),
+            result_metadata: result_metadata.cloned(),
+            result_metadata_schema: result_metadata_schema.cloned(),
+        }
+    }
+
+    pub(crate) fn from_error(message: &Message) -> Option<Self> {
+        let Message::ToolError {
+            error,
+            duration,
+            duration_measured,
+            ..
+        } = message
+        else {
+            return None;
+        };
+        Some(Self {
+            ok: false,
+            result: None,
+            error: Some(error.clone()),
+            duration_ms: duration_measured
+                .then_some(*duration)
+                .map(duration_milliseconds),
+            result_metadata: None,
+            result_metadata_schema: None,
+        })
+    }
+
     /// Serialize this envelope to a JSON string for a `role:"tool"` message's
     /// `content`. The struct only holds strings/bools, so serialization never
     /// fails.
     pub(crate) fn to_string_checked(&self) -> String {
         serde_json::to_string(self).expect("ToolEnvelope always serializes")
     }
+}
+
+fn duration_milliseconds(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -725,6 +797,35 @@ mod tests {
             order_reasoning_efforts(efforts(&["zeta", "high", "weird", "low"])),
             efforts(&["low", "high", "zeta", "weird"])
         );
+    }
+
+    #[test]
+    fn tool_protocol_schema_documents_duration_and_special_tool_boundaries() {
+        let prompt = &*crate::agent::TOOL_PROTOCOL_SYSTEM_PROMPT;
+        let schema = crate::agent::tools::tool_schema_for::<ToolEnvelope>();
+        let schema = serde_json::to_value(schema).unwrap();
+        let duration = &schema["properties"]["duration_ms"];
+        assert_eq!(duration["type"], "integer");
+        assert_eq!(duration["minimum"], 0);
+        assert!(!schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field == "duration_ms"));
+        let description = duration["description"].as_str().unwrap();
+        assert!(description.contains("truncated"));
+        assert!(description.contains("omitted"));
+        for term in [
+            "clarify",
+            "prompt dispatch",
+            "spawn_subagent",
+            "synchronous admission",
+            "run_duration_ms",
+            "cancellation request",
+            "queue",
+        ] {
+            assert!(prompt.contains(term), "missing {term}");
+        }
     }
 
     #[test]

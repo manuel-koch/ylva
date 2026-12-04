@@ -109,6 +109,7 @@ pub enum ToolCallState {
         content_sections: Vec<crate::agent::tools::Section>,
         summary: Vec<(String, String)>,
         duration: std::time::Duration,
+        duration_available: bool,
         title_arguments: Vec<(String, serde_json::Value)>,
     },
     /// Tool returned an error.
@@ -116,6 +117,7 @@ pub enum ToolCallState {
         error: String,
         title_arguments: Vec<(String, serde_json::Value)>,
         duration: std::time::Duration,
+        duration_available: bool,
         content_sections: Vec<crate::agent::tools::Section>,
     },
     /// Tool was killed (stream interrupted while tool was running).
@@ -391,10 +393,9 @@ pub struct SubagentConversation {
     pub info: SubagentRunInfo,
     /// Monotonic start of live execution; replayed runs use `recorded_duration`.
     pub started_at: Option<Instant>,
-    /// Monotonic finish of live execution, set on `SubagentDone`; freezes the
-    /// elapsed duration. `None` while running and for replayed runs.
+    /// UI receipt time of `SubagentDone`, used only for row ordering.
     pub finished_at: Option<Instant>,
-    /// Persisted run duration for replayed runs; `None` for live runs.
+    /// Canonical completed duration, or a legacy timestamp-derived replay value.
     pub recorded_duration: Option<Duration>,
     /// Terminal outcome reported by `SubagentDone` (or the persisted run
     /// status for replayed runs); `None` while running and for replayed runs

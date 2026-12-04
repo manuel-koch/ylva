@@ -27,6 +27,99 @@
 //! unit test in isolation.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Shared monotonic boundaries for one scheduler-admitted subagent loop.
+#[derive(Debug, Clone, Default)]
+pub struct SubagentRunTiming(Arc<Mutex<RunTimingState>>);
+
+#[derive(Debug, Default)]
+struct RunTimingState {
+    started_at: Option<Instant>,
+    duration: Option<Duration>,
+    terminal: bool,
+    finished_at: Option<Instant>,
+}
+
+impl SubagentRunTiming {
+    fn with_state<T>(&self, action: impl FnOnce(&mut RunTimingState) -> T) -> T {
+        action(
+            &mut self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    #[cfg(test)]
+    fn start_at(&self, now: Instant) {
+        self.with_state(|state| {
+            if !state.terminal {
+                state.started_at = Some(now);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn finish_at(&self, now: Instant) {
+        self.with_state(|state| Self::finish_state(state, now));
+    }
+
+    fn finish(&self) {
+        let completed_at = Instant::now();
+        self.with_state(|state| Self::finish_state(state, completed_at));
+    }
+
+    fn finish_state(state: &mut RunTimingState, now: Instant) {
+        if state.finished_at.is_none_or(|finished| now < finished) {
+            state.duration = state
+                .started_at
+                .filter(|started| *started <= now)
+                .map(|started| now.saturating_duration_since(started));
+            state.finished_at = Some(now);
+            state.terminal = true;
+        }
+    }
+
+    #[cfg(test)]
+    fn cancel_at(&self, now: Instant) {
+        self.finish_at(now);
+    }
+
+    fn cancel(&self, token: &CancellationToken) {
+        self.with_state(|state| Self::finish_state(state, Instant::now()));
+        token.cancel();
+    }
+
+    pub fn duration(&self) -> Option<Duration> {
+        self.with_state(|state| state.duration)
+    }
+
+    pub(crate) fn enter(&self) -> SubagentRunTimingGuard {
+        let started_at = Instant::now();
+        self.with_state(|state| {
+            if state
+                .finished_at
+                .is_none_or(|finished| started_at < finished)
+            {
+                state.started_at = Some(started_at);
+                state.duration = state
+                    .finished_at
+                    .map(|finished| finished.saturating_duration_since(started_at));
+            }
+        });
+        SubagentRunTimingGuard(self.clone())
+    }
+}
+
+pub(crate) struct SubagentRunTimingGuard(SubagentRunTiming);
+
+impl Drop for SubagentRunTimingGuard {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -59,6 +152,8 @@ pub struct SpawnRequest {
     /// Short (3-6 word) label summarising what the subagent is doing,
     /// shown as the second line of the drill-in conversation header.
     pub label: String,
+    /// Shared loop boundaries for this request.
+    pub run_timing: SubagentRunTiming,
 }
 
 /// Identifies whether a subagent outcome came from the subagent itself or was
@@ -98,6 +193,8 @@ pub struct FinishResult {
     pub result: Option<String>,
     pub error: Option<String>,
     pub sources: Vec<String>,
+    /// Monotonic loop duration, unavailable until the loop boundary is captured.
+    pub run_duration: Option<Duration>,
 }
 
 impl FinishResult {
@@ -116,7 +213,7 @@ impl FinishResult {
     /// correlate this terminal outcome and decide whether aggregation is
     /// complete.
     pub fn to_completion_json(&self, label: &str, outstanding_count: usize) -> serde_json::Value {
-        serde_json::json!({
+        let mut event = serde_json::json!({
             "event": "subagent_completed",
             "run_id": self.run_id.to_string(),
             "tool_call_id": self.call_id.to_string(),
@@ -127,7 +224,12 @@ impl FinishResult {
             "sources": self.sources,
             "outstanding_count": outstanding_count,
             "all_done": outstanding_count == 0,
-        })
+        });
+        if let Some(duration) = self.run_duration {
+            event["run_duration_ms"] =
+                serde_json::json!(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        }
+        event
     }
 
     /// Renders this outcome as tool-bubble content sections for the TUI:
@@ -234,11 +336,7 @@ struct RunningSubagent {
     call_id: Uuid,
     label: String,
     cancel: CancellationToken,
-    /// When this subagent actually started (i.e. when `start` ran, not when the
-    /// original `spawn` call was made — queued requests don't start the
-    /// clock until they're dequeued). Used to compute the elapsed duration
-    /// shown on the final `ToolDone` once the subagent finishes.
-    started_at: std::time::Instant,
+    run_timing: SubagentRunTiming,
     /// The subagent's own `AgentCommand` sender, used by `running_command_sender`
     /// to route `AgentCommand::ForSubagent` verdicts to it. `None` when the
     /// subagent failed to construct (see `SpawnOutcome::command_sender`).
@@ -255,6 +353,8 @@ pub struct CancelledSpawn {
     pub run_id: Uuid,
     pub call_id: Uuid,
     pub label: String,
+    pub run_duration: Option<Duration>,
+    pub admitted: bool,
 }
 
 /// Schedules and tracks concurrently running subagents, with an unbounded
@@ -345,17 +445,7 @@ impl SubagentManager {
         let Some(store) = &self.store else {
             return;
         };
-        store.record_subagent_result(
-            finish_result.run_id,
-            finish_result.call_id,
-            &finish_result.status,
-            finish_result
-                .result
-                .clone()
-                .or_else(|| finish_result.error.clone()),
-            finish_result.sources.clone(),
-            finish_result.origin,
-        );
+        store.record_subagent_finish(finish_result);
     }
 
     /// Whether at least one subagent is running.
@@ -367,19 +457,6 @@ impl SubagentManager {
     pub fn has_free_slot(&self) -> bool {
         self.max_concurrent_subagents
             .is_none_or(|limit| self.running.len() < limit)
-    }
-
-    /// Elapsed time since the running subagent identified by `run_id` actually
-    /// started (i.e. since `start`, not since the original `spawn` call —
-    /// time spent queued behind the cap doesn't count). Returns `None` if
-    /// `run_id` isn't a running subagent (e.g. it's stale, or it is still
-    /// queued). Used to report a real duration on the final `ToolDone` once
-    /// the subagent finishes, rather than a hardcoded zero.
-    pub fn running_duration(&self, run_id: Uuid) -> Option<std::time::Duration> {
-        self.running
-            .iter()
-            .find(|running| running.run_id == run_id)
-            .map(|running| running.started_at.elapsed())
     }
 
     /// Number of requests waiting behind the concurrency cap.
@@ -459,6 +536,7 @@ impl SubagentManager {
             briefing,
             agent_type,
             label,
+            run_timing: SubagentRunTiming::default(),
         };
         // Starting out of order is never allowed: a request may start directly
         // only when nothing is waiting ahead of it.
@@ -525,13 +603,14 @@ impl SubagentManager {
             );
         }
         let cancel = CancellationToken::new();
+        let run_timing = request.run_timing.clone();
         let outcome = (self.spawn_fn)(request, cancel.clone(), self.subagent_ui_tx.clone());
         self.running.push(RunningSubagent {
             run_id,
             call_id,
             label,
             cancel,
-            started_at: std::time::Instant::now(),
+            run_timing,
             command_sender: outcome.command_sender,
             handle: outcome.handle,
         });
@@ -580,23 +659,29 @@ impl SubagentManager {
         let mut cancelled = Vec::new();
         let mut handles = Vec::new();
         for running in self.running.drain(..) {
-            running.cancel.cancel();
-            handles.push(running.handle);
+            running.run_timing.cancel(&running.cancel);
+            handles.push((running.handle, running.run_timing.clone()));
             cancelled.push(CancelledSpawn {
                 run_id: running.run_id,
                 call_id: running.call_id,
                 label: running.label,
+                run_duration: running.run_timing.duration(),
+                admitted: true,
             });
         }
         cancelled.extend(self.queue.drain(..).map(|request| CancelledSpawn {
             run_id: request.run_id,
             call_id: request.call_id,
             label: request.label,
+            run_duration: None,
+            admitted: false,
         }));
-        for handle in handles {
+        for (index, (handle, timing)) in handles.into_iter().enumerate() {
             // A panicked subagent surfaces through its own finish path; here we
-            // only need the task to have stopped.
+            // only need the task to have stopped. A loop return timestamp may
+            // have been sampled before cancellation but published after it.
             let _ = handle.await;
+            cancelled[index].run_duration = timing.duration();
         }
         cancelled
     }
@@ -653,6 +738,78 @@ mod tests {
         )
     }
 
+    #[test]
+    fn run_timing_excludes_pre_start_and_freezes_at_first_terminal_boundary() {
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        let timing = SubagentRunTiming::default();
+        assert_eq!(timing.duration(), None, "no loop has started");
+        timing.start_at(start);
+        timing.finish_at(start + Duration::from_millis(12));
+        timing.cancel_at(start + Duration::from_millis(30));
+        assert_eq!(timing.duration(), Some(Duration::from_millis(12)));
+
+        let timing = SubagentRunTiming::default();
+        timing.start_at(start);
+        timing.cancel_at(start + Duration::from_millis(7));
+        timing.finish_at(start + Duration::from_millis(40));
+        assert_eq!(timing.duration(), Some(Duration::from_millis(7)));
+
+        // The loop sampled its return first, but published after cancellation.
+        let timing = SubagentRunTiming::default();
+        timing.start_at(start);
+        timing.cancel_at(start + Duration::from_millis(30));
+        timing.finish_at(start + Duration::from_millis(12));
+        assert_eq!(timing.duration(), Some(Duration::from_millis(12)));
+
+        let timing = SubagentRunTiming::default();
+        timing.cancel_at(start);
+        timing.start_at(start + Duration::from_millis(1));
+        timing.finish_at(start + Duration::from_millis(2));
+        assert_eq!(timing.duration(), None, "cancelled before loop entry");
+    }
+
+    #[test]
+    fn timing_guard_captures_panic_at_the_loop_boundary() {
+        let timing = SubagentRunTiming::default();
+        let observed = std::panic::catch_unwind({
+            let timing = timing.clone();
+            move || {
+                let _guard = timing.enter();
+                panic!("simulated loop panic");
+            }
+        });
+        assert!(observed.is_err());
+        assert!(timing.duration().is_some());
+    }
+
+    #[tokio::test]
+    async fn cancellation_returns_loop_duration_only_for_admitted_started_runs() {
+        let (ui_tx, _ui_rx) = mpsc::unbounded_channel();
+        let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+        let spawn: SpawnFn = Box::new(move |request, cancel, _| {
+            let started_tx = started_tx.clone();
+            SpawnOutcome {
+                command_sender: None,
+                handle: tokio::spawn(async move {
+                    let _guard = request.run_timing.enter();
+                    started_tx.send(()).unwrap();
+                    cancel.cancelled().await;
+                }),
+            }
+        });
+        let mut manager = SubagentManager::new(ui_tx, spawn, Some(1));
+        let running = spawn_task(&mut manager, "running").run_id();
+        started_rx.recv().await.unwrap();
+        let queued = spawn_task(&mut manager, "queued").run_id();
+        let cancelled = manager.cancel_all().await;
+        assert_eq!(cancelled[0].run_id, running);
+        assert!(cancelled[0].run_duration.is_some());
+        assert_eq!(cancelled[1].run_id, queued);
+        assert_eq!(cancelled[1].run_duration, None);
+    }
+
     #[tokio::test]
     async fn spawn_starts_immediately_when_idle() {
         let (mut manager, calls) = test_manager();
@@ -697,6 +854,7 @@ mod tests {
             panic!("expected the spawn to start immediately")
         };
         manager.record_subagent_result(&FinishResult {
+            run_duration: None,
             run_id,
             call_id,
             origin: FinishResultOrigin::Agent,
@@ -762,6 +920,7 @@ mod tests {
     async fn a_manager_without_a_store_records_nothing_and_still_spawns() {
         let (mut manager, calls) = test_manager();
         manager.record_subagent_result(&FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Agent,
@@ -868,45 +1027,6 @@ mod tests {
             manager.is_running(),
             "a mismatched run_id must not clear the running subagent"
         );
-    }
-
-    #[tokio::test]
-    async fn running_duration_returns_elapsed_time_for_the_current_run_id() {
-        let (mut manager, _calls) = test_manager();
-        let SpawnStatus::Started(run_id) = manager.spawn(
-            "task".to_string(),
-            None,
-            "default".to_string(),
-            "label".to_string(),
-            Uuid::new_v4(),
-        ) else {
-            panic!("expected the spawn to start immediately")
-        };
-
-        let duration = manager
-            .running_duration(run_id)
-            .expect("running subagent's duration should be available");
-        assert!(duration >= std::time::Duration::ZERO);
-    }
-
-    #[tokio::test]
-    async fn running_duration_is_none_for_a_stale_or_mismatched_run_id() {
-        let (mut manager, _calls) = test_manager();
-        manager.spawn(
-            "task".to_string(),
-            None,
-            "default".to_string(),
-            "label".to_string(),
-            Uuid::new_v4(),
-        );
-
-        assert_eq!(manager.running_duration(Uuid::new_v4()), None);
-    }
-
-    #[tokio::test]
-    async fn running_duration_is_none_when_no_subagent_is_running() {
-        let (manager, _calls) = test_manager();
-        assert_eq!(manager.running_duration(Uuid::new_v4()), None);
     }
 
     #[tokio::test]
@@ -1257,6 +1377,7 @@ mod tests {
     #[test]
     fn finish_result_to_json_carries_all_fields() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Agent,
@@ -1277,6 +1398,7 @@ mod tests {
         let run_id = Uuid::new_v4();
         let call_id = Uuid::new_v4();
         let result = FinishResult {
+            run_duration: None,
             run_id,
             call_id,
             origin: FinishResultOrigin::Agent,
@@ -1289,6 +1411,7 @@ mod tests {
         let json = result.to_completion_json("Inspect files", 2);
 
         assert_eq!(json["event"], "subagent_completed");
+        assert!(json.get("run_duration_ms").is_none());
         assert_eq!(json["run_id"], run_id.to_string());
         assert_eq!(json["tool_call_id"], call_id.to_string());
         assert_eq!(json["label"], "Inspect files");
@@ -1297,6 +1420,26 @@ mod tests {
         assert_eq!(json["sources"], serde_json::json!(["a.txt"]));
         assert_eq!(json["outstanding_count"], 2);
         assert_eq!(json["all_done"], false);
+    }
+
+    #[test]
+    fn completion_notice_preserves_measured_zero_and_truncates_milliseconds() {
+        let result = FinishResult {
+            run_id: Uuid::new_v4(),
+            call_id: Uuid::new_v4(),
+            origin: FinishResultOrigin::Runtime,
+            status: "success".to_string(),
+            result: None,
+            error: None,
+            sources: vec![],
+            run_duration: Some(Duration::from_micros(999)),
+        };
+        assert_eq!(result.to_completion_json("test", 0)["run_duration_ms"], 0);
+        let result = FinishResult {
+            run_duration: Some(Duration::from_micros(1_999)),
+            ..result
+        };
+        assert_eq!(result.to_completion_json("test", 0)["run_duration_ms"], 1);
     }
 
     fn content_section_text(section: &crate::agent::tools::Section) -> (&str, &str, &str) {
@@ -1313,6 +1456,7 @@ mod tests {
     #[test]
     fn content_sections_renders_success_result_as_markdown() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Agent,
@@ -1332,6 +1476,7 @@ mod tests {
     #[test]
     fn content_sections_renders_unstructured_result_as_markdown() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Runtime,
@@ -1350,6 +1495,7 @@ mod tests {
     #[test]
     fn content_sections_renders_failure_error_as_plain_text_instead_of_markdown() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Runtime,
@@ -1372,6 +1518,7 @@ mod tests {
     #[test]
     fn content_sections_renders_agent_reported_failure_as_markdown() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Agent,
@@ -1388,6 +1535,7 @@ mod tests {
     #[test]
     fn content_sections_appends_sources_as_bullet_list() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Agent,
@@ -1408,6 +1556,7 @@ mod tests {
     #[test]
     fn content_sections_empty_when_no_result_error_or_sources() {
         let result = FinishResult {
+            run_duration: None,
             run_id: Uuid::new_v4(),
             call_id: Uuid::new_v4(),
             origin: FinishResultOrigin::Agent,

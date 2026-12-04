@@ -217,6 +217,8 @@ pub enum DomainEvent {
         result_section: ResultSection,
         summary: Vec<(String, String)>,
         duration: std::time::Duration,
+        /// Whether the displayed duration is available (including measured zero).
+        duration_available: bool,
         content_sections: Vec<crate::agent::tools::Section>,
         /// See `DomainEvent::ToolPending::run_id`.
         run_id: Option<Uuid>,
@@ -283,6 +285,7 @@ pub enum DomainEvent {
         run_id: Uuid,
         status: String,
         result: Option<String>,
+        run_duration: Option<std::time::Duration>,
     },
     /// `DOUBLE_CLICK_WINDOW` elapsed after a single click on a bubble's
     /// title row without a confirming second click arriving — applies the

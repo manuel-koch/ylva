@@ -1284,6 +1284,7 @@ async fn run_cli_waits_for_spawned_subagent_before_ending_conversation() {
                 _ = tokio::time::sleep(Duration::from_millis(50)) => {
                     let _ = finish_tx
                         .send(FinishResult {
+                            run_duration: None,
                             run_id: request.run_id,
                             call_id: request.call_id,
                             origin: ylva::subagent_manager::FinishResultOrigin::Agent,

@@ -198,6 +198,12 @@ that produced output (e.g. `bash`), it ends with `Output:` and that output.
 so a failed call looks the same as in the live conversation. Lines without
 `display_error` (older builds, or errors without output) display `error`.
 
+Tool results and errors retain their UI `duration` and a `duration_measured`
+provenance marker. A true marker makes even zero a measurement; a missing or
+false marker means unknown for model-facing envelopes. Older records therefore
+never gain a fabricated model-facing duration. Model projections and clones
+retain the canonical duration and provenance.
+
 ### `agent_type_changed`
 
 Ylva writes it when you resume a session with `--agent <type>` and that type
@@ -236,6 +242,14 @@ with `agent_finish`, and `runtime` when Ylva produced the outcome itself. Both
 events name the parent in `parent_session`. Ylva saves the subagent's own
 transcript separately when it finishes, and that file names its parent too. You
 can follow the link from either file.
+
+A result's `run_duration` stores the monotonic loop duration as a duration
+object, including measured zero. Explicit `null` means unavailable; an absent
+field identifies an older record. Only those older records may use the start and
+completion timestamps as a display-only estimate. A parent stop records a
+cancelled result for every scheduler-admitted run, even if its loop never began;
+a queued-only cancellation gets no synthetic lifecycle pair. Cloning preserves
+these distinctions. Orphaned runs have no measured completion duration.
 
 ### `compaction`
 

@@ -45,6 +45,7 @@ fn completed_render_fixture(content: String) -> ChatEntry {
         name: "read".into(),
         collapsed: false,
         state: Box::new(ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             title_arguments: vec![(
                 "path".into(),
@@ -232,6 +233,7 @@ fn large_completed_result_warm_render_reuses_selection_storage() {
         id: uuid::Uuid::new_v4(),
         name: "read".into(),
         state: Box::new(ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             content_sections: vec![crate::agent::tools::Section::Content(
                 crate::agent::tools::ContentSection {
@@ -314,6 +316,7 @@ fn subagent_header_live_chrome_and_background_updates_reuse_large_bodies() {
     present_render_event(
         &mut state,
         DomainEvent::SubagentDone {
+            run_duration: None,
             run_id,
             status: "success".into(),
             result: None,

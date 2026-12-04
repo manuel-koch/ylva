@@ -202,6 +202,13 @@ impl RunState {
 
 impl AgentLoop {
     pub fn run(&mut self) -> tokio::task::JoinHandle<anyhow::Result<Context>> {
+        self.run_with_timing(None)
+    }
+
+    pub(crate) fn run_with_timing(
+        &mut self,
+        run_timing: Option<crate::subagent_manager::SubagentRunTiming>,
+    ) -> tokio::task::JoinHandle<anyhow::Result<Context>> {
         let engine = self.engine.clone();
         let registry = self.registry.clone();
         let ui_tx = self.ui_tx.clone();
@@ -258,6 +265,7 @@ impl AgentLoop {
             .unwrap_or_else(|| parent_span.clone());
 
         tokio::spawn(async move {
+            let _run_timing_guard = run_timing.as_ref().map(|timing| timing.enter());
             let mut context = match system_prompt.as_ref() {
                 Some(system_prompt) => Context::with_system_prompt(system_prompt.render()),
                 None => Context::new(),
@@ -565,6 +573,13 @@ impl AgentLoop {
                                             }
                                         }
                 cmd = cmd_rx.recv() => {
+                if matches!(cmd, Some(AgentCommand::Stop { .. })) {
+                    if let Some(subagent_rx) = subagent_ui_rx.as_mut() {
+                        while let Ok(update) = subagent_rx.try_recv() {
+                            state.forward_subagent_update(update).instrument(session_span.clone()).await;
+                        }
+                    }
+                }
                 match state.handle_command(cmd).instrument(session_span.clone()).await {
                 LoopControl::PollAgain => continue,
                 LoopControl::Finished => return Ok(state.into_final_context()),

@@ -52,6 +52,7 @@ fn tool_result(id: Uuid) -> Message {
             summary: vec![],
             content_sections: vec![],
             duration: Duration::ZERO,
+            duration_measured: false,
         },
     }
 }

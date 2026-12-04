@@ -76,16 +76,31 @@ impl Store {
         sources: Vec<String>,
         origin: FinishResultOrigin,
     ) {
-        self.record_event(StoreEvent::SubagentResult {
-            version: EVENT_VERSION,
-            completed_at: now_timestamp(),
-            id: run_id,
-            parent_session: self.inner.session_id,
+        self.record_subagent_finish(&crate::subagent_manager::FinishResult {
+            run_id,
             call_id,
             status: status.to_string(),
             result,
+            error: None,
             sources,
             origin,
+            run_duration: None,
+        });
+    }
+
+    /// Enqueue a canonical outcome, retaining measured-duration availability.
+    pub(crate) fn record_subagent_finish(&self, finish: &crate::subagent_manager::FinishResult) {
+        self.record_event(StoreEvent::SubagentResult {
+            run_duration: Some(finish.run_duration),
+            version: EVENT_VERSION,
+            completed_at: now_timestamp(),
+            id: finish.run_id,
+            parent_session: self.inner.session_id,
+            call_id: finish.call_id,
+            status: finish.status.clone(),
+            result: finish.result.clone().or_else(|| finish.error.clone()),
+            sources: finish.sources.clone(),
+            origin: finish.origin,
         });
     }
 

@@ -103,6 +103,7 @@ fn an_orphaned_tool_call_only_allows_a_boundary_after_its_synthetic_result() {
             error: "Tool call did not complete before the session ended.".to_string(),
             display_error: None,
             duration: Duration::ZERO,
+            duration_measured: false,
             content_sections: vec![],
         },
         user("next turn"),
@@ -173,6 +174,33 @@ fn oversized_subagent_report_projection_is_marked_and_bounded() {
     assert!(
         matches!(message, Message::User { content, .. } if content == "verbose subagent report ".repeat(200))
     );
+}
+
+#[test]
+fn bounded_subagent_notices_preserve_structured_run_timing() {
+    for prefix in [
+        "Subagent completion event;",
+        "Subagent completion event for `spawn_subagent`;",
+    ] {
+        let event = serde_json::json!({"event":"subagent_completed", "run_duration_ms": 0, "status":"cancelled", "result":"verbose ".repeat(3000), "error": null});
+        let message = Message::User {
+            content: format!("{prefix}\n{event}\nfinished"),
+            kind: UserMessageKind::ImplicitToolNote,
+        };
+        let projected =
+            recovery::project_body(crate::llm::TokenEstimator::Tiktoken, &message, 300).unwrap();
+        let Message::User { content, .. } = projected else {
+            panic!("expected notice")
+        };
+        let json = content
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .expect("structured event survives clipping");
+        let clipped: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(clipped["run_duration_ms"], 0);
+        assert_eq!(clipped["status"], "cancelled");
+        assert_eq!(clipped["result_reduced"], true);
+    }
 }
 
 #[test]

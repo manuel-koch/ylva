@@ -79,6 +79,108 @@ fn render_app_state_buffer(state: &mut AppState) -> Buffer {
     terminal.backend().buffer().clone()
 }
 
+#[test]
+fn ordinary_terminal_duration_availability_and_rendering_survive_serialization() {
+    for (is_error, duration_available, duration) in [
+        (false, true, Duration::ZERO),
+        (false, false, Duration::from_secs(3)),
+        (true, true, Duration::ZERO),
+        (true, false, Duration::from_secs(3)),
+    ] {
+        let id = Uuid::new_v4();
+        let call = ToolCallRequest {
+            id,
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+            persisted_title_arguments: vec![],
+        };
+        let mut live = AppState::new();
+        update(
+            &mut live,
+            TuiEvent::Domain(DomainEvent::ToolStart {
+                id,
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+                content_sections: vec![],
+                title_arguments: vec![],
+                run_id: None,
+            }),
+            &empty_textarea(),
+        );
+        let outcome = if is_error {
+            live.apply_tool_error(
+                id,
+                "failed".into(),
+                duration,
+                duration_available,
+                vec![],
+                None,
+            );
+            Message::ToolError {
+                id,
+                name: "read".into(),
+                error: "failed".into(),
+                display_error: None,
+                duration,
+                duration_measured: duration_available,
+                content_sections: vec![],
+            }
+        } else {
+            update(
+                &mut live,
+                TuiEvent::Domain(DomainEvent::ToolDone {
+                    id,
+                    name: "read".into(),
+                    result_section: ResultSection::plain("ok"),
+                    summary: vec![],
+                    duration,
+                    duration_available,
+                    content_sections: vec![],
+                    run_id: None,
+                }),
+                &empty_textarea(),
+            );
+            Message::ToolResult {
+                value: ToolResult {
+                    id,
+                    name: "read".into(),
+                    result: "ok".into(),
+                    attachments: vec![],
+                    result_section_id: None,
+                    result_metadata: None,
+                    result_metadata_schema: None,
+                    summary: vec![],
+                    content_sections: vec![],
+                    duration,
+                    duration_measured: duration_available,
+                },
+            }
+        };
+        let messages = [
+            Message::Assistant {
+                content: String::new(),
+                status: AssistantStatus::Complete,
+                tool_calls: vec![call],
+            },
+            outcome,
+        ]
+        .into_iter()
+        .map(|message| {
+            serde_json::from_str::<Message>(&serde_json::to_string(&message).unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
+        let mut replayed = AppState::new();
+        replayed.replay_messages(&messages, &[], None, &[]);
+        live.mode = TuiMode::Idle;
+        replayed.mode = TuiMode::Idle;
+        assert_eq!(live.chat_entries, replayed.chat_entries);
+        assert_eq!(
+            render_app_state_buffer(&mut live),
+            render_app_state_buffer(&mut replayed)
+        );
+    }
+}
+
 fn assert_tool_bubble_roundtrip(case: ToolBubbleRoundtripCase) {
     assert_tool_bubble_roundtrip_with_subagent_runs(case, &[]);
 }
@@ -106,6 +208,29 @@ fn assert_tool_bubble_roundtrip_with_subagent_runs(
         }),
         &empty_textarea(),
     );
+    for run in subagent_runs {
+        update(
+            &mut live_state,
+            TuiEvent::Domain(DomainEvent::SubagentStarted {
+                run_id: run.run_id,
+                call_id: run.call_id,
+                agent_type: run.agent_type.clone(),
+                task: run.task.clone(),
+                label: run.label.clone(),
+            }),
+            &empty_textarea(),
+        );
+        update(
+            &mut live_state,
+            TuiEvent::Domain(DomainEvent::SubagentDone {
+                run_id: run.run_id,
+                status: run.status.clone().unwrap_or_default(),
+                result: run.result.clone(),
+                run_duration: run.duration,
+            }),
+            &empty_textarea(),
+        );
+    }
     update(
         &mut live_state,
         TuiEvent::Domain(DomainEvent::ToolDone {
@@ -114,6 +239,9 @@ fn assert_tool_bubble_roundtrip_with_subagent_runs(
             result_section: case.result_section.clone(),
             summary: case.summary.clone(),
             duration: case.duration,
+            duration_available: subagent_runs
+                .first()
+                .is_none_or(|run| run.duration.is_some()),
             content_sections: case.content_sections.clone(),
             run_id: None,
         }),
@@ -143,6 +271,7 @@ fn assert_tool_bubble_roundtrip_with_subagent_runs(
                 summary: case.summary.clone(),
                 content_sections: persisted_content_sections,
                 duration: case.duration,
+                duration_measured: true,
             },
         },
     ];
@@ -155,19 +284,23 @@ fn assert_tool_bubble_roundtrip_with_subagent_runs(
         .collect::<Vec<_>>();
     let mut replayed_state = AppState::new();
     replayed_state.replay_messages(&replayed_messages, subagent_runs, None, &[]);
-    let replayed_entries = replayed_state.chat_entries.clone();
 
     // Keep the surrounding frame identical so this compares the actual
     // tool-bubble rendering rather than unrelated live/resumed mode chrome.
     live_state.mode = TuiMode::Idle;
     replayed_state.mode = TuiMode::Idle;
+    if !subagent_runs.is_empty() {
+        live_state.toggle_tool_bubble_collapsed(case.tool_id);
+        replayed_state.toggle_tool_bubble_collapsed(case.tool_id);
+    }
     // Replayed runs add the footer's agents hint, which is not bubble rendering.
     replayed_state.subagent_conversations.clear();
+    live_state.subagent_conversations.clear();
     let live_buffer = render_app_state_buffer(&mut live_state);
     let replayed_buffer = render_app_state_buffer(&mut replayed_state);
 
     assert_eq!(
-        live_state.chat_entries, replayed_entries,
+        live_state.chat_entries, replayed_state.chat_entries,
         "{} tool bubble must have the same reducer state before and after resume",
         case.tool_name
     );
@@ -198,6 +331,7 @@ fn assert_tool_error_bubble_roundtrip(case: ToolErrorBubbleRoundtripCase) {
         case.tool_id,
         case.error.clone(),
         case.duration,
+        true,
         case.content_sections.clone(),
         None,
     );
@@ -219,6 +353,7 @@ fn assert_tool_error_bubble_roundtrip(case: ToolErrorBubbleRoundtripCase) {
             error: case.error,
             display_error: None,
             duration: case.duration,
+            duration_measured: true,
             content_sections: case.content_sections,
         },
     ];
@@ -562,6 +697,7 @@ fn live_multiline_clarify_fixture_matches_after_resume() {
             },
             summary: vec![],
             duration,
+            duration_available: true,
             content_sections: content_sections.clone(),
             run_id: None,
         }),
@@ -602,6 +738,7 @@ fn live_multiline_clarify_fixture_matches_after_resume() {
                 summary: vec![],
                 content_sections,
                 duration,
+                duration_measured: true,
             },
         },
     ];
@@ -742,6 +879,347 @@ fn live_spawn_subagent_tool_bubble_matches_serialized_and_replayed_bubble() {
     );
 }
 
+fn assert_cancelled_subagent_bubble_roundtrip(duration: Option<Duration>) {
+    let run_id = Uuid::new_v4();
+    let call_id = Uuid::new_v4();
+    let task = "Inspect the example";
+    let task_section = Section::Content(ContentSection {
+        label: Some("Task".to_string()),
+        content: task.to_string(),
+        file_extension: Some("md".to_string()),
+        line_number_offset: None,
+    });
+    let output_section = Section::Content(ContentSection {
+        label: Some("Output".to_string()),
+        content: "Cancelled: the parent agent stopped before the subagent finished.".to_string(),
+        file_extension: Some("md".to_string()),
+        line_number_offset: None,
+    });
+    assert_tool_bubble_roundtrip_with_subagent_runs(
+        ToolBubbleRoundtripCase {
+            tool_id: call_id,
+            tool_name: "spawn_subagent".to_string(),
+            arguments: serde_json::json!({"label": "Inspect example", "task": task}),
+            initial_content_sections: vec![task_section.clone()],
+            title_arguments: vec![("label".to_string(), serde_json::json!("Inspect example"))],
+            result: serde_json::json!({"status": "running", "run_id": run_id}).to_string(),
+            result_metadata: None,
+            result_metadata_schema: None,
+            result_section: ResultSection::plain(""),
+            summary: vec![("status".to_string(), "cancelled".to_string())],
+            content_sections: vec![task_section, output_section],
+            duration: duration.unwrap_or_default(),
+        },
+        &[ylva::store::SubagentRunRecord {
+            run_id,
+            call_id,
+            parent_session: Uuid::new_v4(),
+            agent_type: "default".to_string(),
+            task: task.to_string(),
+            label: "Inspect example".to_string(),
+            created_at: "2026-01-01T00:00:00.000Z".to_string(),
+            completed_at: Some("2026-01-01T00:00:00.091Z".to_string()),
+            status: Some("cancelled".to_string()),
+            result: Some("The parent agent stopped before the subagent finished.".to_string()),
+            sources: vec![],
+            origin: ylva::subagent_manager::FinishResultOrigin::Runtime,
+            duration,
+            tool_call_count: None,
+        }],
+    );
+}
+
+#[tokio::test]
+async fn cancelled_subagent_live_and_persisted_bubbles_agree() {
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+    use ylva::subagent_manager::{SpawnFn, SpawnOutcome, SubagentManager};
+    use ylva::{
+        AgentCommand, AgentLoop, DeltaChunk, EngineImpl, MockEvent, MockProvider, UiUpdate,
+    };
+
+    struct SpawnOnceProvider(std::sync::atomic::AtomicBool);
+
+    impl ylva::Provider for SpawnOnceProvider {
+        fn name(&self) -> &str {
+            "spawn-once"
+        }
+
+        fn list_models(
+            &self,
+        ) -> futures::future::BoxFuture<'_, anyhow::Result<Vec<ylva::ModelInfo>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn chat<'a>(
+            &'a self,
+            messages: Vec<Message>,
+            tools: Vec<ylva::ToolSchema>,
+            cancel: tokio_util::sync::CancellationToken,
+        ) -> futures::future::BoxFuture<'a, anyhow::Result<mpsc::Receiver<ylva::StreamEvent>>>
+        {
+            let first_request = !self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let script = if first_request {
+                vec![MockEvent::Delta(DeltaChunk {
+                    tool_call_index: 0,
+                    tool_call_id: None,
+                    function_name: Some("spawn_subagent".to_string()),
+                    arguments_fragment: Some(serde_json::json!({"label": "Inspect example", "task": "Inspect the example"}).to_string()),
+                })]
+            } else {
+                vec![MockEvent::Text("working".to_string())]
+            };
+            Box::pin(async move {
+                MockProvider::with_script(script, Duration::ZERO)
+                    .chat(messages, tools, cancel)
+                    .await
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let store = ylva::Store::create(
+        directory.path(),
+        directory.path(),
+        Uuid::new_v4(),
+        "mock",
+        "model",
+        None,
+    )
+    .expect("session store");
+    let mut registry = ylva::ToolRegistry::new();
+    registry.register(Arc::new(
+        ylva::agent::tools::spawn_subagent::SpawnSubagentTool::new(true),
+    ));
+    let provider = SpawnOnceProvider(std::sync::atomic::AtomicBool::new(false));
+    let (release_subagent_sender, release_subagent_receiver) = tokio::sync::oneshot::channel();
+    let release_subagent = Arc::new(std::sync::Mutex::new(Some(release_subagent_receiver)));
+    let (mut agent, mut updates) = AgentLoop::new(
+        Arc::new(EngineImpl::new(
+            Arc::new(provider),
+            super::common::test_engine_config(),
+        )),
+        Arc::new(registry),
+    );
+    let (_finish_sender, finish_receiver) = mpsc::unbounded_channel();
+    let (subagent_sender, subagent_receiver) = mpsc::unbounded_channel();
+    let spawn: SpawnFn = Box::new(move |_request, cancel, _sender| {
+        let release = release_subagent.lock().unwrap().take();
+        SpawnOutcome {
+            command_sender: None,
+            handle: tokio::spawn(async move {
+                cancel.cancelled().await;
+                if let Some(release) = release {
+                    let _ = release.await;
+                }
+            }),
+        }
+    });
+    let manager = SubagentManager::new(subagent_sender, spawn, Some(1)).with_store(store.clone());
+    agent = agent
+        .with_subagent_manager(manager, finish_receiver, subagent_receiver)
+        .with_store(store.clone());
+    agent
+        .send_command(AgentCommand::Prompt("Delegate".into()))
+        .await;
+    let handle = agent.run();
+    let mut tool_start = None;
+    let mut subagent_start = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while tool_start.is_none() || subagent_start.is_none() {
+            match updates.recv().await.expect("agent update") {
+                update @ UiUpdate::ToolStart { .. } => tool_start = Some(update),
+                update @ UiUpdate::SubagentStarted { .. } => subagent_start = Some(update),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("subagent started");
+    agent
+        .send_command(AgentCommand::Stop {
+            reason: String::new(),
+        })
+        .await;
+    release_subagent_sender
+        .send(())
+        .expect("release cancelled subagent");
+    let mut subagent_done = None;
+    let mut tool_done = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while subagent_done.is_none() || tool_done.is_none() {
+            match updates.recv().await.expect("cancellation update") {
+                update @ UiUpdate::SubagentDone { .. } => subagent_done = Some(update),
+                update @ UiUpdate::ToolDone { .. } => tool_done = Some(update),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("subagent cancellation completed");
+    drop(agent);
+    let context = tokio::time::timeout(Duration::from_secs(10), handle)
+        .await
+        .expect("agent stopped")
+        .expect("agent task joined")
+        .expect("final context");
+    assert!(context.messages().iter().any(|message| matches!(
+        message,
+        Message::User { content, kind: ylva::UserMessageKind::ImplicitToolNote }
+            if content.contains("\"status\":\"cancelled\"")
+                && content.contains("\"error\":\"The parent agent stopped before the subagent finished.\"")
+    )));
+    store.flush().await;
+    let messages = ylva::Store::read_messages(store.path()).expect("stored transcript");
+    let runs = ylva::Store::read_subagent_runs(store.path()).expect("stored subagent run");
+    assert_eq!(runs.len(), 1);
+    let UiUpdate::ToolStart {
+        id,
+        name,
+        arguments,
+        content_sections,
+        title_arguments,
+        run_id,
+    } = tool_start.unwrap()
+    else {
+        panic!("tool start")
+    };
+    let persisted_run = runs
+        .iter()
+        .find(|run| run.call_id == id)
+        .expect("cancelled subagent run");
+    assert_eq!(persisted_run.status.as_deref(), Some("cancelled"));
+    assert_eq!(persisted_run.duration, None);
+    assert_eq!(
+        persisted_run.result.as_deref(),
+        Some("Cancelled: the parent agent stopped before the subagent finished.")
+    );
+    let mut live = AppState::new();
+    live.mode = TuiMode::Streaming;
+    update(
+        &mut live,
+        TuiEvent::Domain(DomainEvent::ToolStart {
+            id,
+            name,
+            arguments,
+            content_sections,
+            title_arguments,
+            run_id,
+        }),
+        &empty_textarea(),
+    );
+    let UiUpdate::SubagentStarted {
+        run_id,
+        call_id,
+        agent_type,
+        task,
+        label,
+    } = subagent_start.unwrap()
+    else {
+        panic!("subagent start")
+    };
+    update(
+        &mut live,
+        TuiEvent::Domain(DomainEvent::SubagentStarted {
+            run_id,
+            call_id,
+            agent_type,
+            task,
+            label,
+        }),
+        &empty_textarea(),
+    );
+    let UiUpdate::SubagentDone {
+        run_id,
+        status,
+        result,
+        run_duration,
+    } = subagent_done.unwrap()
+    else {
+        panic!("subagent done")
+    };
+    update(
+        &mut live,
+        TuiEvent::Domain(DomainEvent::SubagentDone {
+            run_id,
+            status,
+            result,
+            run_duration,
+        }),
+        &empty_textarea(),
+    );
+    let UiUpdate::ToolDone {
+        id,
+        name,
+        result_section,
+        summary,
+        duration,
+        duration_available,
+        content_sections,
+        run_id,
+    } = tool_done.unwrap()
+    else {
+        panic!("tool done")
+    };
+    update(
+        &mut live,
+        TuiEvent::Domain(DomainEvent::ToolDone {
+            id,
+            name,
+            result_section,
+            summary,
+            duration,
+            duration_available,
+            content_sections,
+            run_id,
+        }),
+        &empty_textarea(),
+    );
+    let mut replayed = AppState::new();
+    replayed.replay_messages(&messages, &runs, None, &[]);
+    live.mode = TuiMode::Idle;
+    replayed.mode = TuiMode::Idle;
+    live.toggle_tool_bubble_collapsed(id);
+    replayed.toggle_tool_bubble_collapsed(id);
+    let cancelled_bubble = |state: &AppState| {
+        state.chat_entries.iter().find(|entry| {
+            matches!(entry, ylva::ChatEntry::ToolBubble { id: bubble_id, .. } if *bubble_id == id)
+        }).cloned()
+    };
+    assert!(cancelled_bubble(&live).is_some());
+    assert_eq!(cancelled_bubble(&live), cancelled_bubble(&replayed));
+    assert_eq!(
+        live.subagent_conversations[&persisted_run.run_id].outcome,
+        Some(ylva::tui_reducer_state::SubagentOutcome::Cancelled)
+    );
+    assert_eq!(
+        replayed.subagent_conversations[&persisted_run.run_id].outcome,
+        Some(ylva::tui_reducer_state::SubagentOutcome::Cancelled)
+    );
+    live.subagent_conversations.clear();
+    replayed.subagent_conversations.clear();
+    replayed.chat_entries.retain(|entry| matches!(entry, ylva::ChatEntry::ToolBubble { id: bubble_id, .. } if *bubble_id == id));
+    assert_eq!(
+        render_app_state_buffer(&mut live),
+        render_app_state_buffer(&mut replayed)
+    );
+}
+
+#[test]
+fn cancelled_subagent_bubble_with_unknown_duration_matches_replay() {
+    assert_cancelled_subagent_bubble_roundtrip(None);
+}
+
+#[test]
+fn cancelled_subagent_bubble_with_measured_duration_matches_replay() {
+    assert_cancelled_subagent_bubble_roundtrip(Some(Duration::from_millis(91)));
+}
+
+#[test]
+fn cancelled_subagent_bubble_with_measured_zero_matches_replay() {
+    assert_cancelled_subagent_bubble_roundtrip(Some(Duration::ZERO));
+}
+
 #[test]
 fn resumed_failed_tool_bubble_shows_header_without_persisted_output() {
     let tool_id = Uuid::new_v4();
@@ -763,6 +1241,7 @@ fn resumed_failed_tool_bubble_shows_header_without_persisted_output() {
             error: format!("{header}\n\nOutput:\nsome output"),
             display_error: Some(header.into()),
             duration: Duration::ZERO,
+            duration_measured: false,
             content_sections: vec![],
         },
     ];

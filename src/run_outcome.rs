@@ -161,6 +161,7 @@ mod tests {
     fn tool_results_never_set_the_outcome() {
         let mut outcome = RunOutcome::default();
         outcome.record_update(&UiUpdate::ToolError {
+            duration_available: true,
             id: Uuid::nil(),
             error: "bash exited with status 1".into(),
             duration: std::time::Duration::ZERO,

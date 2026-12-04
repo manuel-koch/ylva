@@ -86,6 +86,7 @@ pub(super) async fn resolve_skipped_tool_call(
         None,
         false,
         std::time::Duration::ZERO,
+        false,
         content_sections.clone(),
     );
     context.limit_last_model_message(ERROR_RESPONSE_FRAMING_TOKENS);
@@ -454,6 +455,7 @@ pub(super) async fn advance_tool_queue(
                             None,
                             false,
                             std::time::Duration::ZERO,
+                            false,
                             content_sections.clone(),
                         );
                         let _ = ui_tx
@@ -672,6 +674,7 @@ pub(super) async fn admit_tool_batch(
             None,
             false,
             std::time::Duration::ZERO,
+            false,
             vec![],
         );
         let _ = ui_tx
@@ -679,6 +682,7 @@ pub(super) async fn admit_tool_batch(
                 id,
                 error,
                 duration: std::time::Duration::ZERO,
+                duration_available: false,
                 content_sections: vec![],
                 run_id: own_run_id,
             })

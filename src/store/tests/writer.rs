@@ -40,6 +40,7 @@ fn completed_subagent_messages(arguments: serde_json::Value) -> Vec<Message> {
                 summary: Vec::new(),
                 content_sections: Vec::new(),
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
             },
         },
     ]
@@ -140,6 +141,7 @@ async fn incomplete_or_invalid_finish_calls_do_not_make_subagent_titles_ready() 
             error: "Finish execution failed.".into(),
             display_error: None,
             duration: std::time::Duration::ZERO,
+            duration_measured: false,
             content_sections: Vec::new(),
         };
     }

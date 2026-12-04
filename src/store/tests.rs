@@ -90,6 +90,7 @@ async fn read_subagent_runs_recovers_tool_call_counts_from_run_transcripts() {
             summary: vec![],
             content_sections: vec![],
             duration: std::time::Duration::ZERO,
+            duration_measured: false,
         },
     });
     subagent_store.record_message(&Message::ToolError {
@@ -98,6 +99,7 @@ async fn read_subagent_runs_recovers_tool_call_counts_from_run_transcripts() {
         error: "boom".to_string(),
         display_error: None,
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
         content_sections: vec![],
     });
     subagent_store.record_message(&assistant_message("plain reply, no tool call"));

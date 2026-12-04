@@ -71,6 +71,7 @@ impl PendingTool {
         tokio::spawn(crate::active_session::scope(
             session_id,
             async move {
+                let mut started_at = None;
                 let outcome = tokio::select! {
                     biased;
                     _ = run_cancel.cancelled() => {
@@ -87,6 +88,7 @@ impl PendingTool {
                     }
                     result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
                         let start = std::time::Instant::now();
+                        started_at = Some(start);
                         let result = self.call.run().await;
                         let elapsed = start.elapsed();
                         (result, elapsed)
@@ -121,6 +123,7 @@ impl PendingTool {
                                     result_metadata_schema,
                                     summary,
                                     duration,
+                                    duration_measured: true,
                                     content_sections,
                                     attachments,
                                 },
@@ -156,12 +159,14 @@ impl PendingTool {
                                     output,
                                     is_output_truncated,
                                     duration,
+                                    duration_measured: true,
                                     content_sections,
                                 },
                             ))
                             .await;
                     }
                     Err(_elapsed) => {
+                        let measured_duration = started_at.map(|start| start.elapsed());
                         let message = format!("Tool '{name}' timed out after {timeout_secs}s");
                         let _ = agent_tx
                             .send((
@@ -172,7 +177,8 @@ impl PendingTool {
                                     error: message,
                                     output: None,
                                     is_output_truncated: false,
-                                    duration: Duration::from_secs(timeout_secs),
+                                    duration: measured_duration.unwrap_or_default(),
+                                    duration_measured: measured_duration.is_some(),
                                     content_sections: pending_content_sections,
                                 },
                             ))

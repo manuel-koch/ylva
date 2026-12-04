@@ -210,6 +210,7 @@ async fn skills_execute_through_normal_tools_and_persist_without_reopening_sourc
         summary: vec![],
         content_sections: reloaded.content_sections(),
         duration: Duration::ZERO,
+        duration_measured: false,
     });
     assert!(resumed_context.model_messages().iter().any(|message| matches!(message, Message::ToolResult { value } if value.id == reload_id && value.result.contains("New process instructions"))));
     resumed.set_title("clone barrier".into()).await.unwrap();

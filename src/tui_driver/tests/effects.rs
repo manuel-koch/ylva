@@ -15,6 +15,72 @@
 use super::*;
 
 #[tokio::test]
+async fn terminal_updates_preserve_duration_availability_into_bubbles() {
+    for (is_error, duration_available, duration) in [
+        (false, true, Duration::ZERO),
+        (false, false, Duration::from_secs(3)),
+        (true, true, Duration::ZERO),
+        (true, false, Duration::from_secs(3)),
+    ] {
+        let (mut state, mut textarea, cmd_tx, _cmd_rx) = setup();
+        let id = Uuid::new_v4();
+        state.chat_entries.push(ChatEntry::ToolBubble {
+            id,
+            name: "read".into(),
+            state: Box::new(ToolCallState::Running {
+                arguments: serde_json::json!({}),
+                content_sections: vec![],
+                title_arguments: vec![],
+                progress_arguments: vec![],
+            }),
+            collapsed: true,
+        });
+        let update = if is_error {
+            UiUpdate::ToolError {
+                id,
+                error: "failed".into(),
+                duration,
+                duration_available,
+                content_sections: vec![],
+                run_id: None,
+            }
+        } else {
+            UiUpdate::ToolDone {
+                id,
+                name: "read".into(),
+                result_section: crate::tui_reducer_state::ResultSection::plain("ok"),
+                summary: vec![],
+                duration,
+                duration_available,
+                content_sections: vec![],
+                run_id: None,
+            }
+        };
+        let textarea_context = textarea_ctx_from(&textarea);
+        process_one_update(
+            &mut state,
+            &mut textarea,
+            &cmd_tx,
+            &textarea_context,
+            &update,
+            &mut MouseDrag::default(),
+            &mut NoopClipboard,
+            &mut PendingRunIds::default(),
+        )
+        .await;
+        assert!(matches!(
+            &state.chat_entries[..],
+            [ChatEntry::ToolBubble { state, .. }] if match state.as_ref() {
+                ToolCallState::Done { duration: actual, duration_available: available, .. }
+                | ToolCallState::Error { duration: actual, duration_available: available, .. } =>
+                    *actual == duration && *available == duration_available,
+                _ => false,
+            }
+        ));
+    }
+}
+
+#[tokio::test]
 async fn effect_batches_keep_input_and_command_order_and_stop_at_quit() {
     let (mut state, mut textarea, cmd_tx, mut cmd_rx) = setup();
     let outcome = execute_effects(
@@ -78,6 +144,7 @@ async fn aborting_tool_error_waits_for_idle_before_quitting() {
         &cmd_tx,
         &textarea_context,
         &UiUpdate::ToolError {
+            duration_available: true,
             id: tool_id,
             error: "aborted by user".to_string(),
             duration: Duration::ZERO,
@@ -142,6 +209,7 @@ async fn aborting_tool_error_then_idle_keeps_tui_open_for_escape() {
         &cmd_tx,
         &textarea_context,
         &UiUpdate::ToolError {
+            duration_available: true,
             id: tool_id,
             error: "aborted by user".to_string(),
             duration: Duration::ZERO,

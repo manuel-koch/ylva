@@ -149,6 +149,7 @@ impl Store {
                     result,
                     sources,
                     origin,
+                    run_duration,
                 } if parent_session == source_id => StoreEvent::SubagentResult {
                     version,
                     completed_at,
@@ -159,6 +160,7 @@ impl Store {
                     result,
                     sources,
                     origin,
+                    run_duration,
                 },
                 other => other,
             };

@@ -46,6 +46,7 @@ fn resumed_tool_paths_use_home_labels_in_cached_and_uncached_rendering() {
                 summary: vec![("path".into(), path.clone())],
                 content_sections: vec![],
                 duration: Duration::ZERO,
+                duration_measured: false,
             },
         },
     ];
@@ -1830,6 +1831,7 @@ fn expanded_bash_done_bubble_renders_output_header_last() {
             id: tool_id,
             name: "bash".to_string(),
             state: Box::new(ToolCallState::Done {
+                duration_available: true,
                 arguments: serde_json::json!({
                     "command": "echo hi",
                     "label": "Greet the user",
@@ -1943,6 +1945,7 @@ fn collapsed_bubble_caps_title_args_with_the_ellipsis_glyph() {
             id: uuid::Uuid::new_v4(),
             name: "web_search".to_string(),
             state: Box::new(ToolCallState::Done {
+                duration_available: true,
                 arguments: serde_json::json!({ "terms": long_terms }),
                 result_section: ResultSection::plain(""),
                 content_sections: vec![],
@@ -1992,6 +1995,7 @@ fn collapsed_bubble_title_cut_drops_a_space_before_the_marker() {
             id: uuid::Uuid::new_v4(),
             name: "web_search".to_string(),
             state: Box::new(ToolCallState::Done {
+                duration_available: true,
                 arguments: serde_json::json!({ "terms": long_terms }),
                 result_section: ResultSection::plain(""),
                 content_sections: vec![],

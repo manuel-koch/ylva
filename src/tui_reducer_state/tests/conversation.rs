@@ -17,6 +17,37 @@ use crate::agent::{AssistantStatus, Message, UserMessageKind};
 use crate::store::SubagentRunRecord;
 
 #[test]
+fn replayed_ordinary_result_only_exposes_measured_duration() {
+    for (duration_measured, duration) in [
+        (false, std::time::Duration::from_secs(3)),
+        (true, std::time::Duration::ZERO),
+    ] {
+        let entries = project_messages(&[Message::ToolResult {
+            value: crate::agent::ToolResult {
+                id: Uuid::new_v4(),
+                name: "read".into(),
+                result: "content".into(),
+                attachments: vec![],
+                result_section_id: None,
+                result_metadata: None,
+                result_metadata_schema: None,
+                summary: vec![],
+                content_sections: vec![],
+                duration,
+                duration_measured,
+            },
+        }]);
+        assert!(matches!(
+            &entries[..],
+            [ChatEntry::ToolBubble { state, .. }]
+                if matches!(state.as_ref(), ToolCallState::Done {
+                    duration: actual_duration, duration_available, ..
+                } if *actual_duration == duration && *duration_available == duration_measured)
+        ));
+    }
+}
+
+#[test]
 fn auto_denied_tool_arrives_collapsed_by_default() {
     let mut state = AppState::new();
     let id = Uuid::new_v4();
@@ -228,6 +259,7 @@ fn replay_projection_restores_full_fidelity_tool_bubble() {
                 summary: vec![("path".to_string(), "README.md".to_string())],
                 content_sections: vec![content_section.clone()],
                 duration: Duration::from_millis(37),
+                duration_measured: false,
             },
         },
     ];
@@ -250,6 +282,7 @@ fn replay_projection_restores_full_fidelity_tool_bubble() {
                     summary,
                     duration,
                     title_arguments,
+                    ..
                 } if arguments == &serde_json::json!({"path": "README.md"})
                     && result_section == &ResultSection::plain("file contents")
                     && content_sections == &vec![content_section]
@@ -291,6 +324,7 @@ fn replay_projection_hides_transport_only_tool_result() {
                 summary: vec![],
                 content_sections: vec![],
                 duration: Duration::ZERO,
+                duration_measured: false,
             },
         },
     ];
@@ -394,8 +428,8 @@ fn replay_projection_replaces_spawn_result_with_finished_or_orphaned_subagent_st
             ..
         } if matches!(
             state.as_ref(),
-            ToolCallState::Error { error, .. }
-                if error == "Subagent did not finish before the session ended."
+            ToolCallState::Error { error, duration, .. }
+                if error == "Subagent did not finish before the session ended." && *duration == Duration::ZERO
         )
     ));
 }
@@ -518,6 +552,7 @@ fn active_subagent_counts_include_running_and_queued_bubbles_only() {
         id: Uuid::new_v4(),
         name: crate::agent::tools::spawn_subagent::SpawnSubagentTool::NAME.to_string(),
         state: Box::new(ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             result_section: ResultSection::plain("finished"),
             content_sections: vec![],
@@ -587,6 +622,7 @@ fn apply_tool_error_skips_already_denied_bubble() {
         id,
         "Tool 'shell' was denied: Denied by user".to_string(),
         std::time::Duration::ZERO,
+        false,
         vec![],
         None,
     );
@@ -621,6 +657,7 @@ fn apply_tool_error_on_running_bubble_produces_error() {
         id,
         "execution failed".to_string(),
         std::time::Duration::ZERO,
+        false,
         vec![],
         None,
     );

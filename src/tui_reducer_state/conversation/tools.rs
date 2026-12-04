@@ -351,6 +351,7 @@ impl AppState {
         id: Uuid,
         error: String,
         duration: std::time::Duration,
+        duration_available: bool,
         content_sections: Vec<crate::agent::tools::Section>,
         run_id: Option<Uuid>,
     ) {
@@ -385,6 +386,7 @@ impl AppState {
                     error: error.clone(),
                     title_arguments: preserved_title_arguments,
                     duration,
+                    duration_available,
                     content_sections,
                 };
             }

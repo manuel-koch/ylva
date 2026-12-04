@@ -19,6 +19,15 @@ use crate::subagent_manager::FinishResultOrigin;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+fn deserialize_optional_duration<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<std::time::Duration>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<std::time::Duration>::deserialize(deserializer).map(Some)
+}
+
 /// Version of the whole-file schema, written into the `meta` header. Bumped
 /// only for an incompatible semantic change.
 pub const SCHEMA_VERSION: u32 = 2;
@@ -85,6 +94,13 @@ pub enum StoreEvent {
         sources: Vec<String>,
         #[serde(default)]
         origin: FinishResultOrigin,
+        /// Absent in legacy records, null for unavailable timing, duration otherwise.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_optional_duration",
+            skip_serializing_if = "Option::is_none"
+        )]
+        run_duration: Option<Option<std::time::Duration>>,
     },
     /// The provider-connection/model actually serving this session changed — written
     /// once on **every process start** (a fresh session or a resume alike,

@@ -29,6 +29,25 @@ use std::time::Instant;
 // ─── Domain routing ───────────────────────────────────────────────────────────
 
 pub(super) fn route_domain(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
+    let interactive_run_id = match &event {
+        DomainEvent::ToolPending {
+            run_id: Some(run_id),
+            ..
+        }
+        | DomainEvent::ClarifyPending {
+            run_id: Some(run_id),
+            ..
+        } => Some(*run_id),
+        _ => None,
+    };
+    if interactive_run_id.is_some_and(|run_id| {
+        state
+            .subagent_conversations
+            .get(&run_id)
+            .is_some_and(|conversation| conversation.outcome == Some(SubagentOutcome::Cancelled))
+    }) {
+        return vec![];
+    }
     match &event {
         DomainEvent::SubagentToken { run_id, .. } | DomainEvent::SubagentDone { run_id, .. } => {
             state.revise_stream(Some(*run_id))
@@ -155,11 +174,17 @@ fn domain_subagent_lifecycle(state: &mut AppState, event: DomainEvent) -> Vec<Ef
             }
             vec![]
         }
-        DomainEvent::SubagentDone { run_id, status, .. } => {
+        DomainEvent::SubagentDone {
+            run_id,
+            status,
+            run_duration,
+            ..
+        } => {
             state.compaction_requests.remove(&Some(run_id));
             state.flush_subagent_partial_text(run_id);
             if let Some(conversation) = state.subagent_conversations.get_mut(&run_id) {
                 conversation.finished_at = Some(Instant::now());
+                conversation.recorded_duration = run_duration;
                 conversation.outcome = Some(SubagentOutcome::from_status(&status));
             }
             if status == STATUS_CANCELLED {
@@ -381,6 +406,7 @@ fn domain_idle(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
             result_section,
             summary,
             duration,
+            duration_available,
             content_sections,
             run_id,
         } => {
@@ -393,6 +419,7 @@ fn domain_idle(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
                     content_sections,
                     summary,
                     duration,
+                    duration_available,
                     run_id,
                 },
             );
@@ -526,6 +553,7 @@ fn domain_pending(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
             result_section,
             summary,
             duration,
+            duration_available,
             content_sections,
             run_id,
         } => {
@@ -538,6 +566,7 @@ fn domain_pending(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
                     content_sections,
                     summary,
                     duration,
+                    duration_available,
                     run_id,
                 },
             );
@@ -659,6 +688,7 @@ fn domain_streaming(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
             result_section,
             summary,
             duration,
+            duration_available,
             content_sections,
             run_id,
         } => {
@@ -671,6 +701,7 @@ fn domain_streaming(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
                     content_sections,
                     summary,
                     duration,
+                    duration_available,
                     run_id,
                 },
             );
@@ -742,6 +773,7 @@ fn domain_clarify_pending(state: &mut AppState, event: DomainEvent) -> Vec<Effec
             result_section,
             summary,
             duration,
+            duration_available,
             content_sections,
             run_id,
         } => {
@@ -754,6 +786,7 @@ fn domain_clarify_pending(state: &mut AppState, event: DomainEvent) -> Vec<Effec
                     content_sections,
                     summary,
                     duration,
+                    duration_available,
                     run_id,
                 },
             );
@@ -856,6 +889,7 @@ fn domain_aborting(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
             result_section,
             summary,
             duration,
+            duration_available,
             content_sections,
             run_id,
         } => {
@@ -868,6 +902,7 @@ fn domain_aborting(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
                     content_sections,
                     summary,
                     duration,
+                    duration_available,
                     run_id,
                 },
             );

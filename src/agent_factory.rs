@@ -831,6 +831,7 @@ impl AgentFactory {
                         // The failure report goes to the unbounded shared finish
                         // channel, so it is never dropped and needs no await.
                         let _ = finish_tx.send(FinishResult {
+                            run_duration: None,
                             run_id,
                             call_id,
                             origin: FinishResultOrigin::Runtime,
@@ -869,6 +870,7 @@ impl AgentFactory {
                             cancel,
                             finish_tx,
                             forward_ui_tx,
+                            request.run_timing.clone(),
                             SubagentTranscriptTarget {
                                 parent_store,
                                 engine_config: subagent_engine_config,
@@ -1214,6 +1216,7 @@ async fn drive_subagent_to_completion(
     cancel: CancellationToken,
     finish_tx: mpsc::UnboundedSender<FinishResult>,
     forward_ui_tx: mpsc::UnboundedSender<UiUpdate>,
+    run_timing: crate::subagent_manager::SubagentRunTiming,
     transcript_target: SubagentTranscriptTarget,
 ) {
     let forward_task = tokio::spawn(
@@ -1226,7 +1229,7 @@ async fn drive_subagent_to_completion(
     );
 
     tracing::debug!(%run_id, tool_call_id = %call_id, "run_subagent: starting subagent AgentLoop");
-    let handle = subagent_loop.run();
+    let handle = subagent_loop.run_with_timing(Some(run_timing.clone()));
     subagent_loop
         .send_command(crate::agent::AgentCommand::Prompt(task))
         .await;
@@ -1261,7 +1264,8 @@ async fn drive_subagent_to_completion(
                 // The `agent_finish` tool buffered its result in
                 // `subagent_finish_rx`; release it only now that its ToolDone has been
                 // forwarded, so the parent never applies the finish first.
-                if let Ok(agent_finish_result) = subagent_finish_rx.try_recv() {
+                if let Ok(mut agent_finish_result) = subagent_finish_rx.try_recv() {
+                    agent_finish_result.run_duration = run_timing.duration();
                     let _ = finish_tx.send(agent_finish_result);
                 }
                 tracing::debug!(%run_id, tool_call_id = %call_id, "run_subagent: agent_finish reported result, not sending fallback");
@@ -1270,6 +1274,7 @@ async fn drive_subagent_to_completion(
             let text = extract_last_assistant_text(&context);
             tracing::debug!(%run_id, tool_call_id = %call_id, "run_subagent: subagent never called agent_finish, sending unstructured fallback");
             let _ = finish_tx.send(FinishResult {
+                run_duration: run_timing.duration(),
                 run_id,
                 call_id,
                 origin: FinishResultOrigin::Runtime,
@@ -1281,6 +1286,7 @@ async fn drive_subagent_to_completion(
         }
         Ok(Err(error)) => {
             let _ = finish_tx.send(FinishResult {
+                run_duration: run_timing.duration(),
                 run_id,
                 call_id,
                 origin: FinishResultOrigin::Runtime,
@@ -1292,6 +1298,7 @@ async fn drive_subagent_to_completion(
         }
         Err(join_error) => {
             let _ = finish_tx.send(FinishResult {
+                run_duration: run_timing.duration(),
                 run_id,
                 call_id,
                 origin: FinishResultOrigin::Runtime,

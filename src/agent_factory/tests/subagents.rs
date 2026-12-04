@@ -218,6 +218,7 @@ fn subagent_with_over_context_task_compacts_and_finishes() {
             CancellationToken::new(),
             finish_tx,
             mpsc::unbounded_channel::<UiUpdate>().0,
+            Default::default(),
             transcript_target,
         ));
 
@@ -347,6 +348,7 @@ fn terminal_finish_is_received_only_after_the_subagent_finish_tool_done_is_forwa
             CancellationToken::new(),
             finish_tx,
             forward_ui_tx,
+            Default::default(),
             transcript_target,
         ));
 
@@ -383,6 +385,7 @@ fn subagent_context_called_finish_detects_finish_tool_result() {
         summary: vec![],
         content_sections: vec![],
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
     });
     assert!(subagent_context_called_finish(&context));
 }
@@ -401,6 +404,7 @@ fn subagent_context_called_finish_is_false_without_finish_tool_result() {
         summary: vec![],
         content_sections: vec![],
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
     });
     assert!(!subagent_context_called_finish(&context));
 }
@@ -503,6 +507,10 @@ fn subagent_logs_and_transcripts_use_the_replacement_parent_session() {
             .await
             .unwrap();
             assert_eq!(finish.run_id, run_id);
+            assert!(
+                finish.run_duration.is_some(),
+                "completed AgentLoop has a measured duration"
+            );
             replacement
                 .span()
                 .in_scope(|| manager.manager.record_subagent_result(&finish));
@@ -614,6 +622,7 @@ fn tool_only_subagent_outcomes_receive_generated_session_titles() {
                 summary: Vec::new(),
                 content_sections: Vec::new(),
                 duration: Duration::ZERO,
+                duration_measured: false,
             });
             let utility_engine: Arc<dyn Engine> = Arc::new(EngineImpl::new(
                 Arc::new(MockProvider::new(
@@ -801,6 +810,7 @@ fn run_subagent_sends_unstructured_finish_result_when_finish_never_called() {
             run_id,
             call_id,
             task: "do the subagent task".to_string(),
+            run_timing: Default::default(),
             briefing: None,
             agent_type: "default".to_string(),
             label: "label".to_string(),
@@ -842,6 +852,7 @@ fn run_subagent_sends_unstructured_finish_result_when_finish_never_called() {
             cancel,
             finish_tx,
             forward_ui_tx,
+            Default::default(),
             SubagentTranscriptTarget {
                 agent_type: "default".to_string(),
                 engine_parameters: Default::default(),
@@ -938,6 +949,7 @@ fn run_subagent_reports_stream_error_as_failure_instead_of_unstructured_result()
             cancel,
             finish_tx,
             forward_ui_tx,
+            Default::default(),
             SubagentTranscriptTarget {
                 agent_type: "default".to_string(),
                 engine_parameters: Default::default(),

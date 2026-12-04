@@ -63,6 +63,7 @@ fn complete_delivery_checks_exact_envelope_including_escaped_metadata() {
             summary: vec![],
             content_sections: vec![],
             duration: Duration::ZERO,
+            duration_measured: true,
         },
     };
     let exact = estimate_message_tokens(crate::llm::TokenEstimator::Tiktoken, &message);
@@ -72,6 +73,7 @@ fn complete_delivery_checks_exact_envelope_including_escaped_metadata() {
         result,
         metadata.clone(),
         schema.clone(),
+        Some(Duration::ZERO),
         exact
     ));
     assert!(!complete_result_fits(
@@ -80,6 +82,7 @@ fn complete_delivery_checks_exact_envelope_including_escaped_metadata() {
         result,
         metadata.clone(),
         schema,
+        Some(Duration::ZERO),
         exact - 1
     ));
     assert!(complete_result_fits(
@@ -88,6 +91,7 @@ fn complete_delivery_checks_exact_envelope_including_escaped_metadata() {
         result,
         None,
         None,
+        Some(Duration::ZERO),
         exact - 1
     ));
 }
@@ -109,6 +113,7 @@ fn token_counts_are_cached_when_messages_enter_the_context() {
         summary: vec![],
         content_sections: vec![],
         duration: Duration::ZERO,
+        duration_measured: false,
     });
 
     for index in 0..context.messages().len() {

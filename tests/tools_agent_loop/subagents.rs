@@ -142,6 +142,7 @@ fn successful_subagent_finish(
     call_id: uuid::Uuid,
 ) -> ylva::subagent_manager::FinishResult {
     ylva::subagent_manager::FinishResult {
+        run_duration: None,
         run_id,
         call_id,
         origin: ylva::subagent_manager::FinishResultOrigin::Agent,
@@ -291,6 +292,7 @@ async fn intermediate_subagent_completion_does_not_reprompt_until_all_subagents_
 
     finish_tx
         .send(FinishResult {
+            run_duration: None,
             run_id: running_run_id,
             call_id: running_call_id,
             origin: ylva::subagent_manager::FinishResultOrigin::Agent,
@@ -326,6 +328,7 @@ async fn intermediate_subagent_completion_does_not_reprompt_until_all_subagents_
 
     finish_tx
         .send(FinishResult {
+            run_duration: None,
             run_id: second_run_id,
             call_id: second_call_id,
             origin: ylva::subagent_manager::FinishResultOrigin::Agent,
@@ -466,6 +469,7 @@ async fn interleaved_subagent_tokens_retain_their_own_run_id() {
                 .expect("test keeps the subagent completion gate open");
             permit.forget();
             let _ = finish_tx.send(FinishResult {
+                run_duration: None,
                 run_id,
                 call_id,
                 origin: ylva::subagent_manager::FinishResultOrigin::Agent,
@@ -616,6 +620,7 @@ async fn subagent_completion_is_delivered_after_the_subagent_tool_done_that_prec
     let subagent_ui_tx = subagent_ui_senders.lock().expect("subagent UI senders")[0].clone();
     subagent_ui_tx
         .send(UiUpdate::ToolDone {
+            duration_available: true,
             id: subagent_tool_id,
             name: "read_file".to_string(),
             result_section: ylva::tui_reducer_state::ResultSection::plain("subagent output"),
@@ -902,6 +907,7 @@ async fn iteration_guard_also_stops_a_runaway_spawn_subagent_finish_reprompt_loo
         let finish_tx = finish_tx.clone();
         let handle = tokio::spawn(async move {
             let _ = finish_tx.send(FinishResult {
+                run_duration: None,
                 run_id: request.run_id,
                 call_id: request.call_id,
                 origin: ylva::subagent_manager::FinishResultOrigin::Agent,

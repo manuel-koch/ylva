@@ -144,6 +144,7 @@ fn cancelled_subagent_releases_its_pending_tools_and_resumes_the_next_approval()
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::SubagentDone {
+            run_duration: None,
             run_id: first_run_id,
             status: "cancelled".to_string(),
             result: None,
@@ -365,6 +366,7 @@ fn clarify_pending_survives_unrelated_tool_done_and_ends_on_its_own() {
             result_section: ResultSection::plain(String::new()),
             summary: vec![],
             duration: std::time::Duration::from_secs(1),
+            duration_available: true,
             content_sections: vec![],
             run_id: None,
         })
@@ -421,6 +423,7 @@ fn prompts_are_shown_in_strict_arrival_order_across_approvals_and_clarifies() {
         result_section: ResultSection::plain(String::new()),
         summary: vec![],
         duration: std::time::Duration::from_secs(1),
+        duration_available: true,
         content_sections: vec![],
         run_id: None,
     };
@@ -514,6 +517,7 @@ fn approval_arriving_during_clarify_is_shown_after_the_answer() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::ToolDone {
+            duration_available: true,
             id: clarify,
             name: "clarify".to_string(),
             result_section: ResultSection::plain(String::new()),
@@ -562,6 +566,7 @@ fn tool_start_during_clarify_keeps_its_bubble_and_title_arguments() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::ToolDone {
+            duration_available: true,
             id: search,
             name: "search".to_string(),
             result_section: ResultSection::plain(String::new()),
@@ -689,6 +694,7 @@ fn header_bubble_stays_expanded_after_the_subagent_finishes() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::ToolDone {
+            duration_available: true,
             id: bubble_id,
             name: crate::agent::tools::spawn_subagent::SpawnSubagentTool::NAME.to_string(),
             result_section: ResultSection::plain(String::new()),
@@ -702,6 +708,7 @@ fn header_bubble_stays_expanded_after_the_subagent_finishes() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::SubagentDone {
+            run_duration: None,
             run_id,
             status: "done".to_string(),
             result: None,
@@ -997,6 +1004,7 @@ fn subagent_context_usage_is_kept_per_run_and_selected_only_for_drilled_view() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::SubagentDone {
+            run_duration: None,
             run_id: first_run_id,
             status: "success".to_string(),
             result: Some("done".to_string()),
@@ -1201,6 +1209,7 @@ fn subagent_done_records_outcome_and_freezes_elapsed_duration() {
         update(
             &mut state,
             TuiEvent::Domain(DomainEvent::SubagentDone {
+                run_duration: None,
                 run_id,
                 status: status.to_string(),
                 result: None,
@@ -1212,6 +1221,55 @@ fn subagent_done_records_outcome_and_freezes_elapsed_duration() {
         assert_eq!(conversation.outcome, Some(expected_outcome), "{status}");
         assert!(conversation.finished_at.is_some(), "{status}");
     }
+}
+
+#[test]
+fn cancelled_subagent_rejects_late_interactive_prompts() {
+    let mut state = AppState::new();
+    let run_id = Uuid::new_v4();
+    state.start_subagent_run(SubagentRunInfo {
+        run_id,
+        bubble_id: Uuid::new_v4(),
+        agent_type: "default".into(),
+        task: "task".into(),
+        label: "label".into(),
+    });
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::SubagentDone {
+            run_id,
+            status: "cancelled".into(),
+            result: None,
+            run_duration: None,
+        }),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ClarifyPending {
+            id: Uuid::new_v4(),
+            question: "late question".into(),
+            context: None,
+            choices: None,
+            run_id: Some(run_id),
+        }),
+        &empty_textarea(),
+    );
+    assert!(!state.is_approval_pending());
+    assert!(!matches!(state.mode, TuiMode::ClarifyPending { .. }));
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolPending {
+            id: Uuid::new_v4(),
+            name: "bash".into(),
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: vec![],
+            run_id: Some(run_id),
+        }),
+        &empty_textarea(),
+    );
+    assert!(!state.is_approval_pending());
 }
 
 #[test]

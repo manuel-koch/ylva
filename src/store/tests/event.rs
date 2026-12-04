@@ -15,6 +15,43 @@
 use super::*;
 
 #[test]
+fn subagent_duration_distinguishes_legacy_unknown_and_measured_zero() {
+    let run_id = Uuid::new_v4();
+    let parent_session = Uuid::new_v4();
+    let base = serde_json::json!({"type":"subagent_result", "completed_at":"2026-01-01T00:00:00Z", "id":run_id, "parent_session":parent_session, "status":"cancelled"});
+    let read = |value: serde_json::Value| serde_json::from_value::<StoreEvent>(value).unwrap();
+    let legacy = read(base.clone());
+    let unknown = read({
+        let mut value = base.clone();
+        value["run_duration"] = serde_json::Value::Null;
+        value
+    });
+    let zero = read({
+        let mut value = base;
+        value["run_duration"] = serde_json::json!({"secs":0,"nanos":0});
+        value
+    });
+    assert!(matches!(
+        legacy,
+        StoreEvent::SubagentResult {
+            run_duration: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        unknown,
+        StoreEvent::SubagentResult {
+            run_duration: Some(None),
+            ..
+        }
+    ));
+    assert!(
+        matches!(zero, StoreEvent::SubagentResult { run_duration: Some(Some(duration)), .. } if duration == std::time::Duration::ZERO)
+    );
+    assert!(serde_json::to_value(unknown).unwrap()["run_duration"].is_null());
+}
+
+#[test]
 fn subagent_events_roundtrip_with_new_tags_and_reject_old_tags() {
     let run_id = Uuid::new_v4();
     let parent_session = Uuid::new_v4();
@@ -36,6 +73,7 @@ fn subagent_events_roundtrip_with_new_tags_and_reject_old_tags() {
         ),
         (
             StoreEvent::SubagentResult {
+                run_duration: None,
                 version: EVENT_VERSION,
                 completed_at: now_timestamp(),
                 id: run_id,

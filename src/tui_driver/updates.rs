@@ -129,6 +129,7 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
             result_section,
             summary,
             duration,
+            duration_available,
             content_sections,
             run_id,
         } => Some(DomainEvent::ToolDone {
@@ -137,6 +138,7 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
             result_section: result_section.clone(),
             summary: summary.clone(),
             duration: *duration,
+            duration_available: *duration_available,
             content_sections: content_sections.clone(),
             run_id: *run_id,
         }),
@@ -180,10 +182,12 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
             run_id,
             status,
             result,
+            run_duration,
         } => Some(DomainEvent::SubagentDone {
             run_id: *run_id,
             status: status.clone(),
             result: result.clone(),
+            run_duration: *run_duration,
         }),
         // ToolError, ToolAutoDenied and Notice are handled directly by the
         // Driver via AppState; no corresponding DomainEvent exists in the
@@ -277,6 +281,7 @@ pub(super) async fn process_one_update(
         id,
         error,
         duration,
+        duration_available,
         content_sections,
         run_id,
     } = update
@@ -285,6 +290,7 @@ pub(super) async fn process_one_update(
             *id,
             error.clone(),
             *duration,
+            *duration_available,
             content_sections.clone(),
             *run_id,
         );

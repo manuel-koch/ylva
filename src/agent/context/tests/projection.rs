@@ -65,6 +65,7 @@ fn model_projections_restore_exactly_on_resume_and_clone_with_rebuilt_systems() 
             Some(&"partial output ".repeat(4_000)),
             false,
             Duration::ZERO,
+            false,
             Vec::new(),
         );
         let report = context.recover_model_view(2_000, 4_000, &[]);
@@ -120,6 +121,85 @@ fn model_projections_restore_exactly_on_resume_and_clone_with_rebuilt_systems() 
 }
 
 #[test]
+fn restored_overrides_cannot_change_canonical_timing() {
+    for (canonical_measured, projected_measured) in [(true, false), (false, true)] {
+        let mut context = Context::new();
+        let id = Uuid::new_v4();
+        context.push_tool_result(ToolResult {
+            id,
+            name: "read".into(),
+            result: "original".into(),
+            attachments: vec![],
+            result_section_id: None,
+            result_metadata: None,
+            result_metadata_schema: None,
+            summary: vec![],
+            content_sections: vec![],
+            duration: Duration::from_millis(12),
+            duration_measured: canonical_measured,
+        });
+        let mut override_value = match context.messages().last().unwrap().clone() {
+            Message::ToolResult { value } => value,
+            _ => unreachable!(),
+        };
+        override_value.result = "projected".into();
+        override_value.duration = Duration::ZERO;
+        override_value.duration_measured = projected_measured;
+        context.restore_model_projection(compaction::ModelProjectionSnapshot {
+            projection_revision: 1,
+            transcript_start: 0,
+            message_overrides: vec![(
+                0,
+                Message::ToolResult {
+                    value: override_value,
+                },
+            )],
+            summary_override: None,
+            handoff: None,
+            anchor: None,
+        });
+        assert!(
+            matches!(context.model_messages().last(), Some(Message::ToolResult { value }) if value.result == "projected" && value.duration == Duration::from_millis(12) && value.duration_measured == canonical_measured)
+        );
+
+        let mut errors = Context::new();
+        errors.push_tool_error(
+            id,
+            "read".into(),
+            "original error".into(),
+            None,
+            false,
+            Duration::from_millis(12),
+            canonical_measured,
+            vec![],
+        );
+        let mut projected = errors.messages().last().unwrap().clone();
+        if let Message::ToolError {
+            error,
+            duration,
+            duration_measured,
+            ..
+        } = &mut projected
+        {
+            *error = "projected error".into();
+            *duration = Duration::ZERO;
+            *duration_measured = projected_measured;
+        }
+        errors.restore_model_projection(compaction::ModelProjectionSnapshot {
+            projection_revision: 1,
+            transcript_start: 0,
+            message_overrides: vec![(0, projected)],
+            summary_override: None,
+            handoff: None,
+            anchor: None,
+        });
+        assert!(
+            matches!(errors.model_messages().last(), Some(Message::ToolError { error, duration, duration_measured, .. }) if error == "projected error" && *duration == Duration::from_millis(12) && *duration_measured == canonical_measured)
+        );
+    }
+}
+
+#[test]
 fn invalid_projections_and_late_summaries_cannot_resurrect_or_break_tool_groups() {
     let mut context = Context::new();
     context.push_user("continue the exact task".to_string());
@@ -141,6 +221,7 @@ fn invalid_projections_and_late_summaries_cannot_resurrect_or_break_tool_groups(
         None,
         false,
         Duration::ZERO,
+        false,
         Vec::new(),
     );
     let original = context.model_messages();
@@ -155,6 +236,7 @@ fn invalid_projections_and_late_summaries_cannot_resurrect_or_break_tool_groups(
                 error: "wrong correlation".to_string(),
                 display_error: None,
                 duration: Duration::ZERO,
+                duration_measured: false,
                 content_sections: Vec::new(),
             },
         )],
@@ -316,6 +398,7 @@ async fn resuming_a_snapshot_never_splits_a_tool_call_from_its_result() {
             summary: vec![],
             content_sections: vec![],
             duration: Duration::ZERO,
+            duration_measured: false,
         },
     });
     store.record_message(&Message::User {

@@ -25,6 +25,7 @@ impl RunState {
                 ref result_metadata,
                 ref result_metadata_schema,
                 duration,
+                duration_measured,
                 ..
             } if tool_output_token_limit(
                 name,
@@ -33,7 +34,7 @@ impl RunState {
                 self.engine.effective_context_length(),
                 &queued_tool_names(&self.pending_tools, 0),
             ).is_some_and(|allowance| !crate::agent::context::complete_result_fits(
-                id, name, result, result_metadata.clone(), result_metadata_schema.clone(), allowance,
+                id, name, result, result_metadata.clone(), result_metadata_schema.clone(), duration_measured.then_some(duration), allowance,
             )) => AgentEvent::ToolError {
                 id,
                 name: name.clone(),
@@ -41,6 +42,7 @@ impl RunState {
                 output: None,
                 is_output_truncated: false,
                 duration,
+                duration_measured,
                 content_sections: Vec::new(),
             },
             other => other,
@@ -259,6 +261,7 @@ impl RunState {
                 result_metadata_schema,
                 summary,
                 duration,
+                duration_measured,
                 content_sections,
                 attachments,
             } => {
@@ -296,6 +299,7 @@ impl RunState {
                     summary: summary.clone(),
                     content_sections: content_sections.clone(),
                     duration,
+                    duration_measured,
                 });
                 if let Some(allowance) = allowance.filter(|_| !requires_complete_delivery) {
                     self.context.limit_last_model_message(allowance);
@@ -314,6 +318,7 @@ impl RunState {
                         },
                         summary,
                         duration,
+                        duration_available: duration_measured,
                         content_sections,
                         run_id: self.own_run_id,
                     })
@@ -344,6 +349,7 @@ impl RunState {
                 output,
                 is_output_truncated,
                 duration,
+                duration_measured,
                 content_sections,
             } => {
                 self.current_tool_cancel = None;
@@ -371,6 +377,7 @@ impl RunState {
                     output.as_deref(),
                     is_output_truncated,
                     duration,
+                    duration_measured,
                     content_sections.clone(),
                 );
                 if let Some(allowance) = allowance {
@@ -382,6 +389,7 @@ impl RunState {
                         id,
                         error,
                         duration,
+                        duration_available: duration_measured,
                         content_sections,
                         run_id: self.own_run_id,
                     })

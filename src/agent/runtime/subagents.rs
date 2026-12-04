@@ -169,12 +169,7 @@ impl RunState {
             self.context.project_last_harness_notice(projected_notice);
         }
         self.context.limit_last_model_message(result_token_budget);
-        // Computed before `on_subagent_finished` clears the running slot.
-        let duration = self
-            .subagent_manager
-            .as_ref()
-            .and_then(|manager| manager.running_duration(run_id))
-            .unwrap_or_default();
+        let duration = finish_result.run_duration.unwrap_or_default();
         // Emitted before the `spawn_subagent` bubble's own
         // `ToolDone` so the driver can auto-return from the
         // subagent conversation view (if it auto-switched into
@@ -185,6 +180,7 @@ impl RunState {
                 run_id,
                 status: status.clone(),
                 result: finish_result.result.clone(),
+                run_duration: finish_result.run_duration,
             })
             .await;
         let _ = self
@@ -195,6 +191,7 @@ impl RunState {
                 result_section: crate::tui_reducer_state::ResultSection::plain(String::new()),
                 summary: vec![("status".to_string(), status)],
                 duration,
+                duration_available: finish_result.run_duration.is_some(),
                 content_sections,
                 run_id: None,
             })
@@ -269,6 +266,23 @@ impl RunState {
         // lifecycle boundaries for the UI. Everything else
         // (tool approvals/progress/errors, already stamped
         // with the subagent's own `run_id`) is forwarded as-is.
+        let update_run_id = match &update {
+            UiUpdate::ToolPending { run_id, .. }
+            | UiUpdate::ClarifyPending { run_id, .. }
+            | UiUpdate::ToolStart { run_id, .. }
+            | UiUpdate::ToolDone { run_id, .. }
+            | UiUpdate::ToolError { run_id, .. }
+            | UiUpdate::ToolKilled { run_id, .. }
+            | UiUpdate::ToolAutoDenied { run_id, .. } => *run_id,
+            UiUpdate::SubagentStarted { run_id, .. }
+            | UiUpdate::SubagentToken { run_id, .. }
+            | UiUpdate::SubagentEngineConfigured { run_id, .. }
+            | UiUpdate::SubagentContextUsage { run_id, .. } => Some(*run_id),
+            _ => None,
+        };
+        if update_run_id.is_some_and(|run_id| self.cancelled_run_ids.contains(&run_id)) {
+            return;
+        }
         match update {
             // Subagent text and thinking arrive already attributed to their own
             // `run_id` (see `attribute_subagent_update`), so no running-subagent

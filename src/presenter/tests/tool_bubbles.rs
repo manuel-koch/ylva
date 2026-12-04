@@ -240,6 +240,7 @@ fn domain_tool_done_does_not_inherit_stale_progress_arguments() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::ToolDone {
+            duration_available: true,
             id: tool_id,
             name: "spawn_subagent".to_string(),
             result_section: crate::tui_reducer_state::ResultSection::plain(String::new()),
@@ -306,6 +307,7 @@ fn domain_tool_progress_is_a_no_op_when_bubble_is_not_running() {
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::ToolDone {
+            duration_available: true,
             id: tool_id,
             name: "spawn_subagent".to_string(),
             result_section: crate::tui_reducer_state::ResultSection::plain(String::new()),
@@ -570,6 +572,7 @@ fn listed_tools_arrive_expanded_in_every_creation_path_and_others_stay_collapsed
     update(
         &mut state,
         TuiEvent::Domain(DomainEvent::ToolDone {
+            duration_available: true,
             id: done,
             name: "read".into(),
             result_section: ResultSection::plain(String::new()),
@@ -797,6 +800,7 @@ fn auto_expanded_pending_bubble_collapses_when_it_fails_instead_of_running() {
         id,
         "Tool 'edit' failed: `old_string` not found in 'README.md'".into(),
         std::time::Duration::from_millis(1),
+        true,
         vec![],
         None,
     );

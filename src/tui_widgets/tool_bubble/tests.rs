@@ -39,6 +39,7 @@ fn tool_bubble_abbreviates_only_declared_home_path_attributes() {
                 }
                 title_arguments.push(("label".into(), serde_json::json!(home_path)));
                 let state = ToolCallState::Done {
+                    duration_available: true,
                     arguments: serde_json::json!({"path": path, "label": home_path}),
                     title_arguments,
                     content_sections: vec![],
@@ -122,6 +123,7 @@ fn skill_source_uses_home_label_without_rewriting_instructions() {
         .to_string();
     let instructions = format!("Keep this absolute reference: {source}");
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({"name": "example"}),
         title_arguments: vec![("name".into(), serde_json::json!("example"))],
         result_section: ResultSection::plain(instructions.clone()),
@@ -269,6 +271,7 @@ fn load_skill_bubble_keeps_name_primary_and_source_in_expanded_body() {
                         summary,
                         content_sections,
                         duration: std::time::Duration::ZERO,
+                        duration_measured: false,
                     },
                 },
             ];
@@ -307,8 +310,7 @@ fn load_skill_bubble_keeps_name_primary_and_source_in_expanded_body() {
                     "▼ Load Skill"
                 };
                 assert!(title.contains(expected_title), "{title}");
-                assert!(title.ends_with("0.000s"), "{title}");
-                assert_eq!(title.chars().count(), 1 + 2 + 512, "{title}");
+                assert!(!title.contains("0.000s"), "{title}");
                 assert!(!title.contains(&canonical_source), "{title}");
                 assert!(!title.contains("name="), "{title}");
                 let body = lines[1..]
@@ -363,6 +365,7 @@ fn split_tool_layout_preserves_chrome_body_and_hit_ranges() {
             progress_arguments: vec![],
         },
         ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             content_sections: content_sections.clone(),
             title_arguments: title_arguments.clone(),
@@ -371,6 +374,7 @@ fn split_tool_layout_preserves_chrome_body_and_hit_ranges() {
             duration: std::time::Duration::from_millis(50),
         },
         ToolCallState::Error {
+            duration_available: false,
             content_sections: content_sections.clone(),
             title_arguments: title_arguments.clone(),
             error: "tool execution failed".to_string(),
@@ -467,6 +471,7 @@ fn tool_bubble_renders_markdown_content_section_as_prose_not_code() {
     use crate::tui_reducer_state::{ResultSection, ToolCallState};
 
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({"task": "# Investigate the bug"}),
         result_section: ResultSection::plain("ok"),
         content_sections: vec![Section::Content(ContentSection {
@@ -530,6 +535,7 @@ fn tool_bubble_renders_execution_error_content_literally() {
     use crate::tui_reducer_state::{ResultSection, ToolCallState};
 
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({}),
         result_section: ResultSection::plain(""),
         content_sections: vec![Section::Content(ContentSection {
@@ -583,6 +589,7 @@ fn bash_exit_error_collapsed_shows_header_only_and_expanded_output_is_neutral() 
     use crate::tui_reducer_state::ToolCallState;
 
     let state = ToolCallState::Error {
+        duration_available: false,
         error: "Tool 'bash' failed: command exited with code 1".to_string(),
         title_arguments: vec![],
         duration: std::time::Duration::ZERO,
@@ -664,6 +671,7 @@ fn edit_error_bubble_collapsed_shows_error_only_and_expanded_shows_searched_text
     use crate::tui_reducer_state::ToolCallState;
 
     let state = ToolCallState::Error {
+        duration_available: false,
         error: "Tool 'edit' failed: `old_string` not found in 'README.md'".to_string(),
         title_arguments: vec![
             ("path".into(), serde_json::json!("README.md")),
@@ -721,6 +729,104 @@ fn edit_error_bubble_collapsed_shows_error_only_and_expanded_shows_searched_text
 }
 
 #[test]
+fn replayed_error_bubble_shows_only_measured_duration_including_zero() {
+    use super::{append_tool_bubble_lines, ToolBubbleArgs};
+    use crate::agent::Message;
+    use crate::tui_reducer_state::{project_messages, ChatEntry};
+
+    for (duration_measured, duration, expected) in [
+        (false, std::time::Duration::from_secs(3), false),
+        (true, std::time::Duration::ZERO, true),
+        (true, std::time::Duration::from_millis(123), true),
+    ] {
+        let id = uuid::Uuid::new_v4();
+        let entries = project_messages(&[Message::ToolError {
+            id,
+            name: "read".into(),
+            error: "failed".into(),
+            display_error: None,
+            duration,
+            duration_measured,
+            content_sections: vec![],
+        }]);
+        let ChatEntry::ToolBubble { state, .. } = &entries[0] else {
+            panic!("expected a tool bubble");
+        };
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id,
+                name: "read",
+                state,
+                collapsed: true,
+                spinner_frame: 0,
+                elapsed_seconds: None,
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            80,
+        );
+        let text: String = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect();
+        let timing = if duration.is_zero() {
+            "0.000s"
+        } else if duration.as_secs() == 3 {
+            "3.000s"
+        } else {
+            "0.123s"
+        };
+        assert_eq!(text.contains(timing), expected, "{text}");
+    }
+}
+
+#[test]
+fn completed_subagent_bubble_omits_unknown_duration_but_shows_measured_zero() {
+    use super::{append_tool_bubble_lines, ToolBubbleArgs};
+    use crate::tui_reducer_state::{ResultSection, ToolCallState};
+
+    for (duration_available, expected) in [(false, false), (true, true)] {
+        let state = ToolCallState::Done {
+            arguments: serde_json::json!({}),
+            result_section: ResultSection::plain(""),
+            content_sections: vec![],
+            summary: vec![],
+            duration: std::time::Duration::ZERO,
+            duration_available,
+            title_arguments: vec![],
+        };
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id: uuid::Uuid::new_v4(),
+                name: "spawn_subagent",
+                state: &state,
+                collapsed: true,
+                spinner_frame: 0,
+                elapsed_seconds: None,
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            80,
+        );
+        let text: String = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(text.contains("0.000s"), expected, "{text}");
+    }
+}
+
+#[test]
 fn failed_subagent_status_is_red_in_root_and_header_bubble_titles() {
     use super::{append_tool_bubble_lines, ToolBubbleArgs};
     use crate::theme::error_color;
@@ -728,6 +834,7 @@ fn failed_subagent_status_is_red_in_root_and_header_bubble_titles() {
     use ratatui::style::Modifier;
 
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({"label": "Inspect change"}),
         result_section: ResultSection::plain(""),
         content_sections: vec![],
@@ -1022,6 +1129,7 @@ fn collapsed_bash_shows_label_below_primary_and_right_aligned_time() {
     use crate::tui_reducer_state::ResultSection;
 
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({}),
         title_arguments: vec![
             ("command".into(), serde_json::json!("make test")),
@@ -1156,6 +1264,7 @@ fn collapsed_bash_label_is_visible_in_each_call_state() {
             progress_arguments: vec![],
         },
         ToolCallState::Done {
+            duration_available: true,
             arguments: serde_json::json!({}),
             content_sections: vec![],
             title_arguments: title_arguments.clone(),
@@ -1170,6 +1279,7 @@ fn collapsed_bash_label_is_visible_in_each_call_state() {
             error: "denied".into(),
         },
         ToolCallState::Error {
+            duration_available: false,
             content_sections: vec![],
             title_arguments,
             error: "failed".into(),
@@ -1329,6 +1439,7 @@ fn expanded_body_lists_result_pairs_first_and_output_last() {
         })
     };
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({}),
         title_arguments: vec![],
         content_sections: vec![
@@ -1374,6 +1485,7 @@ fn expanded_arguments_render_under_arguments_section() {
     use crate::tui_reducer_state::ResultSection;
 
     let state = ToolCallState::Done {
+        duration_available: true,
         arguments: serde_json::json!({}),
         title_arguments: vec![
             ("path".into(), serde_json::json!("docs/configuration.md")),

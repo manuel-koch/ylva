@@ -605,8 +605,18 @@ available.
 The following tools can be used by AI models during a conversation turn.
 
 Each tool call succeeds or fails with a structured result (`ok`/`result`/
-`error`, plus optional metadata) reported back to the model. Tool
-descriptions sent to the model include their argument schema. See
+`error`, plus optional metadata) reported back to the model. When available,
+`duration_ms` is the elapsed monotonic time, truncated to whole milliseconds
+and separate from tool-specific metadata. Measured zero is retained; unknown
+measurements are omitted. Ordinary calls measure execution after approval,
+including returned errors and timeouts, but excluding queue and approval wait.
+`clarify` measures the interaction from prompt dispatch to answer or
+cancellation. `spawn_subagent` measures synchronous admission; its later
+completion notice reports the distinct subagent run duration as optional
+`run_duration_ms`. For a parent stop, the run measurement ends at loop return
+or the earlier cancellation request immediately before signalling. Queued-only
+cancellations have no run duration. Tool descriptions sent to the model include
+their argument schema. See
 [implementation notes](./implementation-notes.md#tool-result-wire-protocol)
 for the wire format.
 
@@ -1334,7 +1344,10 @@ for the full mechanics.
   (`1h02m` from one hour), as in the Agents popup. Spinner and streamed-output updates keep their
   existing cadence. The timer continues while the subagent waits for approval
   and is replaced by the final duration with millisecond precision on completion
-  (`1m30s` from one minute on).
+  (`1m30s` from one minute on). Finished tool bubbles and Agents popup rows
+  omit unavailable durations, including never-started runs, but show measured
+  zero. Old lifecycle records can use a timestamp-derived display-only fallback;
+  it is never reported to the model as a measurement.
 - **Toast notifications:** transient messages appear in the bottom-right
   corner (e.g., `"✓ Copied to clipboard"`) and auto-dismiss after ~1.5 seconds.
 - **Scrollbar:** the chat scrollbar's thumb reaches the very bottom of the

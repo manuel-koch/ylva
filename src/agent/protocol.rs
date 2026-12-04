@@ -357,6 +357,7 @@ pub enum AgentEvent {
         result_metadata_schema: Option<serde_json::Value>,
         summary: Vec<(String, String)>,
         duration: std::time::Duration,
+        duration_measured: bool,
         content_sections: Vec<crate::agent::tools::Section>,
         attachments: Vec<ToolAttachment>,
     },
@@ -367,6 +368,7 @@ pub enum AgentEvent {
         output: Option<String>,
         is_output_truncated: bool,
         duration: std::time::Duration,
+        duration_measured: bool,
         content_sections: Vec<crate::agent::tools::Section>,
     },
     ToolKilled {
@@ -480,6 +482,8 @@ pub enum UiUpdate {
         result_section: crate::tui_reducer_state::ResultSection,
         summary: Vec<(String, String)>,
         duration: std::time::Duration,
+        /// Whether the displayed duration is available (including measured zero).
+        duration_available: bool,
         content_sections: Vec<crate::agent::tools::Section>,
         /// See `UiUpdate::ToolPending::run_id`.
         run_id: Option<Uuid>,
@@ -488,6 +492,8 @@ pub enum UiUpdate {
         id: Uuid,
         error: String,
         duration: std::time::Duration,
+        /// Whether the displayed duration is available (including measured zero).
+        duration_available: bool,
         content_sections: Vec<crate::agent::tools::Section>,
         /// See `UiUpdate::ToolPending::run_id`.
         run_id: Option<Uuid>,
@@ -600,6 +606,7 @@ pub enum UiUpdate {
         run_id: Uuid,
         status: String,
         result: Option<String>,
+        run_duration: Option<std::time::Duration>,
     },
     /// An estimated size against the active context window for the root run.
     /// `source` distinguishes a serialized request estimate from the model-view

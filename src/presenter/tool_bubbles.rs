@@ -244,6 +244,7 @@ pub(super) struct ToolDonePayload {
     pub(super) content_sections: Vec<crate::agent::tools::Section>,
     pub(super) summary: Vec<(String, String)>,
     pub(super) duration: std::time::Duration,
+    pub(super) duration_available: bool,
     pub(super) run_id: Option<Uuid>,
 }
 
@@ -255,6 +256,7 @@ pub(super) fn update_tool_bubble_to_done(state: &mut AppState, payload: ToolDone
         content_sections,
         summary,
         duration,
+        duration_available,
         run_id,
     } = payload;
     let (previous_arguments, previous_title_arguments) = state
@@ -295,6 +297,7 @@ pub(super) fn update_tool_bubble_to_done(state: &mut AppState, payload: ToolDone
                 content_sections,
                 summary,
                 duration,
+                duration_available,
                 title_arguments: previous_title_arguments,
             };
         }
@@ -311,6 +314,7 @@ pub(super) fn update_tool_bubble_to_done(state: &mut AppState, payload: ToolDone
                     content_sections,
                     summary,
                     duration,
+                    duration_available,
                     title_arguments: vec![],
                 }),
                 collapsed,

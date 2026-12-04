@@ -668,6 +668,7 @@ mod tests {
                     }
                     .to_string(),
                     state: Box::new(ToolCallState::Done {
+                        duration_available: true,
                         arguments: serde_json::json!({}),
                         title_arguments: Vec::new(),
                         content_sections: Vec::new(),
@@ -1012,6 +1013,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: crate::agent::tools::spawn_subagent::SpawnSubagentTool::NAME.to_string(),
             state: Box::new(ToolCallState::Done {
+                duration_available: true,
                 arguments: serde_json::json!({}),
                 result_section: crate::tui_reducer_state::ResultSection::plain("finished"),
                 content_sections: vec![],
@@ -1567,6 +1569,7 @@ mod tests {
             id: finished_bubble_id,
             name: crate::agent::tools::spawn_subagent::SpawnSubagentTool::NAME.to_string(),
             state: Box::new(ToolCallState::Done {
+                duration_available: true,
                 arguments: serde_json::json!({}),
                 result_section: crate::tui_reducer_state::ResultSection::plain("finished"),
                 content_sections: vec![],

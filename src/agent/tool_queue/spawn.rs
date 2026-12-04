@@ -67,6 +67,7 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
         .unwrap_or_default()
         .to_string();
 
+    let admission_started_at = std::time::Instant::now();
     let (status_text, run_id, outstanding_count) = match subagent_manager.as_mut() {
         Some(manager) => {
             let status = manager.spawn(task, briefing, agent_type, label.clone(), call_id);
@@ -82,6 +83,7 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
             (status_text, run_id, outstanding_count)
         }
         None => {
+            let admission_duration = admission_started_at.elapsed();
             // Structurally unreachable: `spawn_subagent` is only ever
             // registered when a `SubagentManager` is wired. Fail safe
             // rather than panic.
@@ -95,14 +97,16 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
                 error.clone(),
                 None,
                 false,
-                std::time::Duration::ZERO,
+                admission_duration,
+                true,
                 content_sections.clone(),
             );
             let _ = ui_tx
                 .send(UiUpdate::ToolError {
                     id: call_id,
                     error,
-                    duration: std::time::Duration::ZERO,
+                    duration: admission_duration,
+                    duration_available: true,
                     content_sections,
                     run_id: None,
                 })
@@ -111,6 +115,7 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
         }
     };
 
+    let admission_duration = admission_started_at.elapsed();
     spawn_content_sections.insert(call_id, content_sections);
     tracing::info!(tool_call_id = %call_id, status = status_text, %run_id, "spawn_subagent resolved");
     let result_value = serde_json::json!({
@@ -137,7 +142,8 @@ pub(in crate::agent) async fn resolve_spawn_subagent(
             .get(&call_id)
             .cloned()
             .unwrap_or_default(),
-        duration: std::time::Duration::ZERO,
+        duration: admission_duration,
+        duration_measured: true,
     });
     // No `ToolDone` here: `SubagentManager::spawn` already reported the
     // "running"/"queued" status via `UiUpdate::ToolProgress`. The bubble

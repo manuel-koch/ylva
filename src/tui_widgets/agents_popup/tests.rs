@@ -91,14 +91,17 @@ fn duration_is_flush_right_when_awaiting_input() {
 }
 
 #[test]
-fn missing_elapsed_shows_dash_and_hitboxes_are_recorded() {
+fn missing_elapsed_is_omitted_and_hitboxes_are_recorded() {
     let mut finished = row("replayed", AgentRowStatus::Finished);
     finished.is_current = true;
     let mut state = TuiState::new();
     state.agents_popup.rows = vec![row("queued job", AgentRowStatus::Queued), finished];
     state.agents_popup.selected_index = 1;
     let text = draw(&mut state, 80, 20);
-    assert!(text.contains(NO_DURATION));
+    assert_eq!(duration_text(&state.agents_popup.rows[1]), "");
+    let mut measured_zero = state.agents_popup.rows[1].clone();
+    measured_zero.elapsed = Some(Duration::ZERO);
+    assert_eq!(duration_text(&measured_zero), "0s");
     let marked: Vec<&str> = text
         .lines()
         .filter(|line| line.contains("replayed"))
@@ -212,7 +215,7 @@ fn a_wide_tool_count_column_stays_right_aligned_on_every_row() {
         .collect();
     assert_eq!(lines.len(), 2);
     for line in lines {
-        assert!(line.trim_end().ends_with("tools   –│"), "{line:?}");
+        assert!(line.trim_end().ends_with("tools   │"), "{line:?}");
     }
     assert!(text.contains("1234567 tools"), "{text}");
     assert!(text.contains("  2 tools"), "{text}");

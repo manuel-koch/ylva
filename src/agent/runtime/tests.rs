@@ -26,6 +26,7 @@ fn result_event(id: Uuid, name: &str, result: String, complete: bool) -> AgentEv
         result_metadata_schema: None,
         summary: vec![],
         duration: Duration::ZERO,
+        duration_measured: true,
         content_sections: vec![],
         attachments: vec![],
     }
@@ -42,6 +43,88 @@ fn delivery_run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
     ));
     state.own_run_id = Some(Uuid::new_v4());
     (state, updates)
+}
+
+#[test]
+fn ordinary_terminal_updates_match_persisted_duration_and_availability() {
+    crate::test_support::run_locked(async {
+        for (is_error, duration_measured, duration) in [
+            (false, true, Duration::ZERO),
+            (false, true, Duration::from_millis(123)),
+            (false, false, Duration::from_secs(3)),
+            (true, true, Duration::ZERO),
+            (true, true, Duration::from_millis(123)),
+            (true, false, Duration::from_secs(3)),
+        ] {
+            let (mut state, mut updates) = run_state();
+            state.max_tool_iterations = 0;
+            let id = Uuid::new_v4();
+            let event = if is_error {
+                AgentEvent::ToolError {
+                    id,
+                    name: "read".into(),
+                    error: "failed".into(),
+                    output: None,
+                    is_output_truncated: false,
+                    duration,
+                    duration_measured,
+                    content_sections: vec![],
+                }
+            } else {
+                let mut event = result_event(id, "read", "ok".into(), false);
+                if let AgentEvent::ToolDone {
+                    duration: elapsed,
+                    duration_measured: measured,
+                    ..
+                } = &mut event
+                {
+                    *elapsed = duration;
+                    *measured = duration_measured;
+                }
+                event
+            };
+            state.handle_agent_event(1, event).await;
+            let update = updates.recv().await.unwrap();
+            let (ui_duration, ui_available) = match update {
+                UiUpdate::ToolDone {
+                    duration,
+                    duration_available,
+                    ..
+                }
+                | UiUpdate::ToolError {
+                    duration,
+                    duration_available,
+                    ..
+                } => (duration, duration_available),
+                other => panic!("unexpected update: {other:?}"),
+            };
+            let outcome = state
+                .context
+                .messages()
+                .iter()
+                .find(|message| {
+                    matches!(
+                        message,
+                        Message::ToolResult { .. } | Message::ToolError { .. }
+                    )
+                })
+                .unwrap();
+            let (persisted_duration, persisted_measured) = match outcome {
+                Message::ToolResult { value } => (value.duration, value.duration_measured),
+                Message::ToolError {
+                    duration,
+                    duration_measured,
+                    ..
+                } => (*duration, *duration_measured),
+                _ => unreachable!(),
+            };
+            assert_eq!((ui_duration, ui_available), (duration, duration_measured));
+            assert_eq!(
+                (persisted_duration, persisted_measured),
+                (ui_duration, ui_available)
+            );
+        }
+    });
 }
 
 #[test]
@@ -123,14 +206,14 @@ fn complete_delivery_rejection_persists_one_error_and_never_success() {
                 result_event(id, "load_skill", " too large".repeat(4_000), true),
             )
             .await;
-        assert_eq!(state.context.messages().iter().filter(|message| matches!(message, Message::ToolError { id: error_id, error, .. } if *error_id == id && error.contains("complete result exceeds"))).count(), 1);
+        assert_eq!(state.context.messages().iter().filter(|message| matches!(message, Message::ToolError { id: error_id, error, duration_measured: true, .. } if *error_id == id && error.contains("complete result exceeds"))).count(), 1);
         assert!(!state
             .context
             .messages()
             .iter()
             .any(|message| matches!(message, Message::ToolResult { .. })));
         assert!(
-            matches!(updates.recv().await, Some(UiUpdate::ToolError { id: error_id, .. }) if id == error_id)
+            matches!(updates.recv().await, Some(UiUpdate::ToolError { id: error_id, duration: Duration::ZERO, duration_available: true, .. }) if id == error_id)
         );
         // A title command is a writer barrier after the queued transcript events.
         store.set_title("barrier".into()).await.unwrap();
@@ -586,6 +669,118 @@ fn text_trail_records_only_effective_human_responses_and_excludes_clarify() {
 }
 
 #[test]
+fn clarify_answer_and_cancellation_preserve_optional_interaction_timing() {
+    crate::test_support::run_locked(async {
+        for (command, has_start) in [
+            (AgentCommand::AnswerClarify("answer".into()), true),
+            (AgentCommand::AbortClarify, true),
+            (
+                AgentCommand::Stop {
+                    reason: String::new(),
+                },
+                true,
+            ),
+            (AgentCommand::AnswerClarify("answer".into()), false),
+            (AgentCommand::AbortClarify, false),
+        ] {
+            let (mut state, mut updates) = run_state();
+            state.max_tool_iterations = 0;
+            let mut registry = ToolRegistry::new();
+            registry.register(Arc::new(tools::clarify::ClarifyTool));
+            state.registry = Arc::new(registry);
+            let call = state
+                .registry
+                .create_call(
+                    "clarify",
+                    Uuid::new_v4(),
+                    serde_json::json!({"question":"Pick one"}),
+                )
+                .unwrap();
+            state.pending_tools.push_back(PendingTool::new(call));
+            state.advance_tool_queue(false).await;
+            assert!(matches!(
+                updates.try_recv(),
+                Ok(UiUpdate::ClarifyPending { .. })
+            ));
+            state.clarify_started_at =
+                has_start.then(|| std::time::Instant::now() - Duration::from_secs(2));
+            state.handle_command(Some(command)).await;
+            let outcome = state
+                .context
+                .messages()
+                .iter()
+                .find(|message| {
+                    matches!(
+                        message,
+                        Message::ToolResult { .. } | Message::ToolError { .. }
+                    )
+                })
+                .unwrap();
+            let (duration, measured) = match outcome {
+                Message::ToolResult { value } => (value.duration, value.duration_measured),
+                Message::ToolError {
+                    duration,
+                    duration_measured,
+                    ..
+                } => (*duration, *duration_measured),
+                _ => unreachable!(),
+            };
+            assert_eq!(measured, has_start);
+            let update = updates.try_recv().expect("clarify terminal update");
+            match update {
+                UiUpdate::ToolDone {
+                    duration: ui_duration,
+                    duration_available,
+                    ..
+                }
+                | UiUpdate::ToolError {
+                    duration: ui_duration,
+                    duration_available,
+                    ..
+                } => {
+                    assert_eq!((ui_duration, duration_available), (duration, measured));
+                }
+                other => panic!("unexpected update: {other:?}"),
+            }
+            if has_start {
+                assert!(duration >= Duration::from_secs(2));
+            } else {
+                assert_eq!(duration, Duration::ZERO);
+            }
+            assert!(state.clarify_started_at.is_none());
+        }
+    });
+}
+
+#[test]
+fn cancelled_runs_do_not_forward_late_child_updates() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let run_id = Uuid::new_v4();
+        state.cancelled_run_ids.insert(run_id);
+        state
+            .forward_subagent_update(UiUpdate::SubagentStarted {
+                run_id,
+                call_id: Uuid::new_v4(),
+                agent_type: "default".into(),
+                task: "task".into(),
+                label: "label".into(),
+            })
+            .await;
+        state
+            .forward_subagent_update(UiUpdate::ClarifyPending {
+                id: Uuid::new_v4(),
+                question: "late question".into(),
+                context: None,
+                choices: None,
+                run_id: Some(run_id),
+            })
+            .await;
+        assert!(updates.try_recv().is_err());
+    });
+}
+
+#[test]
 fn a_model_change_is_applied_at_once_when_idle_and_deferred_while_busy() {
     crate::test_support::run_locked(async {
         let (mut state, mut updates) = run_state();
@@ -648,6 +843,7 @@ fn ignored_inputs_poll_again_instead_of_completing_an_idle_subagent() {
         assert_eq!(
             state
                 .handle_subagent_finish(crate::subagent_manager::FinishResult {
+                    run_duration: None,
                     run_id,
                     call_id: Uuid::new_v4(),
                     origin: crate::subagent_manager::FinishResultOrigin::Runtime,
@@ -768,6 +964,7 @@ fn session_replacement_barrier_is_idempotent_blocks_mutations_and_requires_shutd
         assert_eq!(
             state
                 .handle_subagent_finish(crate::subagent_manager::FinishResult {
+                    run_duration: None,
                     run_id: Uuid::new_v4(),
                     call_id: Uuid::new_v4(),
                     origin: crate::subagent_manager::FinishResultOrigin::Runtime,
@@ -1068,8 +1265,19 @@ fn stop_cancels_two_running_subagents_and_one_queued_subagent() {
                 }
             });
         let (subagent_ui_tx, _subagent_ui_rx) = mpsc::unbounded_channel();
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::Store::create(
+            directory.path(),
+            directory.path(),
+            Uuid::new_v4(),
+            "mock",
+            "model",
+            None,
+        )
+        .unwrap();
         let mut manager =
-            crate::subagent_manager::SubagentManager::new(subagent_ui_tx, spawn_fn, Some(2));
+            crate::subagent_manager::SubagentManager::new(subagent_ui_tx, spawn_fn, Some(2))
+                .with_store(store.clone());
         let call_ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
         let run_ids: Vec<Uuid> = call_ids
             .iter()
@@ -1114,6 +1322,12 @@ fn stop_cancels_two_running_subagents_and_one_queued_subagent() {
                 _ => {}
             }
         }
+        store.flush().await;
+        let recorded = crate::Store::read_subagent_runs(store.path()).unwrap();
+        assert_eq!(recorded.len(), 2, "queued-only run is not persisted");
+        assert!(recorded
+            .iter()
+            .all(|run| run.status.as_deref() == Some("cancelled") && run.duration.is_none()));
         assert_eq!(cancelled_tool_done_ids.len(), 3);
         for call_id in call_ids {
             assert!(cancelled_tool_done_ids.contains(&call_id));
@@ -1121,9 +1335,32 @@ fn stop_cancels_two_running_subagents_and_one_queued_subagent() {
         let manager = state.subagent_manager.as_ref().unwrap();
         assert_eq!(manager.outstanding_count(), 0);
         assert_eq!(manager.queue_len(), 0);
-        for run_id in run_ids {
-            assert!(state.cancelled_run_ids.contains(&run_id));
+        for run_id in &run_ids {
+            assert!(state.cancelled_run_ids.contains(run_id));
         }
+        let messages_before_late_finish = state.context.messages().to_vec();
+        assert_eq!(
+            state
+                .handle_subagent_finish(crate::subagent_manager::FinishResult {
+                    run_id: run_ids[0],
+                    call_id: call_ids[0],
+                    origin: crate::subagent_manager::FinishResultOrigin::Agent,
+                    status: "success".to_string(),
+                    result: Some("late result".to_string()),
+                    error: None,
+                    sources: vec![],
+                    run_duration: Some(Duration::from_secs(99)),
+                })
+                .await,
+            LoopControl::PollAgain
+        );
+        assert_eq!(state.context.messages(), messages_before_late_finish);
+        store.flush().await;
+        let persisted = crate::Store::read_subagent_runs(store.path()).unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert!(persisted
+            .iter()
+            .all(|run| run.status.as_deref() == Some("cancelled")));
         assert_eq!(cancelled_subagent_done_run_ids.len(), 3);
         for run_id in state.cancelled_run_ids.iter() {
             assert!(cancelled_subagent_done_run_ids.contains(run_id));

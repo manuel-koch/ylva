@@ -135,6 +135,154 @@ fn tool_execution_log_events_carry_spanned_tool_call_id() {
     assert_eq!(written, "XYZ");
 }
 
+struct SlowFirstPollCall {
+    inner: Box<dyn ToolCall>,
+}
+
+impl ToolCall for SlowFirstPollCall {
+    fn id(&self) -> Uuid {
+        self.inner.id()
+    }
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn arguments(&self) -> &serde_json::Value {
+        self.inner.arguments()
+    }
+    fn timeout_secs(&self) -> u64 {
+        0
+    }
+    fn argument_order(&self, key: &str) -> usize {
+        self.inner.argument_order(key)
+    }
+    fn non_default_redacted_arguments(&self) -> Vec<(String, serde_json::Value)> {
+        self.inner.non_default_redacted_arguments()
+    }
+    fn run(
+        self: Box<Self>,
+    ) -> BoxFuture<'static, Result<Box<dyn tools::ToolCallResult>, tools::ToolError>> {
+        Box::pin(async move {
+            std::thread::sleep(Duration::from_millis(30));
+            std::future::pending().await
+        })
+    }
+}
+
+#[test]
+fn outer_timeout_reports_actual_time_after_tool_first_poll() {
+    crate::test_support::run_locked(async {
+        let registry = tools::default_registry(
+            Arc::new(std::sync::RwLock::new(crate::sandbox::Sandbox::new())),
+            tools::ToolRegistryConfig::default(),
+        )
+        .expect("registry");
+        let inner = registry
+            .create_call(
+                "bash",
+                Uuid::new_v4(),
+                serde_json::json!({"command":"true"}),
+            )
+            .unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        PendingTool::new(Box::new(SlowFirstPollCall { inner })).execute(sender, 0, None, None);
+        let (_, event) = tokio::time::timeout(Duration::from_secs(3), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event {
+            AgentEvent::ToolError {
+                duration,
+                duration_measured,
+                ..
+            } => {
+                assert!(duration_measured);
+                assert!(duration >= Duration::from_millis(25), "{duration:?}")
+            }
+            other => panic!("expected timeout, got {other:?}"),
+        }
+    });
+}
+
+#[test]
+fn cancellation_before_first_poll_never_emits_a_measured_outcome() {
+    crate::test_support::run_locked(async {
+        let registry = tools::default_registry(
+            Arc::new(std::sync::RwLock::new(crate::sandbox::Sandbox::new())),
+            tools::ToolRegistryConfig::default(),
+        )
+        .expect("registry");
+        let inner = registry
+            .create_call(
+                "bash",
+                Uuid::new_v4(),
+                serde_json::json!({"command":"true"}),
+            )
+            .unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let cancel =
+            PendingTool::new(Box::new(SlowFirstPollCall { inner })).execute(sender, 0, None, None);
+        cancel.cancel();
+        let (_, event) = tokio::time::timeout(Duration::from_secs(3), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, AgentEvent::ToolKilled { .. }));
+    });
+}
+
+#[test]
+fn bash_outcomes_keep_output_and_measured_duration() {
+    crate::test_support::run_locked(async {
+        let sandbox =
+            crate::SandboxContext::new(Arc::new(std::sync::RwLock::new(crate::Sandbox::new())));
+        let tool = tools::bash::BashTool::with_timeout(1, sandbox);
+        for (command, succeeds) in [
+            ("echo success", true),
+            ("echo failed; exit 3", false),
+            ("echo partial; sleep 30", false),
+        ] {
+            let (sender, mut receiver) = mpsc::channel(2);
+            let call = tools::Tool::create_call(
+                &tool,
+                Uuid::new_v4(),
+                serde_json::json!({"command":command}),
+            );
+            PendingTool::new(call).execute(sender, 0, None, None);
+            let (_, event) = tokio::time::timeout(Duration::from_secs(8), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match event {
+                AgentEvent::ToolDone {
+                    result,
+                    duration_measured,
+                    ..
+                } if succeeds => {
+                    assert!(duration_measured);
+                    assert!(result.contains("success"));
+                }
+                AgentEvent::ToolError {
+                    output,
+                    duration,
+                    duration_measured,
+                    ..
+                } if !succeeds => {
+                    assert!(duration_measured);
+                    assert!(output.unwrap().contains(if command.contains("partial") {
+                        "partial"
+                    } else {
+                        "failed"
+                    }));
+                    if command.contains("partial") {
+                        assert!(duration >= Duration::from_millis(800));
+                    }
+                }
+                other => panic!("unexpected outcome: {other:?}"),
+            }
+        }
+    });
+}
+
 #[test]
 fn bash_tool_receives_the_session_id_passed_to_execute() {
     crate::test_support::run_locked(async {

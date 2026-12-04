@@ -337,7 +337,7 @@ async fn assert_ten_page_batch_continues(summary_succeeds: bool) {
         interval,
     ));
     let mut config = common::test_engine_config();
-    config.context_length = Some(6_000);
+    config.context_length = Some(6_500);
     config.soft_compaction_threshold = 0.4;
     config.compact_target_ratio = 0.25;
     let engine = Arc::new(EngineImpl::new(provider.clone(), config.clone()));

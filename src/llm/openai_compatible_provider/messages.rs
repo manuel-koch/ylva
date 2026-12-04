@@ -148,14 +148,7 @@ fn serialize_tool_result(
     value: &crate::agent::ToolResult,
     result_marker: Option<&str>,
 ) -> serde_json::Value {
-    let content = ToolEnvelope {
-        ok: true,
-        result: Some(result_marker.unwrap_or(&value.result).to_string()),
-        error: None,
-        result_metadata: value.result_metadata.clone(),
-        result_metadata_schema: value.result_metadata_schema.clone(),
-    }
-    .to_string_checked();
+    let content = ToolEnvelope::from_result(value, result_marker).to_string_checked();
     serde_json::json!({
         "role": "tool",
         "tool_call_id": value.id.to_string(),
@@ -164,17 +157,12 @@ fn serialize_tool_result(
 }
 
 fn serialize_tool_error(message: &Message) -> serde_json::Value {
-    let Message::ToolError { id, error, .. } = message else {
+    let Message::ToolError { id, .. } = message else {
         unreachable!("only tool errors reach this helper")
     };
-    let content = ToolEnvelope {
-        ok: false,
-        result: None,
-        error: Some(error.clone()),
-        result_metadata: None,
-        result_metadata_schema: None,
-    }
-    .to_string_checked();
+    let content = ToolEnvelope::from_error(message)
+        .expect("only tool errors reach this helper")
+        .to_string_checked();
     serde_json::json!({
         "role": "tool",
         "tool_call_id": id.to_string(),
@@ -374,6 +362,7 @@ mod tests {
                     summary: vec![],
                     content_sections: vec![],
                     duration: std::time::Duration::ZERO,
+                    duration_measured: false,
                 },
             },
             Message::ToolError {
@@ -382,6 +371,7 @@ mod tests {
                 error: "boom".into(),
                 display_error: None,
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
                 content_sections: vec![],
             },
         ];
@@ -412,6 +402,114 @@ mod tests {
     }
 
     #[test]
+    fn measured_success_and_error_envelopes_keep_status_output_and_metadata() {
+        use crate::agent::ToolResult;
+        use std::time::Duration;
+
+        let success_id = uuid::Uuid::new_v4();
+        let error_id = uuid::Uuid::new_v4();
+        let messages = vec![
+            Message::ToolResult {
+                value: ToolResult {
+                    id: success_id,
+                    name: "bash".into(),
+                    result: "output".into(),
+                    attachments: vec![],
+                    result_section_id: None,
+                    result_metadata: Some(serde_json::json!({"output_bytes": 6})),
+                    result_metadata_schema: Some(serde_json::json!({"type": "object"})),
+                    summary: vec![],
+                    content_sections: vec![],
+                    duration: Duration::from_micros(1_999),
+                    duration_measured: true,
+                },
+            },
+            Message::ToolError {
+                id: error_id,
+                name: "bash".into(),
+                error: "exit 1\n\nOutput:\nfailed".into(),
+                display_error: Some("exit 1".into()),
+                duration: Duration::from_millis(42),
+                duration_measured: true,
+                content_sections: vec![],
+            },
+        ];
+        let chat = serialize_messages(&messages);
+        let success: serde_json::Value =
+            serde_json::from_str(chat[0]["content"].as_str().unwrap()).unwrap();
+        let error: serde_json::Value =
+            serde_json::from_str(chat[1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            success,
+            serde_json::json!({
+                "ok": true, "result": "output", "duration_ms": 1,
+                "result_metadata": {"output_bytes": 6},
+                "result_metadata_schema": {"type": "object"}
+            })
+        );
+        assert_eq!(
+            error,
+            serde_json::json!({
+                "ok": false, "error": "exit 1\n\nOutput:\nfailed", "duration_ms": 42
+            })
+        );
+        let responses = crate::llm::openai_responses::responses_input(&chat);
+        assert_eq!(responses[0]["output"], chat[0]["content"]);
+        assert_eq!(responses[1]["output"], chat[1]["content"]);
+    }
+
+    #[test]
+    fn duration_envelopes_distinguish_measured_zero_unknown_and_saturation() {
+        use std::time::Duration;
+
+        let mut success = attachment_result(
+            uuid::Uuid::new_v4(),
+            "output",
+            crate::agent::ToolAttachment::Image {
+                media_type: "image/png".into(),
+            },
+        );
+        let Message::ToolResult { value } = &mut success else {
+            unreachable!()
+        };
+        value.attachments.clear();
+        value.duration = Duration::from_micros(999);
+        value.duration_measured = true;
+        let mut error = Message::ToolError {
+            id: uuid::Uuid::new_v4(),
+            name: "bash".into(),
+            error: "failure".into(),
+            display_error: None,
+            duration: Duration::MAX,
+            duration_measured: true,
+            content_sections: vec![],
+        };
+        let chat = serialize_messages(&[success.clone(), error.clone()]);
+        let first: serde_json::Value =
+            serde_json::from_str(chat[0]["content"].as_str().unwrap()).unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(chat[1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(first["duration_ms"], 0);
+        assert_eq!(second["duration_ms"].as_u64(), Some(u64::MAX));
+
+        if let Message::ToolResult { value } = &mut success {
+            value.duration_measured = false;
+        }
+        if let Message::ToolError {
+            duration_measured, ..
+        } = &mut error
+        {
+            *duration_measured = false;
+        }
+        let unknown = serialize_messages(&[success, error]);
+        for item in unknown.as_array().unwrap() {
+            let envelope: serde_json::Value =
+                serde_json::from_str(item["content"].as_str().unwrap()).unwrap();
+            assert!(envelope.get("duration_ms").is_none());
+        }
+    }
+
+    #[test]
     fn serialize_messages_empty_slice_yields_empty_array() {
         assert_eq!(serialize_messages(&[]), serde_json::json!([]));
     }
@@ -436,6 +534,7 @@ mod tests {
                 summary: vec![],
                 content_sections: vec![],
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
             },
         }
     }
@@ -444,13 +543,18 @@ mod tests {
     fn capable_image_projection_sends_marker_and_one_standard_image_part() {
         let id = uuid::Uuid::new_v4();
         let encoded = "PNG_SENTINEL";
-        let messages = vec![attachment_result(
+        let mut messages = vec![attachment_result(
             id,
             encoded,
             crate::agent::ToolAttachment::Image {
                 media_type: "image/png".to_string(),
             },
         )];
+        if let Message::ToolResult { value } = &mut messages[0] {
+            value.duration = std::time::Duration::from_millis(17);
+            value.duration_measured = true;
+            value.result_metadata_schema = Some(serde_json::json!({"type": "object"}));
+        }
 
         let value = serialize_messages_with_policy(
             &messages,
@@ -459,7 +563,18 @@ mod tests {
         );
         assert_eq!(value.as_array().expect("messages").len(), 2);
         let tool_content = value[0]["content"].as_str().expect("tool content string");
-        assert!(tool_content.contains("[image attached]"));
+        let envelope: serde_json::Value = serde_json::from_str(tool_content).unwrap();
+        assert_eq!(
+            envelope,
+            serde_json::json!({
+                "ok": true, "result": "[image attached]", "duration_ms": 17,
+                "result_metadata": {"read_bytes": 4, "encoding": "base64"},
+                "result_metadata_schema": {"type": "object"}
+            })
+        );
+        let responses = crate::llm::openai_responses::responses_input(&value);
+        assert_eq!(responses[0]["output"], value[0]["content"]);
+        assert_eq!(responses[1]["content"][1]["type"], "input_image");
         assert!(!tool_content.contains(encoded));
         assert_eq!(value[1]["role"], "user");
         assert_eq!(value[1]["content"][0]["type"], "text");
@@ -547,6 +662,7 @@ mod tests {
                 error: "failed".to_string(),
                 display_error: None,
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
                 content_sections: vec![],
             },
             attachment_result(

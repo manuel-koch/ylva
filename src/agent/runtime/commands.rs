@@ -167,6 +167,7 @@ impl RunState {
             None,
             false,
             std::time::Duration::ZERO,
+            false,
             denied_content_sections.clone(),
         );
         // Keep the model-facing denial protocol the same for all hosts.
@@ -183,6 +184,7 @@ impl RunState {
                 id: call_id,
                 error,
                 duration: std::time::Duration::ZERO,
+                duration_available: false,
                 content_sections: denied_content_sections,
                 run_id: self.own_run_id,
             })
@@ -719,11 +721,11 @@ impl RunState {
                     let choices_sections = tools::clarify::ClarifyTool::answer_display_sections(
                         pending.call.arguments(),
                     );
-                    let duration = self
+                    let measured_duration = self
                         .clarify_started_at
                         .take()
-                        .map(|started| started.elapsed())
-                        .unwrap_or(std::time::Duration::ZERO);
+                        .map(|started| started.elapsed());
+                    let duration = measured_duration.unwrap_or_default();
                     crate::run_report::record_tool_call(
                         tools::clarify::ClarifyTool::NAME,
                         crate::run_report::ToolCallOutcome::Completed,
@@ -741,6 +743,7 @@ impl RunState {
                         summary: vec![],
                         content_sections: choices_sections.clone(),
                         duration,
+                        duration_measured: measured_duration.is_some(),
                     });
                     let _ = self
                         .ui_tx
@@ -754,6 +757,7 @@ impl RunState {
                             },
                             summary: vec![],
                             duration,
+                            duration_available: measured_duration.is_some(),
                             content_sections: choices_sections,
                             run_id: self.own_run_id,
                         })
@@ -772,6 +776,11 @@ impl RunState {
                     let pending = self.pending_tools.pop_front().expect("checked front");
                     let call_id = pending.call.id();
                     let error = "User aborted the clarify question without answering.".to_string();
+                    let measured_duration = self
+                        .clarify_started_at
+                        .take()
+                        .map(|started| started.elapsed());
+                    let duration = measured_duration.unwrap_or_default();
                     crate::run_report::record_tool_call(
                         tools::clarify::ClarifyTool::NAME,
                         crate::run_report::ToolCallOutcome::Denied,
@@ -782,7 +791,8 @@ impl RunState {
                         error.clone(),
                         None,
                         false,
-                        std::time::Duration::ZERO,
+                        duration,
+                        measured_duration.is_some(),
                         vec![],
                     );
                     let _ = self
@@ -790,7 +800,8 @@ impl RunState {
                         .send(UiUpdate::ToolError {
                             id: call_id,
                             error,
-                            duration: std::time::Duration::ZERO,
+                            duration,
+                            duration_available: measured_duration.is_some(),
                             content_sections: vec![],
                             run_id: self.own_run_id,
                         })
@@ -800,17 +811,15 @@ impl RunState {
                 }
             }
             AgentCommand::Stop { reason } => {
+                let clarify_duration = self
+                    .clarify_started_at
+                    .take()
+                    .map(|started| started.elapsed());
                 self.reset_compaction().await;
                 if let Some(manager) = self.subagent_manager.as_mut() {
                     let cancelled_spawns = manager.cancel_all().await;
                     let cancelled_count = cancelled_spawns.len();
                     for (index, cancelled) in cancelled_spawns.into_iter().enumerate() {
-                        // Store integration (subagent_result JSONL
-                        // record) lands in Phase 6.11; for now
-                        // the cancellation is only logged, but
-                        // the tool bubble/context still get a
-                        // proper terminal state below instead
-                        // of being left stuck mid-flight.
                         tracing::info!(
                             run_id = %cancelled.run_id,
                             tool_call_id = %cancelled.call_id,
@@ -821,40 +830,45 @@ impl RunState {
                             .spawn_content_sections
                             .remove(&cancelled.call_id)
                             .unwrap_or_default();
-                        content_sections.push(tools::Section::Content(tools::ContentSection {
-                            label: Some("Output".to_string()),
-                            content:
-                                "Cancelled: the parent agent stopped before the subagent finished."
-                                    .to_string(),
-                            file_extension: Some("md".to_string()),
-                            line_number_offset: None,
-                        }));
+                        let cancellation_message =
+                            "Cancelled: the parent agent stopped before the subagent finished.";
                         let cancellation_result = crate::subagent_manager::FinishResult {
+                            run_duration: cancelled.run_duration,
                             run_id: cancelled.run_id,
                             call_id: cancelled.call_id,
                             origin: crate::subagent_manager::FinishResultOrigin::Runtime,
                             status: crate::subagent_manager::STATUS_CANCELLED.to_string(),
                             result: None,
-                            error: Some(
-                                "The parent agent stopped before the subagent finished."
-                                    .to_string(),
-                            ),
+                            error: Some(cancellation_message.to_string()),
                             sources: vec![],
                         };
+                        if cancelled.admitted {
+                            manager.record_subagent_result(&cancellation_result);
+                        }
+                        content_sections.push(tools::Section::Content(tools::ContentSection {
+                            label: Some("Output".to_string()),
+                            content: cancellation_message.to_string(),
+                            file_extension: Some("md".to_string()),
+                            line_number_offset: None,
+                        }));
                         let _ = self
                             .ui_tx
                             .send(UiUpdate::SubagentDone {
                                 run_id: cancelled.run_id,
                                 status: cancellation_result.status.clone(),
                                 result: None,
+                                run_duration: cancelled.run_duration,
                             })
                             .await;
                         let outstanding_count = cancelled_count.saturating_sub(index + 1);
-                        let result_text = serde_json::to_string(
-                            &cancellation_result
-                                .to_completion_json(&cancelled.label, outstanding_count),
-                        )
-                        .unwrap_or_default();
+                        let mut completion_event = cancellation_result
+                            .to_completion_json(&cancelled.label, outstanding_count);
+                        // The model-facing notice retains its established wording.
+                        completion_event["error"] = serde_json::json!(
+                            "The parent agent stopped before the subagent finished."
+                        );
+                        let result_text =
+                            serde_json::to_string(&completion_event).unwrap_or_default();
                         self.context.push_async_harness_notice(format!(
                                                 "Subagent completion event for \
                                                  `{tool_name}`; the structured JSON is harness \
@@ -875,7 +889,8 @@ impl RunState {
                                     "status".to_string(),
                                     crate::subagent_manager::STATUS_CANCELLED.to_string(),
                                 )],
-                                duration: std::time::Duration::ZERO,
+                                duration: cancelled.run_duration.unwrap_or_default(),
+                                duration_available: cancelled.run_duration.is_some(),
                                 content_sections,
                                 run_id: self.own_run_id,
                             })
@@ -917,7 +932,8 @@ impl RunState {
                             error.clone(),
                             None,
                             false,
-                            std::time::Duration::ZERO,
+                            clarify_duration.unwrap_or_default(),
+                            clarify_duration.is_some(),
                             content_sections.clone(),
                         );
                         let _ = self
@@ -925,7 +941,8 @@ impl RunState {
                             .send(UiUpdate::ToolError {
                                 id,
                                 error,
-                                duration: std::time::Duration::ZERO,
+                                duration: clarify_duration.unwrap_or_default(),
+                                duration_available: clarify_duration.is_some(),
                                 content_sections,
                                 run_id: self.own_run_id,
                             })
@@ -951,6 +968,7 @@ impl RunState {
                             None,
                             false,
                             std::time::Duration::ZERO,
+                            false,
                             pending.call.pending_content_sections(),
                         );
                     }
@@ -984,6 +1002,7 @@ impl RunState {
                             None,
                             false,
                             std::time::Duration::ZERO,
+                            false,
                             content_sections.clone(),
                         );
                         if first {
@@ -993,6 +1012,7 @@ impl RunState {
                                     id,
                                     error,
                                     duration: std::time::Duration::ZERO,
+                                    duration_available: false,
                                     content_sections,
                                     run_id: self.own_run_id,
                                 })
@@ -1008,6 +1028,7 @@ impl RunState {
                 }
             }
             AgentCommand::ClearContext => {
+                self.clarify_started_at = None;
                 self.request_waiting_for_startup_checks = false;
                 self.clear_temporary_grants();
                 // Interrupt whatever was in flight before

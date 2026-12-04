@@ -157,6 +157,7 @@ fn push_tool_result_and_error_append_messages() {
         summary: vec![],
         content_sections: vec![],
         duration: std::time::Duration::ZERO,
+        duration_measured: false,
     });
     context.push_tool_error(
         id,
@@ -165,6 +166,7 @@ fn push_tool_result_and_error_append_messages() {
         None,
         false,
         std::time::Duration::ZERO,
+        false,
         vec![],
     );
     assert_eq!(
@@ -181,6 +183,7 @@ fn push_tool_result_and_error_append_messages() {
                 summary: vec![],
                 content_sections: vec![],
                 duration: std::time::Duration::ZERO,
+                duration_measured: false,
             },
         }
     );
@@ -192,6 +195,7 @@ fn push_tool_result_and_error_append_messages() {
             error: "denied".into(),
             display_error: None,
             duration: std::time::Duration::ZERO,
+            duration_measured: false,
             content_sections: vec![],
         }
     );
@@ -208,6 +212,7 @@ fn push_tool_error_keeps_output_for_model_and_header_for_display() {
         Some("boom"),
         false,
         std::time::Duration::ZERO,
+        false,
         vec![],
     );
     assert!(matches!(
@@ -246,7 +251,7 @@ fn hydrate_appends_after_system_prompts_and_synthesizes_orphaned_tool_error() {
     ));
     assert!(matches!(
         context.messages().last(),
-        Some(Message::ToolError { id: error_id, name, error, display_error: None, duration, content_sections })
+        Some(Message::ToolError { id: error_id, name, error, display_error: None, duration, content_sections, .. })
             if *error_id == id
                 && name == "read"
                 && error == "Tool call did not complete before the session ended."

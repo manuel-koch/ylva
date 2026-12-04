@@ -256,6 +256,7 @@ Each `role: "tool"` message carries JSON derived from `ToolEnvelope`:
 {
   "ok": true,
   "result": "...",
+  "duration_ms": 12,
   "result_metadata": { "field": "value" },
   "result_metadata_schema": {
     "field": { "type": "...", "description": "..." }
@@ -263,9 +264,15 @@ Each `role: "tool"` message carries JSON derived from `ToolEnvelope`:
 }
 ```
 
-A failure is `{ "ok": false, "error": "..." }`. Metadata and schema are
-omitted when absent; the schema is generated from the populated fields, so it
-follows the data. See [features](./features.md#tools-to-be-used-by-models).
+A failure is `{ "ok": false, "error": "..." }`, with `duration_ms` when
+measured. Metadata and schema are omitted when absent; the schema is generated
+from the populated fields, so it follows the data. Provider serialization and
+token budgeting share the same envelope construction. The execution boundary
+owns ordinary timing; the subagent loop owns its separate completion timing,
+which is captured before UI drain and transcript work. The parent-stop timing
+boundary is sampled immediately before cancellation is signalled because the
+token does not expose its internal signal instant. See
+[features](./features.md#tools-to-be-used-by-models).
 
 - The per-response tool-call limit (`MAX_TOOL_CALLS_PER_RESPONSE`) rejects the
   *whole* response: the stream is cancelled, the partial batch discarded, a
