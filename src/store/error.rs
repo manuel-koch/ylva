@@ -29,7 +29,7 @@ pub enum StoreError {
     UnsupportedMaintenance,
     #[error("session '{session_id}' not found at {}", display_path(path))]
     SessionNotFound { session_id: Uuid, path: PathBuf },
-    #[error("session '{session_id}' is open in another Ylva process")]
+    #[error("session '{session_id}' is already open (in this or another Ylva process)")]
     SessionLocked { session_id: Uuid },
     #[error("cannot resolve the home directory for ~/.ylva")]
     HomeDirectoryNotFound,

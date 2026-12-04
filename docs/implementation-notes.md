@@ -17,7 +17,10 @@ module inventories, constants or field lists; read the source.
   after `/clear`), never a startup capture.
 - The TUI keeps a *storeless* configuration factory so it does not pin the
   startup session lock after replacement; provider connection limiters stay
-  shared.
+  shared. Likewise `AgentLoop::run` takes (not clones) the loop's store handle,
+  so after `/clear` only the current-store handle and the context own the
+  session; a leftover clone would keep the former session locked and make
+  `/session` → Resume fail as "already open".
 - `SessionExitGuard` observes the shared current-store handle so `/clear` does
   not leave a stale startup identity; the binary prints it only after terminal
   restoration.

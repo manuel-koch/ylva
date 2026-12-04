@@ -238,7 +238,9 @@ impl AgentLoop {
         let compaction_summary_prompt = std::mem::take(&mut self.compaction_summary_prompt);
         let startup_compaction_checks = std::mem::take(&mut self.startup_compaction_checks);
         let agent_type = self.agent_type.clone();
-        let store = self.store.clone();
+        // Taken, not cloned: a handle left on the loop would keep the former
+        // session's lock alive after `AgentCommand::ClearContext` rolls over.
+        let store = self.store.take();
         let finished_status = self.finished_status.take();
         let session_id = self.session_id;
         let current_store = Arc::clone(&self.current_store);

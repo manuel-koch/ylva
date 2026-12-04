@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::store::SubagentSessionHeader;
+use crate::StoreError;
 
 #[test]
 fn stream_failure_emits_one_user_visible_error() {
@@ -548,5 +549,95 @@ fn model_change_re_reports_context_usage_against_the_new_window() {
 
         drop(agent_loop);
         handle.await.expect("loop joins").expect("loop shuts down");
+    });
+}
+
+/// Roll a store-backed loop over with `/clear` and report whether the former
+/// session can be resumed again while the loop is still alive.
+async fn resume_former_session_after_clear(stream_in_flight: bool) -> Result<(), StoreError> {
+    let temporary_directory = tempfile::tempdir().expect("temporary directory");
+    let chats_root = temporary_directory.path().join("chats");
+    let former_session_id = Uuid::new_v4();
+    let store = crate::store::Store::create(
+        &chats_root,
+        temporary_directory.path(),
+        former_session_id,
+        "mock",
+        "test-model",
+        None,
+    )
+    .expect("store created");
+    let engine: Arc<dyn Engine> = Arc::new(EngineImpl::new(
+        Arc::new(MockProvider::new(
+            vec!["reply".into(), "more".into()],
+            Duration::from_millis(100),
+        )),
+        test_engine().config(),
+    ));
+    let (agent_loop, mut ui_rx) = AgentLoop::new(engine, Arc::new(ToolRegistry::new()));
+    // Ownership of the store moves into the loop; no other handle is kept.
+    let mut agent_loop = agent_loop.with_store(store);
+    let handle = agent_loop.run();
+    agent_loop
+        .send_command(AgentCommand::Prompt("do the task".into()))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ui_rx.recv().await {
+                Some(UiUpdate::StreamStarted) if stream_in_flight => break,
+                Some(UiUpdate::StreamDone) => break,
+                None => panic!("update channel closed"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the prompt turn reaches the requested state");
+    agent_loop.send_command(AgentCommand::ClearContext).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while agent_loop.store().map(|store| store.session_id()) == Some(former_session_id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the loop rolls over to a replacement session");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match crate::store::Store::resume(
+                &chats_root,
+                temporary_directory.path(),
+                former_session_id,
+            ) {
+                Err(StoreError::SessionLocked { .. }) => tokio::task::yield_now().await,
+                other => break other.map(drop),
+            }
+        }
+    })
+    .await
+    .unwrap_or(Err(StoreError::SessionLocked {
+        session_id: former_session_id,
+    }));
+
+    drop(agent_loop);
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    outcome
+}
+
+#[test]
+fn clear_context_releases_the_former_session_lock_after_a_finished_turn() {
+    crate::test_support::run_locked(async {
+        resume_former_session_after_clear(false)
+            .await
+            .expect("the former session is resumable after /clear");
+    });
+}
+
+#[test]
+fn clear_context_releases_the_former_session_lock_while_a_stream_is_in_flight() {
+    crate::test_support::run_locked(async {
+        resume_former_session_after_clear(true)
+            .await
+            .expect("the former session is resumable after /clear");
     });
 }

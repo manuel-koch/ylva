@@ -1144,3 +1144,93 @@ fn delete_session_removes_the_transcript_and_reports_missing_sessions() {
         super::super::sessions::delete_session(directory.path(), &project_key, session_id).is_err()
     );
 }
+
+#[test]
+fn clear_then_resume_of_the_former_session_is_not_reported_as_in_use() {
+    crate::test_support::run_locked(async {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let original_store = Store::create(
+            directory.path(),
+            &cwd,
+            Uuid::new_v4(),
+            "mock",
+            "configured",
+            Some("default"),
+        )
+        .unwrap();
+        // Mirrors `TuiApp::run`: the root agent owns the store and the
+        // driver keeps only a store-less configuration factory.
+        let factory = session_factory().with_store(original_store);
+        let profile = ProfileConfig::default();
+        let (agent, updates) = factory.create(&profile, "default", Role::Root).unwrap();
+        let configuration_factory = Arc::new(factory.without_store());
+        drop(factory);
+        let (title_update_tx, title_update_rx) = mpsc::unbounded_channel();
+        let (frames_sender, mut frames) = mpsc::unbounded_channel();
+        let mut terminal = Terminal::new(SessionTestBackend {
+            backend: TestBackend::new(140, 40),
+            frames: frames_sender,
+        })
+        .unwrap();
+        let (actions, action_rx) = mpsc::channel(32);
+        let controller = async {
+            submit(&actions, "task before clear").await;
+            wait_for_frame(&mut frames, "finished answer").await;
+            submit(&actions, "/clear").await;
+            wait_for_frame(&mut frames, "Conversation cleared").await;
+            submit(&actions, "/session").await;
+            wait_for_frame(&mut frames, "enter activate").await;
+            actions
+                .send(AppAction::KeyInput(key_event(KeyCode::Enter)))
+                .await
+                .unwrap();
+            let outcome = tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(frame) = frames.recv().await {
+                    if frame.contains("is already open") {
+                        return Err(frame);
+                    }
+                    if frame.contains("task before clear") && !frame.contains("enter activate") {
+                        return Ok(());
+                    }
+                }
+                Err("frame channel closed before the session was resumed".to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("the former session was never resumed".to_string()));
+            actions.send(AppAction::CtrlC).await.unwrap();
+            actions.send(AppAction::CtrlC).await.unwrap();
+            outcome
+        };
+        let mut clipboard = NoopClipboard;
+        let run = run_tui_with_title(
+            &mut terminal,
+            agent,
+            updates,
+            None,
+            action_rx,
+            &mut clipboard,
+            TuiRuntime {
+                driver: Some(TitleDriver {
+                    factory: configuration_factory,
+                    profile,
+                    attempt: TitleAttempt::default(),
+                    title_update_tx,
+                }),
+                update_rx: title_update_rx,
+                display_metadata: TuiDisplayMetadata::default(),
+                input_history_limit: 50,
+                tui_config: Default::default(),
+                exit_snapshot: None,
+                unactivated_clones: Arc::default(),
+                startup_notice: None,
+                ..TuiRuntime::disabled()
+            },
+        );
+        let (state, outcome) = tokio::join!(run, controller);
+        let _ = state.unwrap();
+        if let Err(reason) = outcome {
+            panic!("resuming the former session after /clear failed:\n{reason}");
+        }
+    });
+}

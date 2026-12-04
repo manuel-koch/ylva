@@ -345,7 +345,7 @@ async fn pure_orchestration_lists_and_maintains_without_environment_changes() {
         .unwrap(),
         1
     );
-    assert!(String::from_utf8_lossy(&diagnostics).contains("open in another"));
+    assert!(String::from_utf8_lossy(&diagnostics).contains("is already open"));
     drop(store);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     output.clear();

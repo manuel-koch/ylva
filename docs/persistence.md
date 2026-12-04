@@ -326,7 +326,7 @@ any of this automatically.
 
 While a session is open, Ylva holds an exclusive lock on its
 `<session_id>.lock` file. A second Ylva that opens the same session fails at once
-with "session … is open in another Ylva process". It does not wait or mix its
+with "session … is already open (in this or another Ylva process)". It does not wait or mix its
 writes into the file. The lock is released when the session closes. Ylva keeps
 lock files and never deletes them during maintenance. Writing the title does not
 release the lock.
