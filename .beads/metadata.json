@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "ylva",
+  "project_id": "2effbaba-c5e0-4db3-ae51-29c48c6e6efc"
+}

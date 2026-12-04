@@ -22,6 +22,8 @@ A Rust-based terminal UI that implements an agent-harness.
      usage and costs)
    - [persistence](./docs/persistence.md) (on-disk session layout, storage behavior and resume
      contracts)
+   - [backlog-issues](./docs/backlog-issues.md) (Beads issue tracker: commands and
+     how the backlog is stored)
    - [plans](./docs/plans/) (planned implementations, one file per subject/feature)
    - [known-test-issues](./docs/known-test-issues.md) (persistent quirks and required workarounds
      for testing)
@@ -55,6 +57,10 @@ A Rust-based terminal UI that implements an agent-harness.
 - Admit uncertainty when appropriate
 - Break large tasks into independently-verifiable units
 - Parallelize independent subtasks where possible
+- Track issues, features and todos with `bd` (Beads) only — no TodoWrite, TaskCreate,
+  markdown TODO lists or `MEMORY.md`; use `bd remember` for persistent knowledge.
+  Commands: [backlog-issues](./docs/backlog-issues.md); consult the `beads` skill;
+  closing protocol: [development-workflow](./docs/development-workflow.md#issue-tracking-beads)
 - Execute actions via your tools
 - No file edits without explicit user consent
   - Chat triggers — do NOT edit: "analyze", "discuss", "evaluate", "explore", "focus",

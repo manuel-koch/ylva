@@ -98,6 +98,24 @@ or its command changes, update this section in the same commit (see
 Other documents that reference `make` targets must delegate here rather than
 re-list targets, otherwise the lists drift the next time the `Makefile` changes.
 
+## Issue tracking (Beads)
+
+Issues, features and follow-up work are tracked with `bd` (Beads); see
+[backlog issues](./backlog-issues.md) for commands and storage. The consent rules in
+[AGENTS](../AGENTS.md) (no commits, branches or pushes without explicit consent)
+always win over Beads' own session-close guidance.
+
+When ending a Beads-tracked piece of work:
+
+1. File beads for remaining or follow-up work.
+2. Run the [verification gates](#workflow) if code changed.
+3. Update bead status: close finished work, update in-progress items.
+4. Do not commit, push or run `bd dolt push` without consent. Report `git status` and
+   the proposed commands instead. With consent, run `git pull --rebase`,
+   `bd dolt push`, `git push`, then `git status`.
+5. Hand off: summarize changes, validation, bead status and any blocked step. If a
+   required sync or push is blocked, stop and report the exact command and error.
+
 ## Git hooks and conventions
 
 Decisions are recorded in

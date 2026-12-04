@@ -31,3 +31,12 @@ graphify-out
 
 # Raw command history and replay reports can contain private data.
 /tests/sandbox_evaluation/data/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+# bv (b9s) local config and caches
+.bv/
