@@ -15,6 +15,10 @@ tool = "read"
 rule = "./.ylva/profiles/default/grants.toml"
 
 [[grants]]
+tool = ["glob", "search", "read"]
+rule = "~/.cargo/registry/src/**"
+
+[[grants]]
 tool = "bash"
 rule = "make test-coverage"
 
