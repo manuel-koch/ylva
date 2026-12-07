@@ -17,6 +17,6 @@ bd close <id>           # Complete work
 ## Storage and sync
 
 Issues live in a local Dolt DB. Sync uses `refs/dolt/data` on the git remote.
-`.beads/issues.jsonl` is a passive export. See the Beads
+`.beads/issues.jsonl` is a passive, git-ignored export (not committed). See the Beads
 [sync concepts](https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md)
 for details and anti-patterns.
