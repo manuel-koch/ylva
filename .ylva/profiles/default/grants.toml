@@ -37,3 +37,20 @@ rule = "make format lint"
 [[grants]]
 tool = "bash"
 rule = "make format-check"
+
+[[grants]]
+tool = "bash"
+rule = "cargo build *"
+
+[[grants]]
+tool = "bash"
+rule = "graphify query *"
+
+[[grants]]
+tool = "bash"
+rule = "rustfmt *"
+
+[[grants]]
+tool = "bash"
+rule = "ylva session list --format json"
+
