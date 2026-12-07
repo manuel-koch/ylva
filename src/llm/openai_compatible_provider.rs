@@ -298,6 +298,7 @@ pub struct OpenAiCompatibleProvider {
     provider_kind: &'static str,
     stream_payload_parser: StreamPayloadParser,
     cost_ledger: CostLedger,
+    token_usage_ledger: crate::llm::TokenUsageLedger,
     /// `None` when the backend does not report request costs.
     usage_cost_parser: Option<UsageCostParser>,
     /// Overrides `base_url` and `api_key` on every request when set.
@@ -477,6 +478,13 @@ impl OpenAiCompatibleProvider {
             provider_kind: "openai_compatible",
             stream_payload_parser: parse_openai_compatible_sse_payload,
             cost_ledger: CostLedger::process(),
+            // Tests would otherwise leak usage into the shared process totals
+            // that the render tests read.
+            token_usage_ledger: if cfg!(test) {
+                crate::llm::TokenUsageLedger::new()
+            } else {
+                crate::llm::TokenUsageLedger::process()
+            },
             usage_cost_parser: None,
             request_authorizer: None,
             extra_headers: Vec::new(),
@@ -533,6 +541,12 @@ impl OpenAiCompatibleProvider {
     /// parser, reported costs are ignored.
     pub(crate) fn with_usage_cost_parser(mut self, usage_cost_parser: UsageCostParser) -> Self {
         self.usage_cost_parser = Some(usage_cost_parser);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_token_usage_ledger(mut self, token_usage_ledger: crate::llm::TokenUsageLedger) -> Self {
+        self.token_usage_ledger = token_usage_ledger;
         self
     }
 
@@ -739,6 +753,7 @@ impl Provider for OpenAiCompatibleProvider {
         let provider_kind = self.provider_kind;
         let stream_payload_parser = self.stream_payload_parser;
         let cost_ledger = self.cost_ledger.clone();
+        let token_usage_ledger = self.token_usage_ledger.clone();
         let usage_cost_parser = self.usage_cost_parser;
         let request_limiter = self.request_limiter.clone();
         let request_authorizer = self.request_authorizer.clone();
@@ -958,6 +973,8 @@ impl Provider for OpenAiCompatibleProvider {
                 let mut reported_input_tokens = None;
                 let mut reported_output_tokens = None;
                 let mut reported_reasoning_tokens = None;
+                let mut reported_cached_input_tokens = None;
+                let mut recorded_token_usage = crate::llm::RequestTokenUsage::default();
                 let mut cost_recorded = false;
                 let mut first_token_received = false;
                 let mut truncation_notified = false;
@@ -1027,6 +1044,22 @@ impl Provider for OpenAiCompatibleProvider {
                                     if let Some(tokens) = parse_reported_reasoning_tokens(&event.data) {
                                         reported_reasoning_tokens = Some(tokens);
                                     }
+                                    if let Some(tokens) = parse_reported_cached_input_tokens(&event.data) {
+                                        reported_cached_input_tokens = Some(tokens);
+                                    }
+                                    // Followed frame by frame, like the cost below, so the
+                                    // footer counters are current when completion redraws.
+                                    token_usage_ledger.record_growth(
+                                        &mut recorded_token_usage,
+                                        crate::llm::RequestTokenUsage {
+                                            input_tokens: reported_input_tokens
+                                                .map(|(tokens, _)| tokens as u64),
+                                            output_tokens: reported_output_tokens
+                                                .map(|tokens| tokens as u64),
+                                            cached_input_tokens: reported_cached_input_tokens
+                                                .map(|tokens| tokens as u64),
+                                        },
+                                    );
                                     // Recorded as soon as the usage frame arrives, before the
                                     // terminal event reaches the consumer, so a redraw triggered
                                     // by completion already sees the cost.
@@ -1132,6 +1165,7 @@ impl Provider for OpenAiCompatibleProvider {
                         input_tokens: reported_input_tokens.map(|(tokens, _)| tokens),
                         output_tokens: reported_output_tokens,
                         reasoning_tokens: reported_reasoning_tokens,
+                        cached_input_tokens: reported_cached_input_tokens,
                     },
                 );
             });
@@ -1249,6 +1283,20 @@ fn parse_reported_reasoning_tokens(data: &str) -> Option<usize> {
             "/usage/completion_tokens_details/reasoning_tokens",
             "/usage/output_tokens_details/reasoning_tokens",
             "/response/usage/output_tokens_details/reasoning_tokens",
+        ],
+    )
+}
+
+/// Provider-reported prompt-cache hits, a subset of the input tokens. Covers
+/// Chat Completions (`prompt_tokens_details`) and Responses
+/// (`input_tokens_details`), the two protocols this transport speaks.
+fn parse_reported_cached_input_tokens(data: &str) -> Option<usize> {
+    parse_first_usage_count(
+        data,
+        &[
+            "/usage/prompt_tokens_details/cached_tokens",
+            "/usage/input_tokens_details/cached_tokens",
+            "/response/usage/input_tokens_details/cached_tokens",
         ],
     )
 }

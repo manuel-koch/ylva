@@ -71,7 +71,9 @@ pub use openai_compatible_provider::OpenAiCompatibleProvider;
 pub use openrouter_provider::OpenRouterProvider;
 pub use provider_registry::{ProviderEnv, ProviderRegistry, ProviderSelection};
 pub use token_estimate::TokenEstimator;
-pub use usage_cost::{CostLedger, RequestCost};
+pub use usage_cost::{
+    format_footer_token_totals, CostLedger, RequestCost, RequestTokenUsage, TokenUsageLedger,
+};
 pub use MAX_CONCURRENT_PROVIDER_REQUESTS as DEFAULT_MAX_CONCURRENT_PROVIDER_REQUESTS;
 
 /// A single tool definition in the OpenAI chat-completions wire shape.

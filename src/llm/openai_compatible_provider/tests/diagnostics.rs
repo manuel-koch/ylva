@@ -706,3 +706,54 @@ fn reported_cost_is_recorded_only_with_a_usage_cost_parser() {
         assert_eq!(totals_after_request_with_cost(false).await, None);
     });
 }
+
+#[test]
+fn reported_tokens_are_totalled_once_across_repeated_usage_frames() {
+    crate::test_support::run_locked(async {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local test server");
+        let address = listener.local_addr().expect("local test server address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept request");
+            let mut request = [0_u8; 8192];
+            let _ = stream.read(&mut request).await.expect("read request");
+            let frames = concat!(
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                frames.len(),
+                frames
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("write streaming response");
+        });
+        let ledger = crate::llm::TokenUsageLedger::new();
+        let provider = OpenAiCompatibleProvider::new(
+            "token-test-connection".to_string(),
+            format!("http://{address}"),
+            "test-model".to_string(),
+            None,
+        )
+        .with_token_usage_ledger(ledger.clone());
+        let mut events = provider
+            .chat(Vec::new(), Vec::new(), CancellationToken::new())
+            .await
+            .expect("provider stream");
+        while events.recv().await.is_some() {}
+        server.await.expect("server task");
+        assert_eq!(
+            ledger.totals(),
+            crate::llm::RequestTokenUsage {
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                cached_input_tokens: Some(40),
+            }
+        );
+    });
+}

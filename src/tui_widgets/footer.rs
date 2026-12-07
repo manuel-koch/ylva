@@ -320,17 +320,48 @@ pub(super) fn help_popup_footer_hints(state: &TuiState) -> &'static [FooterHint]
     }
 }
 
-/// Terminal width (in columns) below which the footer switches from the wide
-/// two-row layout to the narrow three-row layout.
+/// Terminal width (in columns) below which the footer always uses the narrow
+/// three-row layout.
 pub(super) const FOOTER_NARROW_WIDTH_THRESHOLD: u16 = 70;
 
-/// Number of footer rows for a terminal of the given width.
-pub(super) fn footer_height(width: u16) -> u16 {
-    if width < FOOTER_NARROW_WIDTH_THRESHOLD {
+/// Number of footer rows: three when the terminal is below
+/// [`FOOTER_NARROW_WIDTH_THRESHOLD`] or when the full readout (tokens with
+/// cached share, cost, context usage) would not fit beside the widest current
+/// hints on the two-row layout; otherwise two. The readout only degrades once
+/// the three-row layout is in use. The widest of the empty- and non-empty-draft
+/// hints is used, so typing never changes the footer height.
+pub(super) fn footer_height(state: &TuiState, width: u16) -> u16 {
+    if uses_narrow_footer(state, width) {
         3
     } else {
         2
     }
+}
+
+fn uses_narrow_footer(state: &TuiState, width: u16) -> bool {
+    if width < FOOTER_NARROW_WIDTH_THRESHOLD {
+        return true;
+    }
+    let candidates = footer_readout_candidates(
+        &state.token_totals,
+        state.cost_total_text.as_deref(),
+        state.context_usage_text.as_deref(),
+    );
+    let Some(full_readout) = candidates.first() else {
+        return false;
+    };
+    // The wider of the empty-draft and non-empty-draft hints, so typing
+    // cannot make the readout degrade on the two-row layout.
+    let widest_hints_width = [true, false]
+        .into_iter()
+        .map(|input_is_empty| hints_display_width(&footer_keybinding_hints(state, input_is_empty)))
+        .max()
+        .unwrap_or(0);
+    // Same arithmetic as `draw_footer_context_usage`: the readout, its
+    // leading column and the hints plus the reserved gap must fit.
+    let required =
+        full_readout.chars().count() + 1 + widest_hints_width + MINIMUM_HINTS_READOUT_GAP - 1;
+    usize::from(width) < required
 }
 
 /// Footer rows for one frame, split according to the available width.
@@ -338,21 +369,22 @@ pub(super) enum FooterRows {
     /// Status text and engine label share the first row; keybinding
     /// hints and context usage share the second.
     Wide { status: Rect, controls: Rect },
-    /// Status text on the first row, engine label and context usage
-    /// on the second, keybinding hints (or approval buttons) on the third.
+    /// Status text and engine label on the first row, the readout (tokens,
+    /// cost, context usage) on the second, keybinding hints on the third.
     Narrow {
         status: Rect,
-        meta: Rect,
+        readout: Rect,
         controls: Rect,
     },
 }
 
 pub(super) fn split_footer_rows(area: Rect) -> FooterRows {
-    if area.width < FOOTER_NARROW_WIDTH_THRESHOLD {
-        let [status, meta, controls] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
+    // The height was chosen by `footer_height`.
+    if area.height >= 3 {
+        let [status, readout, controls] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
         FooterRows::Narrow {
             status,
-            meta,
+            readout,
             controls,
         }
     } else {
@@ -599,43 +631,65 @@ fn draw_footer_row(
     );
 }
 
-/// Join the cost total and the context usage readout (`0.12 USD · 64.2K (45%)`).
-fn join_cost_and_usage(cost: Option<&str>, usage: Option<&str>) -> Option<String> {
-    match (cost, usage) {
-        (Some(cost), Some(usage)) => Some(format!("{cost} · {usage}")),
-        (Some(text), None) | (None, Some(text)) => Some(text.to_string()),
-        (None, None) => None,
+/// Readout variants for the footer, widest first: tokens with cached share,
+/// tokens, cost, context usage only. Each variant joins its present parts with
+/// ` · ` (`↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)`); empty and repeated
+/// variants are skipped.
+fn footer_readout_candidates(
+    tokens: &crate::llm::RequestTokenUsage,
+    cost: Option<&str>,
+    usage: Option<&str>,
+) -> Vec<String> {
+    let token_variants = [
+        crate::llm::format_footer_token_totals(tokens, true),
+        crate::llm::format_footer_token_totals(tokens, false),
+        None,
+    ];
+    let mut candidates: Vec<String> = Vec::new();
+    for (tokens, cost) in token_variants
+        .into_iter()
+        .map(|tokens| (tokens, cost))
+        .chain([(None, None)])
+    {
+        let text = [tokens.as_deref(), cost, usage]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !text.is_empty() && candidates.last() != Some(&text) {
+            candidates.push(text);
+        }
     }
+    candidates
 }
 
-/// Narrow-layout meta row: the engine label followed by the context
-/// usage, left-aligned. Renders nothing when neither is available.
-fn draw_footer_meta(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let usage = state.context_usage_text.as_deref();
-    // One leading column precedes everything; the readout (plus its
-    // separator) is reserved at the end. The label is elided to the remaining
-    // width. The cost is dropped first when it does not fit.
-    let suffix_width = |cost: Option<&str>| {
-        join_cost_and_usage(cost, usage).map_or(0, |readout| readout.chars().count() + 1)
-    };
-    let cost = state
-        .cost_total_text
-        .as_deref()
-        .filter(|cost| (area.width as usize) > 1 + suffix_width(Some(cost)));
-    let readout = join_cost_and_usage(cost, usage);
-    let label_budget = (area.width as usize)
-        .saturating_sub(1 + suffix_width(cost))
-        .saturating_sub(usize::from(readout.is_some()) * 2);
-    let label = (label_budget > 0).then(|| engine_label_text(state, label_budget));
-    let label = label.filter(|label| !label.is_empty());
-    let text = match (label, readout) {
-        (Some(label), Some(readout)) => format!(" {label} · {readout}"),
-        (Some(label), None) => format!(" {label}"),
-        (None, Some(readout)) => format!(" {readout}"),
-        (None, None) => return,
+/// Narrow-layout readout row: the widest readout variant that fits,
+/// right-aligned. The context usage is kept even when it does not fit.
+/// Renders nothing when no readout is available.
+fn draw_footer_readout_row(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let candidates = footer_readout_candidates(
+        &state.token_totals,
+        state.cost_total_text.as_deref(),
+        state.context_usage_text.as_deref(),
+    );
+    let readout = candidates
+        .iter()
+        .find(|candidate| (area.width as usize) > 1 + candidate.chars().count())
+        .or_else(|| {
+            state
+                .context_usage_text
+                .as_ref()
+                .and_then(|usage| candidates.iter().find(|candidate| *candidate == usage))
+        });
+    let Some(readout) = readout else {
+        return;
     };
     frame.render_widget(
-        Paragraph::new(Line::styled(text, Style::default().fg(muted_text_color()))),
+        Paragraph::new(Line::styled(
+            format!("{readout} "),
+            Style::default().fg(muted_text_color()),
+        ))
+        .alignment(ratatui::layout::Alignment::Right),
         area,
     );
 }
@@ -802,18 +856,26 @@ pub(super) fn draw_normal_footer(
                 frame,
                 controls,
                 footer_hints,
+                &state.token_totals,
                 state.cost_total_text.as_deref(),
                 state.context_usage_text.as_deref(),
             );
         }
         FooterRows::Narrow {
             status,
-            meta,
+            readout,
             controls,
         } => {
-            draw_footer_status(frame, status, &row_1_text, footer_status_color());
-            draw_footer_meta(frame, meta, state);
-            draw_footer_hints(frame, controls, footer_hints, None, None);
+            draw_footer_row(frame, status, &row_1_text, footer_status_color(), state);
+            draw_footer_readout_row(frame, readout, state);
+            draw_footer_hints(
+                frame,
+                controls,
+                footer_hints,
+                &crate::llm::RequestTokenUsage::default(),
+                None,
+                None,
+            );
         }
     }
 }
@@ -847,38 +909,85 @@ pub(super) fn plural_noun<'a>(
 /// end of the same row when reported. On a row too narrow to hold everything
 /// without colliding, the cost is dropped first, then the readout, rather
 /// than allowed to overwrite the hints.
+/// Smallest number of blank columns between the keybinding hints and the
+/// right-aligned readout, so the two never read as one text.
+const MINIMUM_HINTS_READOUT_GAP: usize = 3;
+
+/// Columns the hints take: a leading column, then each hint (key, space,
+/// description) joined with ` · `.
+fn hints_display_width(hints: &[FooterHint]) -> usize {
+    let hint_width = |hint: &FooterHint| {
+        let key_width = hint.key.map_or(0, |key| {
+            key.chars().count() + usize::from(!hint.description.is_empty())
+        });
+        key_width + hint.description.chars().count()
+    };
+    1 + hints.iter().map(hint_width).sum::<usize>() + 3 * hints.len().saturating_sub(1)
+}
+
 fn draw_footer_hints(
     frame: &mut Frame,
     area: Rect,
     hints: &[FooterHint],
+    token_totals: &crate::llm::RequestTokenUsage,
     cost_total_text: Option<&str>,
     context_usage_text: Option<&str>,
 ) {
-    let hints_area = draw_footer_context_usage(frame, area, cost_total_text, context_usage_text, 9);
-
     let normal_style = Style::default().fg(muted_text_color());
     let key_style = normal_style.add_modifier(Modifier::BOLD);
-    let mut spans = Vec::with_capacity(hints.len() * 4 + 1);
-    spans.push(Span::styled(" ", normal_style));
-
-    for (index, hint) in hints.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(" · ", normal_style));
-        }
-        if let Some(key) = hint.key {
-            spans.push(Span::styled(key, key_style));
-            if !hint.description.is_empty() {
-                spans.push(Span::styled(" ", normal_style));
+    // One span group per hint (separator included), so hints can be dropped
+    // whole instead of being cut mid-word.
+    let hint_spans: Vec<Vec<Span>> = hints
+        .iter()
+        .enumerate()
+        .map(|(index, hint)| {
+            let mut spans = Vec::with_capacity(4);
+            if index > 0 {
+                spans.push(Span::styled(" · ", normal_style));
             }
+            if let Some(key) = hint.key {
+                spans.push(Span::styled(key, key_style));
+                if !hint.description.is_empty() {
+                    spans.push(Span::styled(" ", normal_style));
+                }
+            }
+            let style = if hint.alert {
+                Style::default()
+                    .fg(deny_background_color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                normal_style
+            };
+            spans.push(Span::styled(hint.description, style));
+            spans
+        })
+        .collect();
+    let group_width = |group: &Vec<Span>| -> usize {
+        group.iter().map(|span| span.content.chars().count()).sum()
+    };
+    let hints_width = hints_display_width(hints);
+    // The readout keeps at least `MINIMUM_HINTS_READOUT_GAP` columns to the
+    // hints: its own leading column plus the extra reserve passed here.
+    let minimum_controls_width = (hints_width + MINIMUM_HINTS_READOUT_GAP - 1) as u16;
+    let hints_area = draw_footer_context_usage(
+        frame,
+        area,
+        token_totals,
+        cost_total_text,
+        context_usage_text,
+        minimum_controls_width,
+    );
+
+    // Show whole hints only: drop trailing hints that do not fit. The first
+    // hint stays even when it alone is too wide (it is then clipped).
+    let mut used_width = 1;
+    let mut spans = vec![Span::styled(" ", normal_style)];
+    for (index, group) in hint_spans.into_iter().enumerate() {
+        used_width += group_width(&group);
+        if index > 0 && used_width > hints_area.width as usize {
+            break;
         }
-        let style = if hint.alert {
-            Style::default()
-                .fg(deny_background_color())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            normal_style
-        };
-        spans.push(Span::styled(hint.description, style));
+        spans.extend(group);
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), hints_area);
@@ -887,21 +996,19 @@ fn draw_footer_hints(
 fn draw_footer_context_usage(
     frame: &mut Frame,
     area: Rect,
+    token_totals: &crate::llm::RequestTokenUsage,
     cost_total_text: Option<&str>,
     context_usage_text: Option<&str>,
     minimum_controls_width: u16,
 ) -> Rect {
-    let combined_text =
-        cost_total_text.and_then(|cost| join_cost_and_usage(Some(cost), context_usage_text));
     let fits = |text: &str| {
         let width = text.chars().count() as u16 + 1;
         area.width >= width.saturating_add(minimum_controls_width)
     };
-    let readout = combined_text
-        .as_deref()
-        .filter(|text| fits(text))
-        .or(context_usage_text.filter(|text| fits(text)));
-    if let Some(usage) = readout {
+    let readout = footer_readout_candidates(token_totals, cost_total_text, context_usage_text)
+        .into_iter()
+        .find(|candidate| fits(candidate));
+    if let Some(usage) = readout.as_deref() {
         let usage_width = usage.chars().count() as u16 + 1;
         let [controls_area, usage_area] =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(usage_width)]).areas(area);

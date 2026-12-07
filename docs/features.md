@@ -379,14 +379,42 @@ requests during one run.
   provider's own billing is authoritative.
 - **Footer.** The TUI footer shows the total left of the context usage
   readout (`0.12 USD · 64.2K (45%)`) in every view, including subagent views.
-  In the narrow single-line layout, the engine/model label and cost/context
-  readout are separated by ` · `. Amounts use two decimals, currencies are
-  joined with ` + `, a non-zero total below 0.01 shows as `<0.01 USD`, and
-  nothing is shown until a request reported a cost. On narrow widths the cost
-  is dropped before the context usage readout.
+  In the three-row layout the readout has its own row below the status row.
+  Amounts use two decimals, currencies are joined with ` + `, a non-zero
+  total below 0.01 shows as `<0.01 USD`, and nothing is shown until a request
+  reported a cost. On narrow widths the cost is dropped before the context
+  usage readout.
 - **Exit.** When at least one cost was recorded, the exit output (TUI and
   headless CLI) adds a `Costs:   <value> <currency>` line between `Title:` and
   `Resume with:`.
+
+## Model usage tokens
+
+Ylva totals the input and output tokens that providers report for model
+requests during one run, and how many input tokens were served from the
+provider's prompt cache.
+
+- **What counts.** Only provider-reported values, never estimates. Requests
+  from root, subagent, session-title and compaction engines all count. A
+  provider that omits a field contributes nothing to it, so totals can
+  undercount; see [provider notes](./provider-notes.md#usage-and-cost-reporting).
+- **Scope.** Process-wide, not reset by `/clear` or a session switch, never
+  persisted.
+- **Footer.** The TUI footer shows the totals as a live counter left of the cost:
+  `↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)`. `↑` is input and `↓` output tokens; the percentage
+  after `↑` is the share of input tokens the provider served from its cache. Each part appears only
+  once a provider reported it. When the row is too narrow the percentage is dropped first, then the
+  tokens, then the cost; the context usage stays. The same order applies to the readout row of the
+  three-row footer layout. At least three blank columns separate the key hints from the readout. The
+  footer has two rows (status with the engine label right-aligned; hints and readout). It grows to
+  three rows (status with the engine label right-aligned; readout right-aligned; hints) below 70
+  columns, or when the full readout would not fit beside the shortest idle hints (`enter`, `ctrl-c`,
+  `F1`); the choice ignores the current hints so typing never changes the height.
+- **Exit.** When any value was reported, the exit output (TUI and headless
+  CLI) adds a line after `Costs:` (or after `Title:` when there is none) and
+  before `Resume with:`: `Tokens:  12.3K in (8.1K cached, 66%) · 2.4K out`.
+  The cached part appears only when a provider reported cache hits; the
+  percentage is cached over input tokens.
 
 ## TUI mode
 

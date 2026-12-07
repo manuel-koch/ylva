@@ -132,6 +132,9 @@ pub(super) fn print_resume_hint(
             snapshot.session_id,
             &snapshot.title,
             crate::llm::CostLedger::process().totals_text().as_deref(),
+            crate::llm::TokenUsageLedger::process()
+                .totals_text()
+                .as_deref(),
             explicit_profile_name,
             explicit_engine_name
         )
@@ -149,6 +152,7 @@ fn resume_hint_text(
     session_id: uuid::Uuid,
     title: &str,
     cost_text: Option<&str>,
+    token_text: Option<&str>,
     explicit_profile_name: Option<&str>,
     explicit_engine_name: Option<&str>,
 ) -> String {
@@ -158,6 +162,9 @@ fn resume_hint_text(
     }
     if let Some(cost_text) = cost_text {
         hint.push_str(&format!("\nCosts:   {cost_text}"));
+    }
+    if let Some(token_text) = token_text {
+        hint.push_str(&format!("\nTokens:  {token_text}"));
     }
     hint.push_str(&format!(
         "\nResume with: ylva --conversation-id {session_id}"
@@ -179,16 +186,16 @@ mod tests {
     #[test]
     fn resume_hint_quotes_explicit_engine_names() {
         let session_id = uuid::Uuid::nil();
-        let hint = resume_hint_text(session_id, "", None, None, Some("fast"));
+        let hint = resume_hint_text(session_id, "", None, None, None, Some("fast"));
         assert!(hint.ends_with(" --engine 'fast'"));
-        let hint = resume_hint_text(session_id, "", None, None, Some("engine's name"));
+        let hint = resume_hint_text(session_id, "", None, None, None, Some("engine's name"));
         assert!(hint.ends_with(" --engine 'engine'\"'\"'s name'"));
     }
 
     #[test]
     fn resume_hint_text_without_a_profile_names_only_the_conversation_id() {
         let session_id = uuid::Uuid::nil();
-        let hint = resume_hint_text(session_id, "", None, None, None);
+        let hint = resume_hint_text(session_id, "", None, None, None, None);
         assert_eq!(
             hint,
             format!("\nSession: {session_id}\nResume with: ylva --conversation-id {session_id}")
@@ -198,7 +205,7 @@ mod tests {
     #[test]
     fn resume_hint_text_with_an_explicit_profile_includes_it() {
         let session_id = uuid::Uuid::nil();
-        let hint = resume_hint_text(session_id, "", None, Some("work"), None);
+        let hint = resume_hint_text(session_id, "", None, None, Some("work"), None);
         assert_eq!(
             hint,
             format!(
@@ -211,7 +218,7 @@ mod tests {
     fn resume_hint_includes_a_safe_single_line_title() {
         let session_id = uuid::Uuid::nil();
         assert_eq!(
-            resume_hint_text(session_id, "One\nTwo\u{1b}", None, Some("work"), None),
+            resume_hint_text(session_id, "One\nTwo\u{1b}", None, None, Some("work"), None),
             format!("\nSession: {session_id}\nTitle:   One Two \nResume with: ylva --conversation-id {session_id} --profile work")
         );
     }
@@ -220,8 +227,24 @@ mod tests {
     fn resume_hint_places_costs_between_title_and_resume_command() {
         let session_id = uuid::Uuid::nil();
         assert_eq!(
-            resume_hint_text(session_id, "Title", Some("0.12 EUR + 0.10 USD"), None, None),
+            resume_hint_text(session_id, "Title", Some("0.12 EUR + 0.10 USD"), None, None, None),
             format!("\nSession: {session_id}\nTitle:   Title\nCosts:   0.12 EUR + 0.10 USD\nResume with: ylva --conversation-id {session_id}")
+        );
+    }
+
+    #[test]
+    fn resume_hint_places_tokens_after_costs() {
+        let session_id = uuid::Uuid::nil();
+        assert_eq!(
+            resume_hint_text(
+                session_id,
+                "Title",
+                Some("0.12 USD"),
+                Some("12.3K in (6K cached, 49%) · 2.4K out"),
+                None,
+                None
+            ),
+            format!("\nSession: {session_id}\nTitle:   Title\nCosts:   0.12 USD\nTokens:  12.3K in (6K cached, 49%) · 2.4K out\nResume with: ylva --conversation-id {session_id}")
         );
     }
 }

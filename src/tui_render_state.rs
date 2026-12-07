@@ -284,6 +284,8 @@ pub struct TuiState {
     /// Pre-formatted process-wide model usage cost (`0.12 USD`). `None` until
     /// a request reported a cost.
     pub cost_total_text: Option<String>,
+    /// Process-wide provider-reported token totals shown in the footer.
+    pub token_totals: crate::llm::RequestTokenUsage,
     pub compacting: bool,
     /// Set by `UiUpdate::ToolPending`; cleared by `ToolStart`/`ToolKilled`/
     /// `StreamCancelled`. While `Some`, the TUI is in approval sub-mode.
@@ -374,6 +376,7 @@ impl TuiState {
             steer_indicator: false,
             context_usage_text: None,
             cost_total_text: None,
+            token_totals: crate::llm::RequestTokenUsage::default(),
             compacting: false,
             pending_approval: None,
             pending_approval_is_subagent: false,

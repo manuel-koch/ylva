@@ -299,7 +299,7 @@ fn draw_internal(
     // above where the user types a denial reason. The regular footer stays
     // below the input.
     //
-    // The footer is one area whose height (2 wide / 3 narrow rows) comes from
+    // The footer is one area whose height (2 wide / 3 narrow rows, chosen by width and readout length) comes from
     // `footer::footer_height`; its row split happens inside the footer
     // drawing functions.
     let approval_pending = state.pending_approval.is_some();
@@ -337,7 +337,7 @@ fn draw_internal(
     } else {
         0
     };
-    let footer_height = footer::footer_height(area.width);
+    let footer_height = footer::footer_height(state, area.width);
     let (chat_area, separator_area, input_area, footer_area, clarify_area, approval_area) =
         if approval_pending {
             let [chat_area, separator_area, approval_area, input_area, footer_area] =

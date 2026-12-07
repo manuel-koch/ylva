@@ -2142,7 +2142,7 @@ fn row_index_containing(rows: &[String], needle: &str) -> usize {
 }
 
 #[test]
-fn narrow_footer_splits_status_meta_and_hints_onto_three_rows() {
+fn narrow_footer_splits_status_readout_and_hints_onto_three_rows() {
     use ylva::{AgentMode, TuiState};
 
     let mut state = TuiState {
@@ -2156,23 +2156,29 @@ fn narrow_footer_splits_status_meta_and_hints_onto_three_rows() {
     let rows = render_tui_rows(&mut state, 60, 14);
 
     let status_row = row_index_containing(&rows, "Streaming…");
-    let meta_row = row_index_containing(&rows, "64.2K (45%)");
+    let readout_row = row_index_containing(&rows, "64.2K (45%)");
     let hints_row = row_index_containing(&rows, "F1 help");
     assert_eq!(
-        meta_row,
+        readout_row,
         status_row + 1,
-        "meta row follows status: {rows:#?}"
+        "readout row follows status: {rows:#?}"
     );
-    assert_eq!(hints_row, meta_row + 1, "hints row follows meta: {rows:#?}");
+    assert_eq!(
+        hints_row,
+        readout_row + 1,
+        "hints row follows readout: {rows:#?}"
+    );
     assert!(
-        !rows[status_row].contains("openrouter"),
-        "label moves off the status row: {:?}",
+        rows[status_row]
+            .trim_end()
+            .ends_with("openrouter → claude-haiku"),
+        "label is right-aligned on the status row: {:?}",
         rows[status_row]
     );
-    assert!(
-        rows[meta_row].contains("openrouter → claude-haiku · 64.2K (45%)"),
-        "meta row carries label then usage: {:?}",
-        rows[meta_row]
+    assert_eq!(
+        rows[readout_row].trim(),
+        "64.2K (45%)",
+        "readout row carries only the readout"
     );
     assert!(
         !rows[hints_row].contains("64.2K"),
@@ -2194,19 +2200,14 @@ fn narrow_footer_keeps_status_visible_with_long_model_label() {
 
     let rows = render_tui_rows(&mut state, 40, 14);
 
-    let status_row = row_index_containing(&rows, "Streaming…");
-    let meta_row = &rows[status_row + 1];
+    let status_row = &rows[row_index_containing(&rows, "Streaming…")];
     assert!(
-        !meta_row.contains(" → "),
-        "provider is omitted when the full identity does not fit: {meta_row:?}"
+        !status_row.contains(" → "),
+        "provider is omitted when the full identity does not fit: {status_row:?}"
     );
     assert!(
-        meta_row.trim_end().starts_with(" …mely-long-model"),
-        "model is elided from its beginning: {meta_row:?}"
-    );
-    assert!(
-        meta_row.trim_end().ends_with("-for-testing"),
-        "model elision keeps its suffix: {meta_row:?}"
+        status_row.contains(" …") && status_row.trim_end().ends_with("-for-testing"),
+        "model is elided from its beginning and keeps its suffix: {status_row:?}"
     );
 }
 
@@ -2310,7 +2311,7 @@ fn wide_footer_elides_label_before_truncating_status() {
 }
 
 #[test]
-fn narrow_meta_row_elides_label_before_context_usage() {
+fn narrow_status_row_elides_label_and_keeps_context_usage_on_its_own_row() {
     use ylva::TuiState;
 
     let mut state = TuiState {
@@ -2322,16 +2323,15 @@ fn narrow_meta_row_elides_label_before_context_usage() {
 
     let rows = render_tui_rows(&mut state, 40, 14);
 
-    let meta_row = &rows[row_index_containing(&rows, "64.2K (45%)")];
-    let row = meta_row.trim_end();
+    let status_row = rows[row_index_containing(&rows, "Idle")].trim_end();
+    assert!(!status_row.contains(" → "), "{status_row:?}");
+    assert!(status_row.starts_with(" Idle"), "{status_row:?}");
     assert!(
-        !row.contains(" → "),
-        "provider is omitted when the full identity does not fit: {row:?}"
+        status_row.ends_with("claude-fable-5.1:batch"),
+        "{status_row:?}"
     );
-    assert!(row.starts_with(" …c/claude-fable-5.1:batch"), "{row:?}");
-    assert!(
-        row.ends_with("claude-fable-5.1:batch · 64.2K (45%)"),
-        "{row:?}"
-    );
-    assert!(row.chars().count() <= 40, "{row:?}");
+    assert!(status_row.chars().count() <= 40, "{status_row:?}");
+    let readout_row = rows[row_index_containing(&rows, "64.2K (45%)")].trim_end();
+    assert_eq!(readout_row.trim_start(), "64.2K (45%)");
+    assert!(readout_row.starts_with(' '), "{readout_row:?}");
 }

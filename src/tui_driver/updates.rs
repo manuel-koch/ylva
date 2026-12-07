@@ -411,6 +411,7 @@ pub(super) fn app_state_to_tui_state(app: AppState) -> TuiState {
         steer_indicator: app.steer_indicator,
         context_usage_text,
         cost_total_text: crate::llm::CostLedger::process().totals_text(),
+        token_totals: crate::llm::TokenUsageLedger::process().totals(),
         pending_approval: None,
         pending_approval_is_subagent: false,
         prompt_offers_go_to_agent: false,

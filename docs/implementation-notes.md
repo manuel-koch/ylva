@@ -569,10 +569,10 @@ See [features](./features.md#cli-mode).
   amount, currency).
 - The TUI render state carries `cost_total_text`, read from the ledger on every
   redraw (no event of its own); the footer places it left of the context
-  usage and drops it first when the row is narrow. In the narrow single-line
-  footer layout, the engine/model label is separated from the cost/context
-  readout with ` · `. If the full provider/model label does not fit, the
-  provider is omitted; an oversized model is elided from its beginning.
+  usage and drops it first when the row is narrow. In the three-row footer
+  layout the engine/model label is right-aligned on the status row and the
+  readout has its own right-aligned row. If the full provider/model label does
+  not fit, the provider is omitted; an oversized model is elided from its beginning.
   Reasoning effort appears only when it fits in full. `resume_hint_text` appends
   the `Costs:` line from the same ledger at exit. Costs never enter
   `SessionExitSnapshot` or the store.
@@ -587,6 +587,17 @@ See [features](./features.md#cli-mode).
   Its request-body customizer (which, like every customizer, also receives the
   per-chat session id) sets the body `session_id` when one is known, for
   EdenAI's cache-affine sticky routing.
+
+### Model usage token ledger
+
+- `TokenUsageLedger::process()` in `llm/usage_cost.rs` mirrors the cost ledger: one process-wide
+  total shared by all engines, in memory only, each field `None` until a provider reported it
+  (unknown is not zero). The shared transport records it once per request after the stream ends,
+  as growth since the last frame of the same request (usage values are cumulative and may repeat),
+  so the footer counters are current when completion redraws and failed or cancelled streams keep
+  what was reported. `resume_hint_text` prints it as the `Tokens:` line; the render state carries
+  `token_totals`, read on every redraw like `cost_total_text`, and the footer picks the widest
+  readout variant that fits (`footer_readout_candidates`).
 
 ### Policy and scheduling
 

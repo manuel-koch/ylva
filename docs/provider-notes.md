@@ -65,6 +65,19 @@ reasoning tokens (`completion_tokens_details.reasoning_tokens`, or
 `null`; per-provider presence of these two fields has not been verified against
 live endpoints.
 
+The exit `Tokens:` line (see [model usage tokens](./features.md#model-usage-tokens))
+totals provider-reported input and output tokens and, when present, cached input
+tokens: `usage.prompt_tokens_details.cached_tokens` (Chat Completions)
+or `input_tokens_details.cached_tokens` (Responses). Both are standard OpenAI
+fields read by the shared transport, so no provider needs its own parser.
+Verified against live traffic: OpenRouter (Chat Completions,
+`usage.prompt_tokens_details.cached_tokens`), EdenAI (Chat Completions, same field,
+`null` siblings ignored) and Copilot (Responses,
+`response.usage.input_tokens_details.cached_tokens` in the final event) all
+report it. OpenRouter and Copilot also report `cache_write_tokens`, which is not
+counted. Ollama has not been verified; providers that omit the field
+simply show no cached part.
+
 ### OpenRouter
 
 - The cost is part of the usage-only SSE frame and is read by the provider's

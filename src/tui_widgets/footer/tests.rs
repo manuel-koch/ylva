@@ -30,20 +30,38 @@ fn plural_noun_uses_singular_only_for_one() {
 }
 
 #[test]
-fn footer_uses_three_rows_only_below_the_narrow_width_threshold() {
-    assert_eq!(footer_height(FOOTER_NARROW_WIDTH_THRESHOLD - 1), 3);
-    assert_eq!(footer_height(FOOTER_NARROW_WIDTH_THRESHOLD), 2);
-    assert_eq!(footer_height(FOOTER_NARROW_WIDTH_THRESHOLD + 40), 2);
+fn footer_is_narrow_below_the_threshold_and_wide_without_a_readout_above_it() {
+    let state = TuiState::new();
+    assert_eq!(footer_height(&state, FOOTER_NARROW_WIDTH_THRESHOLD - 1), 3);
+    assert_eq!(footer_height(&state, FOOTER_NARROW_WIDTH_THRESHOLD), 2);
+    assert_eq!(footer_height(&state, FOOTER_NARROW_WIDTH_THRESHOLD + 40), 2);
 }
 
 #[test]
-fn split_footer_rows_matches_footer_height() {
-    let narrow = Rect::new(0, 0, FOOTER_NARROW_WIDTH_THRESHOLD - 1, 3);
+fn footer_turns_narrow_when_the_full_readout_does_not_fit_beside_the_hints() {
+    let state = TuiState {
+        token_totals: sample_token_totals(),
+        cost_total_text: Some("0.12 USD".to_string()),
+        context_usage_text: Some("64.2K (45%)".to_string()),
+        ..TuiState::new()
+    };
+    let readout = "↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)";
+    let required = (hints_display_width(IDLE_DRAFT_FOOTER_HINTS)
+        + readout.chars().count()
+        + MINIMUM_HINTS_READOUT_GAP) as u16;
+    assert_eq!(footer_height(&state, required), 2);
+    assert_eq!(footer_height(&state, required - 1), 3);
+    assert_eq!(footer_height(&state, FOOTER_NARROW_WIDTH_THRESHOLD - 1), 3);
+}
+
+#[test]
+fn split_footer_rows_follows_the_area_height() {
+    let narrow = Rect::new(0, 0, 200, 3);
     assert!(matches!(
         split_footer_rows(narrow),
         FooterRows::Narrow { .. }
     ));
-    let wide = Rect::new(0, 0, FOOTER_NARROW_WIDTH_THRESHOLD, 2);
+    let wide = Rect::new(0, 0, 20, 2);
     assert!(matches!(split_footer_rows(wide), FooterRows::Wide { .. }));
 }
 
@@ -168,7 +186,14 @@ fn render_row(width: u16, draw: impl FnOnce(&mut Frame, Rect)) -> String {
 fn context_usage_row_puts_cost_left_of_usage_and_drops_it_first() {
     let render = |width| {
         render_row(width, |frame, area| {
-            draw_footer_context_usage(frame, area, Some("0.12 USD"), Some("64.2K (45%)"), 9);
+            draw_footer_context_usage(
+                frame,
+                area,
+                &Default::default(),
+                Some("0.12 USD"),
+                Some("64.2K (45%)"),
+                9,
+            );
         })
     };
     assert_eq!(render(60).trim(), "0.12 USD · 64.2K (45%)");
@@ -180,17 +205,17 @@ fn context_usage_row_puts_cost_left_of_usage_and_drops_it_first() {
 #[test]
 fn context_usage_row_shows_cost_without_context_usage() {
     let line = render_row(40, |frame, area| {
-        draw_footer_context_usage(frame, area, Some("<0.01 USD"), None, 9);
+        draw_footer_context_usage(frame, area, &Default::default(), Some("<0.01 USD"), None, 9);
     });
     assert_eq!(line.trim(), "<0.01 USD");
     let hidden = render_row(40, |frame, area| {
-        draw_footer_context_usage(frame, area, None, None, 9);
+        draw_footer_context_usage(frame, area, &Default::default(), None, None, 9);
     });
     assert_eq!(hidden.trim(), "");
 }
 
 #[test]
-fn narrow_meta_row_separates_engine_identity_from_cost_and_usage() {
+fn narrow_status_row_right_aligns_the_engine_label() {
     let state = TuiState {
         engine_display: crate::llm::engine::EngineDisplayInfo {
             engine_name: "e".to_string(),
@@ -198,21 +223,28 @@ fn narrow_meta_row_separates_engine_identity_from_cost_and_usage() {
             ..crate::llm::engine::EngineDisplayInfo::default()
         },
         cost_total_text: Some("0.12 USD".to_string()),
-        context_usage_text: Some("64.2K (45%)".to_string()),
         ..TuiState::new()
     };
-    let line = render_row(40, |frame, area| draw_footer_meta(frame, area, &state));
-    assert_eq!(line.trim(), "e → m · 0.12 USD · 64.2K (45%)");
+    let line = render_row(30, |frame, area| {
+        draw_footer_row(frame, area, " Idle", Color::Reset, &state);
+    });
+    assert!(
+        line.starts_with(" Idle") && line.ends_with("e → m"),
+        "{line:?}"
+    );
+    assert!(!line.contains("USD"), "{line:?}");
 }
 
 #[test]
-fn narrow_meta_row_drops_cost_when_too_narrow() {
+fn narrow_readout_row_drops_cost_when_too_narrow() {
     let state = TuiState {
         cost_total_text: Some("0.12 USD".to_string()),
         context_usage_text: Some("64.2K (45%)".to_string()),
         ..TuiState::new()
     };
-    let tight = render_row(14, |frame, area| draw_footer_meta(frame, area, &state));
+    let tight = render_row(14, |frame, area| {
+        draw_footer_readout_row(frame, area, &state)
+    });
     assert!(
         !tight.contains("USD") && tight.contains("64.2K (45%)"),
         "{tight:?}"
@@ -328,4 +360,124 @@ fn footer_shows_the_connection_instead_of_the_engine_name_once_modified() {
     let state = display_with_config_modified(true);
 
     assert_eq!(engine_label_text(&state, 40), "copilot → haiku");
+}
+
+fn sample_token_totals() -> crate::llm::RequestTokenUsage {
+    crate::llm::RequestTokenUsage {
+        input_tokens: Some(12_300),
+        output_tokens: Some(2_400),
+        cached_input_tokens: Some(8_118),
+    }
+}
+
+#[test]
+fn context_usage_row_degrades_tokens_then_cost_as_width_shrinks() {
+    let render = |width| {
+        render_row(width, |frame, area| {
+            draw_footer_context_usage(
+                frame,
+                area,
+                &sample_token_totals(),
+                Some("0.12 USD"),
+                Some("64.2K (45%)"),
+                9,
+            );
+        })
+    };
+    let full = "↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)";
+    assert_eq!(render(70).trim(), full);
+    let without_share = "↑12.3K ↓2.4K · 0.12 USD · 64.2K (45%)";
+    assert_eq!(render(full.chars().count() as u16 + 10).trim(), full);
+    assert_eq!(
+        render(full.chars().count() as u16 + 9).trim(),
+        without_share
+    );
+    assert_eq!(
+        render(without_share.chars().count() as u16 + 10).trim(),
+        without_share
+    );
+    assert_eq!(
+        render(without_share.chars().count() as u16 + 9).trim(),
+        "0.12 USD · 64.2K (45%)"
+    );
+    assert_eq!(render(22).trim(), "64.2K (45%)");
+}
+
+#[test]
+fn narrow_readout_row_shows_tokens_and_degrades_before_dropping_usage() {
+    let state = TuiState {
+        engine_display: crate::llm::engine::EngineDisplayInfo {
+            engine_name: "e".to_string(),
+            model: "m".to_string(),
+            ..crate::llm::engine::EngineDisplayInfo::default()
+        },
+        token_totals: sample_token_totals(),
+        cost_total_text: Some("0.12 USD".to_string()),
+        context_usage_text: Some("64.2K (45%)".to_string()),
+        ..TuiState::new()
+    };
+    let wide = render_row(69, |frame, area| {
+        draw_footer_readout_row(frame, area, &state)
+    });
+    assert_eq!(wide.trim(), "↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)");
+    let tight = render_row(14, |frame, area| {
+        draw_footer_readout_row(frame, area, &state)
+    });
+    assert!(
+        !tight.contains('↑') && !tight.contains("USD") && tight.contains("64.2K (45%)"),
+        "{tight:?}"
+    );
+}
+
+#[test]
+fn readout_keeps_at_least_three_columns_to_the_hints() {
+    let hints = [
+        FooterHint {
+            key: Some("enter"),
+            description: "send",
+            alert: false,
+        },
+        FooterHint {
+            key: Some("F1"),
+            description: "help",
+            alert: false,
+        },
+    ];
+    let hints_text = " enter send · F1 help";
+    let usage = "64.2K (45%)";
+    for width in 20..60u16 {
+        let line = render_row(width, |frame, area| {
+            draw_footer_hints(frame, area, &hints, &Default::default(), None, Some(usage));
+        });
+        if let Some(usage_start) = line.find(usage) {
+            let hints_end = line.find("help").expect("hints") + "help".len();
+            assert!(
+                usage_start >= hints_end + 3 && line.starts_with(hints_text),
+                "width {width}: {line:?}"
+            );
+        } else {
+            assert!(
+                width < (hints_text.len() + usage.len() + 3) as u16,
+                "width {width}: {line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hints_are_dropped_whole_instead_of_being_cut() {
+    let hints = [
+        FooterHint::key("enter", "send"),
+        FooterHint::key("ctrl-c", "quit"),
+        FooterHint::key("F1", "help"),
+    ];
+    let render = |width| {
+        render_row(width, |frame, area| {
+            draw_footer_hints(frame, area, &hints, &Default::default(), None, None);
+        })
+    };
+    assert_eq!(render(40).trim_end(), " enter send · ctrl-c quit · F1 help");
+    assert_eq!(render(30).trim_end(), " enter send · ctrl-c quit");
+    assert_eq!(render(20).trim_end(), " enter send");
+    assert_eq!(render(8).trim_end(), " enter s");
 }

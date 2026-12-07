@@ -148,6 +148,19 @@ fn parses_reported_output_and_reasoning_usage() {
 }
 
 #[test]
+fn parses_reported_cached_input_usage() {
+    let chat = r#"{"usage":{"prompt_tokens":9,"prompt_tokens_details":{"cached_tokens":6}}}"#;
+    assert_eq!(parse_reported_cached_input_tokens(chat), Some(6));
+    let responses =
+        r#"{"response":{"usage":{"input_tokens":4,"input_tokens_details":{"cached_tokens":3}}}}"#;
+    assert_eq!(parse_reported_cached_input_tokens(responses), Some(3));
+    assert_eq!(
+        parse_reported_cached_input_tokens(r#"{"usage":{"prompt_tokens":9}}"#),
+        None
+    );
+}
+
+#[test]
 fn parse_empty_data_is_skipped() {
     assert!(parse_single_sse_event("").is_none());
 }

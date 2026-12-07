@@ -61,7 +61,8 @@ Rules:
 | `✎` | The text next to it is editable (`enter` or double-click starts editing) |
 | `✗` | A problem line or hint (validation error, failure, warning, rejected action), in `warning_color` or, in the transcript, `error_color`; also the label glyph of a negative action button (`[ ✗ Cancel ]`) and a failed subagent run in the agents popup |
 | `•` | A note (muted) |
-| ` · ` | Separator between entries on one line (footer hints and status, e.g. `cost · usage`) |
+| ` · ` | Separator between entries on one line (footer hints and status, e.g. `tokens · cost · usage`) |
+| `↑` `↓` | Input and output token totals in the footer (`↑12.3K (66%) ↓2.4K`); the percentage after `↑` is the cached share of the input |
 | `✓` | Confirming action label (`[ ✓ Grant ]`, `[ ✓ Apply ]`); a successful subagent run in the agents popup |
 | `⟳` | Reload action label that refreshes from external state (`[ ⟳ Reload ]`) |
 | `←` | Back or leaving action label (`[ ← Back ]`) |
@@ -206,8 +207,19 @@ Rules:
 - A toast is a one-line framed message at the bottom right in `toast_fg_color` on
   `toast_bg_color`; this background is the exception to the foreground-only rule. A confirmation
   starts with `✓`, a rejected action with `✗` (`✗ Paste rejected: …`).
-- The footer shows keybinding hints, separated by ` · `. An alert hint (such as a terminal that
-  is too small for a dialog) starts with `✗` and is bold in `deny_background_color`.
+- The footer shows keybinding hints, separated by ` · `. Hints are shown whole: when the row is too
+  narrow, trailing hints are dropped instead of being cut mid-word (only the first hint may be
+  clipped). An alert hint (such as a terminal that is too small for a dialog) starts with `✗` and is
+  bold in `deny_background_color`.
+- The footer uses two rows, or three (status with the engine label right-aligned; readout
+  right-aligned; hints) when the terminal is below 70 columns or the full readout does not fit
+  beside the widest hints of the current state (the readout is shortened only after the switch); the
+  choice does not depend on the current hints, so the height stays stable while typing.
+- The footer readout reads `↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)` (tokens, cost, context
+  usage). Parts without a reported value are omitted. As the width shrinks the cached
+  percentage is dropped first, then the tokens, then the cost; the context usage stays. At least
+  three blank columns separate the hints from the readout; a readout variant that would leave less
+  is dropped.
 - Text selection (chat, clarify banner) is drawn with a background (`chat_selection_bg`, the
   banner's own selection color); selected text keeps its foreground. Selection is not a focus
   highlight.

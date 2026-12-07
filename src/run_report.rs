@@ -86,6 +86,7 @@ pub(crate) struct ReportedUsage {
     pub input_tokens: Option<usize>,
     pub output_tokens: Option<usize>,
     pub reasoning_tokens: Option<usize>,
+    pub cached_input_tokens: Option<usize>,
 }
 
 /// Accumulates run-wide counters and writes them to one target file.
@@ -361,6 +362,7 @@ mod tests {
             input_tokens: Some(5),
             output_tokens: Some(7),
             reasoning_tokens: None,
+            cached_input_tokens: None,
         };
         recorder.record_model_request(4, usage);
         recorder.record_model_request(6, usage);
