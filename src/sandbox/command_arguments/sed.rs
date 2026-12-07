@@ -157,15 +157,36 @@ fn strip_address(text: &str) -> Option<&str> {
         return Some(rest);
     }
     if let Some(regex_and_rest) = text.strip_prefix('/') {
-        let (regex, rest) = regex_and_rest.split_once('/')?;
-        let simple = !regex.is_empty() && !regex.contains(['\\', '[', '\n']);
-        return simple.then_some(rest);
+        let end = simple_regex_end(regex_and_rest)?;
+        return Some(&regex_and_rest[end + 1..]);
     }
     let rest = strip_digits(text)?;
     match rest.strip_prefix('~') {
         Some(step) => strip_digits(step),
         None => Some(rest),
     }
+}
+
+/// Byte index of the closing `/` of a simple regex: non-empty, no newline or
+/// bracket expression; a backslash may only escape ASCII punctuation other than `/`.
+fn simple_regex_end(text: &str) -> Option<usize> {
+    let mut characters = text.char_indices();
+    let mut length = 0;
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '/' => return (length > 0).then_some(index),
+            '[' | '\n' => return None,
+            '\\' => {
+                let (_, escaped) = characters.next()?;
+                if !escaped.is_ascii_punctuation() || escaped == '/' {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        length += 1;
+    }
+    None
 }
 
 fn strip_digits(text: &str) -> Option<&str> {
@@ -197,6 +218,8 @@ mod tests {
             "5q",
             "1, 3p",
             "/a b/p",
+            r"/#\[test\]/,/^}/p",
+            r"/a\.b\*/p",
         ] {
             assert!(split_script_commands(script).is_some(), "{script:?}");
         }
@@ -236,6 +259,9 @@ mod tests {
             ",3p",
             "//p",
             "/a\\/b/p",
+            r"/a\n/p",
+            r"/a\1/p",
+            r"/a\/p",
             "/[a]/p",
             "/a/Ip",
             "0x1p",

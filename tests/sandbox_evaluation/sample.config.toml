@@ -49,8 +49,8 @@ rules = [
     # tag/branch operands are only recognized together with --list, so `git tag v1` (creates) never matches.
     { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["tag", "--no-pager", "-C", "--list", "--sort", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "--format", "-n"] },
     # Git log -N (ASCII digits only) shares the -n/--max-count identity.
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["log", "--no-pager", "-C", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified"] },
-    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["show", "--no-pager", "-C", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["log", "--no-pager", "-C", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified", "--format", "--pretty", "--follow"] },
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["show", "--no-pager", "-C", "--oneline", "--stat", "--check", "--numstat", "--name-only", "--max-count", "--unified", "--format", "--pretty", "--follow"] },
 
     # The rules below only pick which options are allowed. Git option tables omit
     # options that read files or run programs (grep -O, ls-files -x/-X, blame
@@ -68,7 +68,7 @@ rules = [
     # recognizes writing, executing, file-reading or nesting commands (w e r s y a i c {}),
     # -i or -f, so no rule matches them, even with `allowed_scripts = ['.*']`.
     # `allowed_scripts` can only narrow what the grammar recognizes, never widen it.
-    { command = ["sed", "**"],    verdict = "auto_approved", only_arguments = ["-n", "-e", "-E", "-s"], allowed_scripts = ['\d+(,\d+)?p', '\$p', '/[^/]+/p'] },
+    { command = ["sed", "**"],    verdict = "auto_approved", only_arguments = ["-n", "-e", "-E", "-s"], allowed_scripts = ['\d+(,\d+)?p', '\$p', '/[^/]+/p', '/[^/]+/,/[^/]+/p'] },
 
     # grep options may follow the pattern (GNU and BSD/macOS grep permute).
     { command = ["grep", "**"],   verdict = "auto_approved", only_arguments = ["-n", "-i", "-e", "-F", "-E", "-r", "-v", "-A", "-B", "-l", "-c", "-o", "-H", "-m", "--include", "--exclude", "--exclude-dir"] },
