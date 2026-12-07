@@ -434,11 +434,11 @@ impl SubagentOutcome {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn glyph(self) -> &'static str {
         match self {
-            SubagentOutcome::Success => "success",
-            SubagentOutcome::Error => "error",
-            SubagentOutcome::Cancelled => "cancelled",
+            SubagentOutcome::Success => "✓",
+            SubagentOutcome::Error => "✗",
+            SubagentOutcome::Cancelled => "⊘",
         }
     }
 }

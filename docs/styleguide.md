@@ -59,13 +59,17 @@ Rules:
 | `▸` | Focused or selected row in a list, form page or dialog |
 | `◂` `▸` around a value | The value cycles with `←`/`→` (`SMALLER_VALUE_GLYPH`, `GREATER_VALUE_GLYPH`) |
 | `✎` | The text next to it is editable (`enter` or double-click starts editing) |
-| `✗` | A problem line or hint (validation error, failure, warning, rejected action), in `warning_color` or, in the transcript, `error_color`; also the label glyph of a negative action button (`[ ✗ Cancel ]`) |
+| `✗` | A problem line or hint (validation error, failure, warning, rejected action), in `warning_color` or, in the transcript, `error_color`; also the label glyph of a negative action button (`[ ✗ Cancel ]`) and a failed subagent run in the agents popup |
 | `•` | A note (muted) |
 | ` · ` | Separator between entries on one line (footer hints and status, e.g. `cost · usage`) |
-| `✓` | Confirming action label (`[ ✓ Grant ]`, `[ ✓ Apply ]`) |
+| `✓` | Confirming action label (`[ ✓ Grant ]`, `[ ✓ Apply ]`); a successful subagent run in the agents popup |
 | `⟳` | Reload action label that refreshes from external state (`[ ⟳ Reload ]`) |
 | `←` | Back or leaving action label (`[ ← Back ]`) |
 | `⇢` | Action label that moves to another conversation (`[ ⇢ Go to agent ]`) |
+| `≡` | A queued subagent run (tool bubble title, agents popup status) |
+| Braille spinner | A running item (footer, tool bubble title, agents popup status) |
+| `?` | An agent run waiting for user input (agents popup status, highlighted) |
+| `⊘` | A cancelled subagent run (agents popup status) |
 | `●` | The current or active item, in `active_model_color` (the viewed agent in the agents popup) |
 
 ## Focus and highlight

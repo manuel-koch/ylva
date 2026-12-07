@@ -118,6 +118,10 @@ const USER_MESSAGE_INPUT_HEIGHT_TERMINAL_FRACTION: u16 = 3;
 /// Braille spinner animation frames, cycled while the agent is busy.
 const SPINNER_FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
+/// Static glyph of a queued subagent run, shared by the tool bubble title and
+/// the agents popup.
+const QUEUED_GLYPH: &str = "≡";
+
 /// Cap on the content rows every panel floating above the input box (the
 /// slash-command overlay and the agents popup) may use: two thirds of the
 /// space above the input, so a long list cannot hide the conversation.

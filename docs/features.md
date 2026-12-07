@@ -1189,18 +1189,19 @@ for the full mechanics.
 - **Agents popup (`ctrl-x a` or `/agents`):** a modal tree of the root conversation and the
   session's subagent runs, one level deep (`├─`/`└─`). Order: root, running (oldest first), queued,
   finished (newest first; replayed runs last). Each agent is one line: the focus marker `▸` on the
-  selected row, the marker `●` on the viewed conversation, the elided label, then the status, the
-  tool-call count and the elapsed time flush right, three spaces apart.
+  selected row, the marker `●` on the viewed conversation, the elided label, then the status glyph,
+  the tool-call count and the elapsed time flush right, three spaces apart.
   - **Label:** the root row shows the session title once generated, else
     `Root (main conversation)`.
   - **Prompts:** a tool approval or clarify question that arrives while the popup is open closes
     it; once the last outstanding prompt is resolved, denied or cancelled, the popup returns with
     the same row selected and scroll position (the root row if that agent is gone). It stays
     closed if you closed it yourself, if another popup is open by then, or after an abort.
-  - **Status:** `running`, `queued`, `success`, `error`, `cancelled`, or
-    `waiting for user input` (highlighted, replaces `running` while a tool
-    approval or clarify answer is pending). Replayed runs show their stored
-    status.
+  - **Status:** a single glyph that leaves the width to the label: the animated spinner
+    (running), `≡` (queued, as in the tool bubble title), `✓` (success), `✗` (error), `⊘`
+    (cancelled), or a highlighted `?` (waiting for user input; replaces the spinner while a tool
+    approval or clarify answer is pending). Replayed runs show their stored status; the root row
+    has none.
   - **Tool-call count:** how many tool bubbles the row's transcript has
     triggered (e.g. `12 tools`), in any state — a call counts the moment it is
     pending, not only once it has finished. The root row counts the root

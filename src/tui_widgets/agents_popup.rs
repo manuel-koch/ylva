@@ -20,7 +20,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::agent::subagent_manager::{STATUS_QUEUED, STATUS_RUNNING};
 use crate::saturating_cast::saturating_u16;
 use crate::theme::{
     active_model_color, chat_scrollbar_color, content_color, error_color, list_text_color,
@@ -31,11 +30,11 @@ use crate::tui_render_state::TuiState;
 
 use super::chat::render_chat_scrollbar;
 use super::elapsed::format_elapsed;
-use super::maximum_panel_content_height;
+use super::{maximum_panel_content_height, QUEUED_GLYPH, SPINNER_FRAMES};
 
 const MARKER_COLUMN_WIDTH: usize = 3;
 const STATUS_DURATION_GAP: &str = "   ";
-const AWAITING_INPUT_TEXT: &str = "waiting for user input";
+const AWAITING_INPUT_GLYPH: &str = "?";
 const FOCUS_MARKER: &str = "▸";
 const CURRENT_MARKER: &str = "●";
 const TOOL_COUNT_SUFFIX: &str = " tools";
@@ -68,15 +67,18 @@ fn elide(text: &str, max_width: usize) -> String {
     elided
 }
 
-fn result_text(row: &AgentRow) -> &'static str {
+/// Single-glyph status of a row; running rows animate with the shared spinner.
+fn status_glyph(row: &AgentRow, spinner_frame: u8) -> String {
     if row.awaiting_input {
-        return AWAITING_INPUT_TEXT;
+        return AWAITING_INPUT_GLYPH.to_string();
     }
     match row.status {
-        AgentRowStatus::Root => "",
-        AgentRowStatus::Running => STATUS_RUNNING,
-        AgentRowStatus::Queued => STATUS_QUEUED,
-        AgentRowStatus::Finished => row.outcome.map_or("", SubagentOutcome::label),
+        AgentRowStatus::Root => String::new(),
+        AgentRowStatus::Running => {
+            SPINNER_FRAMES[spinner_frame as usize % SPINNER_FRAMES.len()].to_string()
+        }
+        AgentRowStatus::Queued => QUEUED_GLYPH.to_string(),
+        AgentRowStatus::Finished => row.outcome.map_or("", SubagentOutcome::glyph).to_string(),
     }
 }
 
@@ -109,9 +111,10 @@ fn row_line(
     tool_count_width: usize,
     duration_width: usize,
     selected: bool,
+    spinner_frame: u8,
 ) -> Line<'static> {
-    let status = result_text(row);
-    let status_width = Line::from(status).width();
+    let status = status_glyph(row, spinner_frame);
+    let status_width = Line::from(status.as_str()).width();
     let trailing_width = if status_width + tool_count_width + duration_width == 0 {
         0
     } else {
@@ -282,6 +285,7 @@ pub(super) fn draw_agents_popup(frame: &mut Frame, state: &mut TuiState, input_a
             tool_count_width,
             duration_width,
             index == selected_index,
+            state.spinner_frame,
         ));
         hitboxes.push((
             Rect::new(

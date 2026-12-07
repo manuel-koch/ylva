@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use super::super::bubbles::BubbleStyle;
 use super::super::elapsed::{format_duration, format_elapsed};
-use super::super::SPINNER_FRAMES;
+use super::super::{QUEUED_GLYPH, SPINNER_FRAMES};
 use super::ToolBubbleArgs;
 
 /// A `key=value` result summary pair and the style it renders with.
@@ -336,7 +336,10 @@ pub(super) fn append_tool_chrome(
         // Queued (not yet actually running): a static glyph, not the
         // animated spinner, since nothing is actively executing yet — the
         // subagent is only waiting for the currently running one to finish.
-        Span::styled("≡ ", Style::default().fg(tool_bubble_border_color()))
+        Span::styled(
+            format!("{QUEUED_GLYPH} "),
+            Style::default().fg(tool_bubble_border_color()),
+        )
     } else if matches!(state, ToolCallState::Running { .. }) {
         let spinner_char = SPINNER_FRAMES[spinner_frame as usize % SPINNER_FRAMES.len()];
         Span::styled(

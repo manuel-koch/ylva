@@ -70,7 +70,7 @@ fn long_labels_are_elided_and_trailing_columns_stay_visible() {
     let text = draw(&mut state, 80, 20);
     assert!(text.contains('…'));
     assert!(text.contains("7s"));
-    assert!(text.contains(AWAITING_INPUT_TEXT));
+    assert!(text.contains(AWAITING_INPUT_GLYPH));
 }
 
 #[test]
@@ -168,12 +168,25 @@ fn status_and_duration_are_flush_right_with_a_three_space_gap() {
     let text = draw(&mut state, 100, 12);
     let lines: Vec<&str> = text.lines().filter(|line| line.contains("s│")).collect();
     assert_eq!(lines.len(), 3);
-    assert!(
-        lines[0].contains("waiting for user input   12 tools   2m30s│"),
-        "{text}"
-    );
-    assert!(lines[1].contains("running    3 tools   3m10s│"), "{text}");
-    assert!(lines[2].contains("success    5 tools     15s│"), "{text}");
+    assert!(lines[0].contains("?   12 tools   2m30s│"), "{text}");
+    assert!(lines[1].contains("⠋    3 tools   3m10s│"), "{text}");
+    assert!(lines[2].contains("✓    5 tools     15s│"), "{text}");
+}
+
+#[test]
+fn running_rows_animate_with_the_spinner_and_outcomes_have_distinct_glyphs() {
+    let mut cancelled = row("Cancelled one", AgentRowStatus::Finished);
+    cancelled.outcome = Some(SubagentOutcome::Cancelled);
+    let mut failed = row("Failed one", AgentRowStatus::Finished);
+    failed.outcome = Some(SubagentOutcome::Error);
+    let mut state = TuiState::new();
+    state.agents_popup.rows = vec![row("Busy", AgentRowStatus::Running), cancelled, failed];
+    state.spinner_frame = 1;
+    let text = draw(&mut state, 100, 12);
+    assert!(text.contains("⠙"), "{text}");
+    assert!(text.contains("⊘") && text.contains("✗"), "{text}");
+    state.spinner_frame = 2;
+    assert!(draw(&mut state, 100, 12).contains("⠹"));
 }
 
 #[test]
@@ -196,7 +209,7 @@ fn tool_counts_are_flush_right_and_root_and_queued_rows_show_their_count() {
     assert!(lines[0].ends_with("7 tools   │"), "{lines:?}");
     assert!(lines[1].ends_with("0 tools   │"), "{lines:?}");
     assert!(lines[0].contains("Root (main conversation)"));
-    assert!(lines[1].contains("queued"));
+    assert!(lines[1].contains(QUEUED_GLYPH));
 }
 
 #[test]
