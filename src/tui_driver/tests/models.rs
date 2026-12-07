@@ -2231,7 +2231,7 @@ fn engine_warnings_flag_each_unadvertised_setting() {
         vec![
             "context not advertised".to_string(),
             "max output not advertised".to_string(),
-            "reasoning not advertised".to_string(),
+            "reasoning not advertised (available: low)".to_string(),
         ]
     );
 }

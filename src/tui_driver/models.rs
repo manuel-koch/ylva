@@ -539,7 +539,13 @@ pub(super) fn engine_configuration_warnings(
             .resolve_selection_reasoning(&ModelSelection::ProviderModel(selection.clone()))
             .is_err()
     {
-        warnings.push("reasoning not advertised".to_string());
+        let alternatives = catalog_model
+            .reasoning_efforts
+            .as_ref()
+            .filter(|efforts| !efforts.is_empty())
+            .map(|efforts| format!(" (available: {})", efforts.join(", ")))
+            .unwrap_or_default();
+        warnings.push(format!("reasoning not advertised{alternatives}"));
     }
     warnings
 }

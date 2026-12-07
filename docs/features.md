@@ -488,7 +488,8 @@ stay selectable. The picker title shows the number of rows, as `(visible/total)`
 hides some. `model not in catalog` replaces all other warnings when the catalog lacks the model;
 otherwise `context not advertised` and `max output not advertised` mean the configured value exceeds
 the catalog's limit, and `reasoning not advertised` means the configured effort is rejected by the
-provider's reasoning policy (efforts accepted as unverified keep their `(unverified)` label
+provider's reasoning policy; the catalog's advertised efforts follow as
+`(available: low, high, max)` (efforts accepted as unverified keep their `(unverified)` label
 instead). Nothing is flagged for a limit the catalog does not state. The same warnings appear as an
 orange `✗` transcript notice
 (`Engine '<name>' has settings the provider catalog does not advertise: …`) after applying a named

@@ -158,7 +158,10 @@ pub trait ReasoningEffortPolicy: Send + Sync + std::fmt::Debug {
         };
         anyhow::ensure!(
             model.is_some_and(|model| model.advertises_reasoning_effort(effort)),
-            "model '{model_id}' does not advertise reasoning effort '{effort}'"
+            "model '{model_id}' does not advertise reasoning effort '{effort}'{}",
+            model
+                .map(ModelInfo::advertised_reasoning_hint)
+                .unwrap_or_default()
         );
         Ok(ReasoningEffortProvenance::Advertised)
     }
@@ -379,6 +382,20 @@ impl ModelInfo {
         self.reasoning_efforts
             .as_ref()
             .is_some_and(|efforts| efforts.iter().any(|effort| effort == reasoning_effort))
+    }
+
+    /// Error-message suffix naming the advertised efforts and the catalog
+    /// default, empty when the catalog advertises no alternatives.
+    pub fn advertised_reasoning_hint(&self) -> String {
+        let Some(efforts) = self.reasoning_efforts.as_ref().filter(|e| !e.is_empty()) else {
+            return String::new();
+        };
+        let default = self
+            .reasoning_default
+            .as_ref()
+            .map(|default| format!("; default: {default}"))
+            .unwrap_or_default();
+        format!(" (advertised: {}{default})", efforts.join(", "))
     }
 }
 

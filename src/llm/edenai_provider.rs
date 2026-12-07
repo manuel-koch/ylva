@@ -259,7 +259,8 @@ pub(crate) fn resolve_reasoning_effort(
         }
         anyhow::ensure!(
             model.reasoning_efforts.as_ref().is_none_or(Vec::is_empty),
-            "EdenAI model '{model_id}' does not advertise reasoning effort '{effort}'"
+            "EdenAI model '{model_id}' does not advertise reasoning effort '{effort}'{}",
+            model.advertised_reasoning_hint()
         );
     }
     Ok(ReasoningEffortProvenance::Unverified)
@@ -725,6 +726,23 @@ mod tests {
         assert_eq!(models[2].reasoning_efforts, None);
         assert_eq!(models[3].reasoning_efforts, None);
         assert_eq!(models[4].reasoning_default, None);
+    }
+
+    #[test]
+    fn unadvertised_effort_error_lists_advertised_alternatives_and_default() {
+        let models = EdenAiModelCatalog::default().parse(&serde_json::json!({"data": [
+            {"id":"flash", "capabilities":{"supports_reasoning":true},
+                "reasoning":{"supported_efforts":["low","high","max"],"default_effort":"max"}}
+        ]}));
+        let error = resolve_reasoning_effort("flash", Some(&models[0]), "medium")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with(
+                "does not advertise reasoning effort 'medium' (advertised: low, high, max; default: max)"
+            ),
+            "{error}"
+        );
     }
 
     #[test]
