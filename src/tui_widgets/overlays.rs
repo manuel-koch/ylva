@@ -46,6 +46,8 @@ use super::ButtonAreas;
 const SESSION_RESUME_BUTTON_LABEL: &str = " [ ✓ Resume ] ";
 const SESSION_CLONE_BUTTON_LABEL: &str = " [ ✓ Clone ] ";
 const SESSION_DELETE_BUTTON_LABEL: &str = " [ ✗ Delete ] ";
+/// Smallest input row at which the session picker still shows its info lines.
+const SESSION_INFO_MINIMUM_ROW: u16 = 9;
 const SESSION_ACTION_BUTTON_GAP: &str = "  ";
 /// A `/models` list row with the model name (the model ID after its last `/`)
 /// in bold. The name is searched only within the identity part of the row;
@@ -319,6 +321,20 @@ pub(super) fn draw_slash_overlay(
             let status = picker.status();
             if !picker.choices.is_empty() && !status.is_empty() {
                 details.push(Line::from(status));
+            }
+        }
+        if input_area.y >= SESSION_INFO_MINIMUM_ROW {
+            if let Some(choice) = picker
+                .selected()
+                .filter(|_| picker.phase == crate::tui_reducer_state::SessionPickerPhase::Ready)
+            {
+                // Keep at least two list rows: borders, buttons, status, id and turns come first.
+                let max_tool_lines = usize::from(input_area.y.saturating_sub(10)).clamp(1, 6);
+                details.extend(session_info_lines(
+                    choice,
+                    usize::from(input_area.width.saturating_sub(4)),
+                    max_tool_lines,
+                ));
             }
         }
         details
@@ -772,7 +788,15 @@ pub(super) fn draw_slash_overlay(
             )),
             separator_area,
         );
-        if !matches!(overlay, SlashOverlay::SessionPicker(_)) {
+        if matches!(overlay, SlashOverlay::SessionPicker(_)) {
+            // The button row keeps its own hit areas; only the text below it is selectable.
+            overlay_layout.detail_area = Rect {
+                y: details_area.y.saturating_add(1),
+                height: details_area.height.saturating_sub(1),
+                ..details_area
+            };
+            overlay_layout.detail_rows = detail_lines.iter().skip(1).map(line_plain_text).collect();
+        } else {
             overlay_layout.detail_area = details_area;
             overlay_layout.detail_first_visible_row = detail_first_visible_row;
             overlay_layout.detail_total_rows = detail_total_rows;
@@ -912,6 +936,56 @@ fn truncate_with_ellipsis(text: &str, width: usize) -> String {
     }
     let kept: String = text.chars().take(width - 1).collect();
     format!("{kept}…")
+}
+
+/// Footer lines describing the selected session: identity, turns and tool usage.
+/// The tool usage wraps between entries, indenting follow-up lines under the
+/// first entry, and ends with `…` when it needs more than `max_tool_lines`.
+fn session_info_lines(
+    choice: &crate::tui_reducer_state::SessionChoice,
+    width: usize,
+    max_tool_lines: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(format!("Session: {}", choice.session_id)),
+        Line::from(format!("Turns: {}", choice.user_turns)),
+    ];
+    if choice.tool_call_counts.is_empty() {
+        lines.push(Line::from("Tools: none"));
+        return lines;
+    }
+    let total_tool_calls: usize = choice.tool_call_counts.iter().map(|(_, count)| count).sum();
+    let prefix = format!("Tools ({total_tool_calls}): ");
+    let indentation = " ".repeat(prefix.chars().count());
+    let mut tool_lines = vec![prefix];
+    let mut entries_on_line = 0;
+    for (name, count) in &choice.tool_call_counts {
+        let entry = format!("{name} ({count})");
+        let current = tool_lines.last_mut().expect("at least one tool line");
+        // A wrapped line keeps its trailing comma; the separator space is dropped.
+        let separator_width = if entries_on_line > 0 { 2 } else { 0 };
+        if entries_on_line > 0
+            && current.chars().count() + separator_width + entry.chars().count() > width
+        {
+            current.push(',');
+            tool_lines.push(format!("{indentation}{entry}"));
+            entries_on_line = 1;
+        } else {
+            if entries_on_line > 0 {
+                current.push_str(", ");
+            }
+            current.push_str(&entry);
+            entries_on_line += 1;
+        }
+    }
+    let max_tool_lines = max_tool_lines.max(1);
+    if tool_lines.len() > max_tool_lines {
+        tool_lines.truncate(max_tool_lines);
+        let last = tool_lines.last_mut().expect("at least one tool line");
+        *last = truncate_with_ellipsis(&format!("{} …", last.trim_end_matches(',')), width);
+    }
+    lines.extend(tool_lines.into_iter().map(Line::from));
+    lines
 }
 
 fn session_row(choice: &crate::tui_reducer_state::SessionChoice, width: usize) -> String {

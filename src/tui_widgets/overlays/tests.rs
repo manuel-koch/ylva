@@ -570,6 +570,7 @@ fn session_buttons_are_muted_unless_the_list_is_loaded_and_not_empty() {
         session_id: uuid::Uuid::new_v4(),
         title: "title".to_string(),
         last_used_at: "today".to_string(),
+        ..Default::default()
     });
     assert!(!all_muted(&picker, None));
 
@@ -598,4 +599,31 @@ fn toast_shows_confirmation_glyph_unless_message_is_a_problem() {
     let problem = render("✗ Paste rejected");
     assert!(problem.contains("✗ Paste rejected"));
     assert!(!problem.contains('✓'));
+}
+
+#[test]
+fn session_info_lines_show_identity_turns_and_wrapped_tool_usage() {
+    use crate::tui_reducer_state::SessionChoice;
+    let choice = SessionChoice {
+        session_id: uuid::Uuid::from_u128(7),
+        user_turns: 3,
+        tool_call_counts: vec![("read".into(), 40), ("bash".into(), 12), ("grep".into(), 5)],
+        ..Default::default()
+    };
+    let text = |lines: Vec<Line<'static>>| -> Vec<String> {
+        lines.iter().map(super::line_plain_text).collect()
+    };
+    let wide = text(super::session_info_lines(&choice, 80, 3));
+    assert_eq!(wide[0], format!("Session: {}", choice.session_id));
+    assert_eq!(wide[1], "Turns: 3");
+    assert_eq!(wide[2], "Tools (57): read (40), bash (12), grep (5)");
+    let wrapped = text(super::session_info_lines(&choice, 34, 3));
+    assert_eq!(
+        &wrapped[2..],
+        ["Tools (57): read (40), bash (12),", "            grep (5)"]
+    );
+    let capped = text(super::session_info_lines(&choice, 34, 1));
+    assert_eq!(&capped[2..], ["Tools (57): read (40), bash (12) …"]);
+    let none = text(super::session_info_lines(&SessionChoice::default(), 80, 3));
+    assert_eq!(none[2], "Tools: none");
 }

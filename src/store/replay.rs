@@ -22,6 +22,7 @@ use super::{
 use crate::agent::{Message, UserMessageKind};
 use crate::home_relative_path::display_path;
 use crate::subagent_manager::FinishResultOrigin;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -43,6 +44,10 @@ pub struct SessionSummary {
     /// Whether the transcript holds at least one committed message; sessions
     /// with only header and selection events are empty shells.
     pub has_messages: bool,
+    /// Number of committed user messages.
+    pub user_turns: usize,
+    /// Tool calls requested by the assistant, counted per tool name.
+    pub tool_call_counts: BTreeMap<String, usize>,
     /// Path of the resolved raw `.jsonl` or archived `.jsonl.gz` transcript.
     pub path: PathBuf,
 }
@@ -549,7 +554,7 @@ pub(super) fn last_used_at(
     metadata: &SessionMeta,
     path: &Path,
 ) -> Result<String, StoreError> {
-    session_activity(bytes, metadata, path).map(|(last_used_at, _)| last_used_at)
+    session_activity(bytes, metadata, path).map(|activity| activity.last_used_at)
 }
 
 /// Latest activity timestamp and whether any committed message exists.
@@ -557,8 +562,10 @@ fn session_activity(
     bytes: &[u8],
     metadata: &SessionMeta,
     path: &Path,
-) -> Result<(String, bool), StoreError> {
+) -> Result<SessionActivity, StoreError> {
     let mut has_messages = false;
+    let mut user_turns = 0;
+    let mut tool_call_counts = BTreeMap::new();
     let mut latest = OffsetDateTime::parse(&metadata.created_at, &Rfc3339)
         .map_err(|error| archive::invalid(path, format!("invalid creation timestamp: {error}")))?;
     let mut latest_value = metadata.created_at.clone();
@@ -574,7 +581,27 @@ fn session_activity(
                 continue;
             }
         };
-        has_messages |= event.get("type").and_then(|kind| kind.as_str()) == Some("message");
+        if event.get("type").and_then(|kind| kind.as_str()) == Some("message") {
+            has_messages = true;
+            let message = event.get("message");
+            if message
+                .and_then(|message| message.get("role"))
+                .and_then(|role| role.as_str())
+                == Some("user")
+            {
+                user_turns += 1;
+            }
+            for call in message
+                .and_then(|message| message.get("tool_calls"))
+                .and_then(|calls| calls.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = call.get("name").and_then(|name| name.as_str()) {
+                    *tool_call_counts.entry(name.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
         for field in [
             "timestamp",
             "created_at",
@@ -612,7 +639,19 @@ fn session_activity(
             }
         }
     }
-    Ok((latest_value, has_messages))
+    Ok(SessionActivity {
+        last_used_at: latest_value,
+        has_messages,
+        user_turns,
+        tool_call_counts,
+    })
+}
+
+struct SessionActivity {
+    last_used_at: String,
+    has_messages: bool,
+    user_turns: usize,
+    tool_call_counts: BTreeMap<String, usize>,
 }
 
 /// Read metadata and derive last use without changing either representation.
@@ -620,16 +659,18 @@ fn read_session_summary(path: &Path) -> Result<SessionSummary, StoreError> {
     let bytes = archive::read_bytes(path)?;
     let meta = archive::header(&bytes, path)?;
     archive::validate_identity(&meta, path)?;
-    let (last_used_at, has_messages) = session_activity(&bytes, &meta, path)?;
+    let activity = session_activity(&bytes, &meta, path)?;
     Ok(SessionSummary {
         session_id: meta.session_id,
         created_at: meta.created_at,
-        last_used_at,
+        last_used_at: activity.last_used_at,
         title: meta.title,
         provider_connection: meta.provider_connection,
         model: meta.model,
         parent_session: meta.parent_session,
-        has_messages,
+        has_messages: activity.has_messages,
+        user_turns: activity.user_turns,
+        tool_call_counts: activity.tool_call_counts,
         path: if path.is_file() {
             path.to_path_buf()
         } else {

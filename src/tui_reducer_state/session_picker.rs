@@ -37,11 +37,15 @@ impl SessionAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionChoice {
     pub session_id: Uuid,
     pub title: String,
     pub last_used_at: String,
+    /// Number of user messages in the root session.
+    pub user_turns: usize,
+    /// Tool calls of the root session and all its subagents, most used first.
+    pub tool_call_counts: Vec<(String, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,7 @@ mod tests {
                 session_id: Uuid::from_u128(index),
                 title: "Untitled".into(),
                 last_used_at: "date".into(),
+                ..Default::default()
             })
             .collect();
         picker.move_selection(isize::MAX);
@@ -189,6 +194,7 @@ mod tests {
                 session_id: Uuid::from_u128(index),
                 title: "Untitled".into(),
                 last_used_at: "date".into(),
+                ..Default::default()
             })
             .collect();
         picker.selected = 2;

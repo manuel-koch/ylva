@@ -84,6 +84,7 @@ fn session_picker_renders_actions_timestamps_and_elided_titles_on_small_terminal
             session_id: uuid::Uuid::new_v4(),
             title: "Long safe 日本語 title ".repeat(20),
             last_used_at: "2026-01-01 12:00:00 +01:00".into(),
+            ..Default::default()
         }];
         state.slash_overlay = SlashOverlay::SessionPicker(picker);
         let buffer = render_offline(&mut state, width, height);
@@ -153,6 +154,7 @@ fn session_picker_buttons_use_rendered_hit_targets_and_activate_on_click() {
                 session_id,
                 title: "target".into(),
                 last_used_at: "date".into(),
+                ..Default::default()
             });
             state.slash_overlay = SlashOverlay::SessionPicker(picker);
             render_offline(&mut state, width, height);
@@ -229,6 +231,7 @@ fn session_picker_status_and_errors_are_shown_once_without_popup_keybindings() {
                     session_id: uuid::Uuid::new_v4(),
                     title: "target".into(),
                     last_used_at: "date".into(),
+                    ..Default::default()
                 });
             }
             state.slash_overlay = SlashOverlay::SessionPicker(picker);
@@ -2625,6 +2628,7 @@ fn session_picker_page_keys_move_by_the_visible_entry_count() {
             session_id: uuid::Uuid::new_v4(),
             title: format!("session {index}"),
             last_used_at: "2026-01-01 12:00:00 +01:00".into(),
+            ..Default::default()
         })
         .collect();
     let mut state = AppState::new();

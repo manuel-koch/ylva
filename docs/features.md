@@ -1631,15 +1631,19 @@ model and parameters and switches; `esc` returns to the model list and discards 
 or session maintenance commands. The session picker is available only within
 a running TUI, not at startup.
 
-`/session` lists **root sessions** in the active store's
-launch-directory group, excluding the active session and subagent transcripts.
-It includes archives and clones; sessions without any message are hidden (and are discarded
-when the session that created them ends).
-Newest persisted activity comes first, with descending UUID as the tie-breaker.
-Rows show local date/time with a UTC offset before the sanitized title;
-empty titles display `Untitled`.
-Browsing is allowed while busy, but activation requires root work, queued
-steers, queued/running subagents, and running/pending compaction to be quiescent.
+`/session` lists **root sessions** in the active store's launch-directory group, excluding the
+active session and subagent transcripts. It includes archives and clones; sessions without any
+message are hidden (and are discarded when the session that created them ends). Newest persisted
+activity comes first, with descending UUID as the tie-breaker. Rows show local date/time with a UTC
+offset before the sanitized title; empty titles display `Untitled`. Below the buttons, a muted
+footer describes the highlighted session when the list is loaded and the terminal is tall enough:
+`Session:` (full UUID), `Turns:` (user messages of the root session) and `Tools (total):` call
+counts per tool, most used first (`Tools: none` without calls). Tool calls of the root session and
+all its subagents are counted. The tools line wraps between entries with indented follow-up lines
+and, when the dialog has no room for all of them, ends with `…`. Dragging over the list rows or the
+footer text selects it and copies it to the clipboard on release. Browsing is allowed while busy,
+but activation requires root work, queued steers, queued/running subagents, and running/pending
+compaction to be quiescent.
 
 The popup title is `Sessions`; the *Resume* and *Clone* buttons are green (`[ ✓ Resume ]`,
 `[ ✓ Clone ]`) and the *Delete* button is red (`[ ✗ Delete ]`); see the

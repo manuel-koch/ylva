@@ -518,6 +518,10 @@ events and time zones work. Older messages can have no timestamp or an empty one
 and `model_projection` events have none. These do not advance the last use.
 Ylva skips unreadable JSON lines and logs a diagnostic.
 
+The same pass counts the session's `user` messages and the tool calls of its `assistant` messages
+per tool name. The TUI `/session` picker sums the tool counts of a root session with those of all
+its subagent transcripts, following `parent_session` links. Nothing is stored for this.
+
 For comparisons, elapsed times and local-time display, RFC 3339 leap seconds
 (`:60`) in stored timestamps and `--before` values are clamped to the last
 nanosecond of the preceding second. Stored timestamp text is not rewritten.

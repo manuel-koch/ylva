@@ -412,6 +412,8 @@ pub(super) fn route_mouse(
                                 }
                             }
                         }
+                        // Not on a button: the text may be selected for copying.
+                        return start_slash_overlay_text_drag(state, column, row);
                     }
                     return vec![];
                 }

@@ -14,6 +14,7 @@
 
 //! Asynchronous, identity-scoped session discovery and replacement preparation.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use time::format_description::well_known::Rfc3339;
@@ -291,6 +292,28 @@ pub(super) fn list_candidates(
     current_session: Uuid,
 ) -> anyhow::Result<(Vec<SessionChoice>, Vec<String>)> {
     let (sessions, diagnostics) = Store::list_sessions_with_diagnostics(&chats_root, &project_key)?;
+    let parents: std::collections::HashMap<Uuid, Uuid> = sessions
+        .iter()
+        .filter_map(|session| Some((session.session_id, session.parent_session?)))
+        .collect();
+    // Subagent tool calls count towards the root session they descend from.
+    let mut tool_totals: std::collections::HashMap<Uuid, BTreeMap<String, usize>> =
+        std::collections::HashMap::new();
+    for session in &sessions {
+        let mut root = session.session_id;
+        let mut hops = 0;
+        while let Some(parent) = parents.get(&root) {
+            root = *parent;
+            hops += 1;
+            if hops > parents.len() {
+                break;
+            }
+        }
+        let totals = tool_totals.entry(root).or_default();
+        for (name, count) in &session.tool_call_counts {
+            *totals.entry(name.clone()).or_insert(0) += count;
+        }
+    }
     let choices = sessions
         .into_iter()
         .filter(|session| {
@@ -305,8 +328,16 @@ pub(super) fn list_candidates(
             let last_used_at = last_used_at.to_offset(local_offset).format(format_description!(
                 "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]"
             ))?;
+            let mut tool_call_counts: Vec<(String, usize)> = tool_totals
+                .remove(&session.session_id)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            tool_call_counts.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
             Ok(SessionChoice {
                 session_id: session.session_id,
+                user_turns: session.user_turns,
+                tool_call_counts,
                 title: if title.is_empty() {
                     "Untitled".into()
                 } else {

@@ -181,6 +181,7 @@ fn session_picker_owns_keyboard_action_selection_confirmation_and_cancellation()
         session_id: source_id,
         title: "Untitled".into(),
         last_used_at: "date".into(),
+        ..Default::default()
     }];
     let mut state = AppState::new();
     state.slash_overlay = SlashOverlay::SessionPicker(picker);
@@ -242,6 +243,7 @@ fn session_picker_tab_moves_button_focus_and_enter_deletes_with_delete_focused()
         session_id: source_id,
         title: "Untitled".into(),
         last_used_at: "date".into(),
+        ..Default::default()
     }];
     let mut state = AppState::new();
     state.slash_overlay = SlashOverlay::SessionPicker(picker);

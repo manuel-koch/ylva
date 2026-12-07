@@ -486,6 +486,44 @@ async fn subagent_transcript_is_written_to_its_own_session_file() {
 }
 
 #[tokio::test]
+async fn listing_counts_user_turns_and_tool_calls_per_tool() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let chats_root = temp.path().join("chats");
+    let store = Store::create(
+        &chats_root,
+        temp.path(),
+        Uuid::new_v4(),
+        "openrouter",
+        "gpt-4o",
+        None,
+    )
+    .expect("store created");
+    let tool_call = |name: &str| ToolCallRequest {
+        id: Uuid::new_v4(),
+        name: name.to_string(),
+        arguments: serde_json::json!({}),
+        persisted_title_arguments: vec![],
+    };
+    store.record_message(&user_message("first"));
+    store.record_message(&Message::Assistant {
+        content: String::new(),
+        status: AssistantStatus::Complete,
+        tool_calls: vec![tool_call("read"), tool_call("read"), tool_call("grep")],
+    });
+    store.record_message(&user_message("second"));
+    store.record_message(&assistant_message("done"));
+    store.flush().await;
+
+    let summaries = Store::list_sessions(&chats_root, store.project_key()).expect("listed");
+    let summary = &summaries[0];
+    assert_eq!(summary.user_turns, 2);
+    assert_eq!(
+        summary.tool_call_counts,
+        std::collections::BTreeMap::from([("grep".to_string(), 1), ("read".to_string(), 2)])
+    );
+}
+
+#[tokio::test]
 async fn subagent_transcript_does_not_duplicate_task_already_in_context() {
     let temp = tempfile::tempdir().expect("tempdir");
     let chats_root = temp.path().join("chats");

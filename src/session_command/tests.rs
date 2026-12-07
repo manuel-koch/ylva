@@ -25,6 +25,8 @@ fn session_summary(identity: u128, parent: Option<u128>, day: u32) -> SessionSum
         provider_connection: "mock".into(),
         model: "mock".into(),
         has_messages: true,
+        user_turns: 0,
+        tool_call_counts: Default::default(),
         path: std::path::PathBuf::from(format!("{identity}.jsonl")),
     }
 }

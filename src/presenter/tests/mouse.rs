@@ -15,6 +15,59 @@
 use super::*;
 
 #[test]
+fn session_picker_drag_copies_list_and_footer_text() {
+    use crate::tui_reducer_state::{SessionChoice, SessionPicker, SessionPickerPhase};
+    let mut picker = SessionPicker::loading();
+    picker.phase = SessionPickerPhase::Ready;
+    picker.choices = vec![SessionChoice {
+        session_id: Uuid::from_u128(1),
+        title: "alpha".into(),
+        last_used_at: "date".into(),
+        ..Default::default()
+    }];
+    let mut state = AppState::new();
+    state.slash_overlay = SlashOverlay::SessionPicker(picker);
+    state.layout.slash_overlay.content_area = ratatui::layout::Rect::new(0, 4, 40, 1);
+    state.layout.slash_overlay.row_layout = Default::default();
+    state.layout.slash_overlay.detail_area = ratatui::layout::Rect::new(0, 7, 40, 1);
+    state.layout.slash_overlay.detail_rows = vec!["Turns: 3".into()];
+    let mouse = |kind, column, row| {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            column,
+            row,
+            kind,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let left = crossterm::event::MouseButton::Left;
+    let mut copy = |from: (u16, u16), to: (u16, u16)| {
+        update(
+            &mut state,
+            mouse(MouseEventKind::Down(left), from.0, from.1),
+            &empty_textarea(),
+        );
+        update(
+            &mut state,
+            mouse(MouseEventKind::Drag(left), to.0, to.1),
+            &empty_textarea(),
+        );
+        update(
+            &mut state,
+            mouse(MouseEventKind::Up(left), to.0, to.1),
+            &empty_textarea(),
+        )
+    };
+    assert_eq!(
+        copy((0, 7), (5, 7)),
+        vec![Effect::CopyToClipboard("Turns".into())]
+    );
+    assert_eq!(
+        copy((2, 4), (6, 4)),
+        vec![Effect::CopyToClipboard("date".into())]
+    );
+}
+
+#[test]
 fn session_picker_mouse_activates_buttons_and_selects_rows() {
     use crate::tui_reducer_state::{
         SessionAction, SessionChoice, SessionPicker, SessionPickerPhase,
@@ -26,6 +79,7 @@ fn session_picker_mouse_activates_buttons_and_selects_rows() {
             session_id: Uuid::from_u128(index),
             title: "title".into(),
             last_used_at: "date".into(),
+            ..Default::default()
         })
         .collect();
     let mut state = AppState::new();
@@ -1707,6 +1761,7 @@ fn double_click_on_session_picker_row_selects_session() {
             session_id: Uuid::from_u128(index),
             title: "title".into(),
             last_used_at: "date".into(),
+            ..Default::default()
         })
         .collect();
     let mut state = AppState::new();

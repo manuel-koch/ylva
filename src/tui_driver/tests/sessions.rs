@@ -284,6 +284,7 @@ fn picker_results_reach_parked_approval_input_but_ignore_dismissed_or_reopened_p
             session_id: Uuid::new_v4(),
             title: "Loaded while approving".into(),
             last_used_at: "date".into(),
+            ..Default::default()
         });
     picker.phase = SessionPickerPhase::Ready;
     selection_error(&mut state, identity, "selection failure".into());
@@ -399,6 +400,46 @@ async fn session_listing_hides_sessions_without_messages() {
             .map(|choice| choice.session_id)
             .collect::<Vec<_>>(),
         vec![kept]
+    );
+}
+
+#[test]
+fn session_listing_counts_turns_and_sums_nested_subagent_tool_calls_into_the_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = Uuid::from_u128(1);
+    let child = Uuid::from_u128(2);
+    let grandchild = Uuid::from_u128(3);
+    let project_key = crate::store::project_key(directory.path());
+    for (identity, parent, tool) in [
+        (root, None, "read"),
+        (child, Some(root), "read"),
+        (grandchild, Some(child), "bash"),
+    ] {
+        let path = write_session(
+            directory.path(),
+            directory.path(),
+            identity,
+            "2026-01-01T00:00:00Z",
+            parent,
+            None,
+        );
+        let call = serde_json::json!({"id": Uuid::new_v4(), "name": tool, "arguments": {}});
+        let assistant = serde_json::json!({
+            "type": "message", "version": 1, "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"role": "assistant", "content": "", "status": "complete",
+                        "tool_calls": [call.clone(), call]}
+        });
+        let mut content = std::fs::read_to_string(&path).unwrap();
+        content.push_str(&format!("{assistant}\n"));
+        std::fs::write(&path, content).unwrap();
+    }
+    let (choices, _) =
+        list_candidates(directory.path().into(), project_key, Uuid::from_u128(99)).unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].user_turns, 1);
+    assert_eq!(
+        choices[0].tool_call_counts,
+        vec![("read".to_string(), 4), ("bash".to_string(), 2)]
     );
 }
 
