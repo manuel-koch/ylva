@@ -514,6 +514,18 @@ fn migrated_sample_uses_argument_filters_and_explicit_structural_protection() {
         "grep -r needle --exclude-dir=target .",
         "cd foo",
         "cd -- foo",
+        "xxd file",
+        "xxd -l 64 -s 16 -ps file",
+        "base64 file",
+        "base64 -d file",
+        "base32 -w 0 file",
+        "od -An -t x1 file",
+        "strings -a -n 8 file",
+        "uniq -c file",
+        "shasum -a 256 file",
+        "du -sh dir",
+        "df -h",
+        "file --mime-type file",
         "test --unknown",
     ] {
         assert_eq!(
@@ -523,6 +535,16 @@ fn migrated_sample_uses_argument_filters_and_explicit_structural_protection() {
         );
     }
     for command in [
+        "xxd file out",
+        "xxd -r file",
+        "xxd -r file out",
+        "base64 -o out file",
+        "base64 --output out file",
+        "base64 file > out",
+        "base32 file out",
+        "uniq file out",
+        "file -C",
+        "file -m magic file",
         "sort -o output file",
         "sort -k2,2 -o output file",
         "sort -k2,2 --compress-program=command file",

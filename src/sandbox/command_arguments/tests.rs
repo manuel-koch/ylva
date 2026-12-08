@@ -1115,3 +1115,71 @@ fn rumdl_check_is_report_only() {
         assert!(!parse(&command(&arguments)).complete, "{arguments:?}");
     }
 }
+
+#[test]
+fn encoding_and_dump_utilities_accept_read_only_forms() {
+    for arguments in [
+        vec!["base64", "file"],
+        vec!["base64", "-d", "file"],
+        vec!["base64", "-w", "0", "file"],
+        vec!["base32", "-d", "file"],
+        vec!["base32", "-w", "0", "-i", "file"],
+        vec!["xxd", "file"],
+        vec!["xxd", "-l", "64", "-s", "16", "file"],
+        vec!["xxd", "-ps", "file"],
+        vec!["xxd", "-r", "file"],
+        vec!["od", "-An", "-t", "x1", "file"],
+        vec!["od", "-c", "first", "second"],
+        vec!["strings", "-a", "-n", "8", "file"],
+        vec!["uniq", "-c", "file"],
+        vec!["uniq", "-f", "1", "-s", "2", "file"],
+        vec!["shasum", "-a", "256", "file"],
+        vec!["shasum", "-c", "sums"],
+        vec!["du", "-sh", "dir"],
+        vec!["du", "-d", "1", "dir"],
+        vec!["df", "-h"],
+        vec!["file", "--mime-type", "file"],
+    ] {
+        let analysis = parse(&command(&arguments));
+        assert!(
+            supports_command(arguments[0]) && analysis.complete,
+            "{arguments:?}: {analysis:?}"
+        );
+    }
+}
+
+#[test]
+fn xxd_ps_alias_shares_identity_with_p() {
+    let analysis = parse(&command(&["xxd", "-ps", "file"]));
+    assert_eq!(analysis.identities, vec![vec!["-p", "-ps"]]);
+}
+
+#[test]
+fn output_writing_or_conflicting_forms_are_incomplete() {
+    for arguments in [
+        vec!["xxd", "file", "out"],
+        vec!["xxd", "-r", "file", "out"],
+        vec!["xxd", "-X", "file"],
+        vec!["xxd", "-l"],
+        vec!["base64", "-o", "out", "file"],
+        vec!["base64", "--output", "out", "file"],
+        vec!["base64", "-i", "file"],
+        vec!["base64", "-b", "3", "file"],
+        vec!["base64", "file", "out"],
+        vec!["base32", "-o", "out", "file"],
+        vec!["base32", "file", "out"],
+        vec!["uniq", "file", "out"],
+        vec!["uniq", "-D", "file"],
+        vec!["shasum", "-p", "file"],
+        vec!["shasum", "-U", "file"],
+        vec!["file", "-C"],
+        vec!["file", "-m", "magic", "file"],
+        vec!["file", "--magic-file", "magic", "file"],
+        vec!["du", "-t", "1", "dir"],
+        vec!["df", "-T"],
+        vec!["od", "-i", "file"],
+        vec!["strings", "-e", "l", "file"],
+    ] {
+        assert!(!parse(&command(&arguments)).complete, "{arguments:?}");
+    }
+}

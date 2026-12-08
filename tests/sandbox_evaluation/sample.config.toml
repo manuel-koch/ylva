@@ -91,6 +91,20 @@ rules = [
 
     { command = ["wc", "**"],     verdict = "auto_approved", only_arguments = ["-l", "-w", "-c", "-m"] },
 
+    # Dump/encode/inspect tools. Their grammars admit a single input operand because
+    # a second operand is an output file (`xxd in out`, `uniq in out`), and omit
+    # output-writing options (`base64 -o`); `xxd -r` is recognized but left out here.
+    { command = ["xxd", "**"],     verdict = "auto_approved", only_arguments = ["-a", "-b", "-c", "-g", "-l", "-s", "-p", "-u", "-i"] },
+    { command = ["base64", "**"],  verdict = "auto_approved", only_arguments = ["-d", "-w"] },
+    { command = ["base32", "**"],  verdict = "auto_approved", only_arguments = ["-d", "-w"] },
+    { command = ["od", "**"],      verdict = "auto_approved", only_arguments = ["-A", "-t", "-j", "-N", "-v", "-c", "-x"] },
+    { command = ["strings", "**"], verdict = "auto_approved", only_arguments = ["-a", "-n", "-t", "-o"] },
+    { command = ["uniq", "**"],    verdict = "auto_approved", only_arguments = ["-c", "-d", "-u", "-i", "-f", "-s"] },
+    { command = ["shasum", "**"],  verdict = "auto_approved", only_arguments = ["-a", "-b", "-t", "-c"] },
+    { command = ["du", "**"],      verdict = "auto_approved", only_arguments = ["-h", "-k", "-s", "-a", "-c", "-d"] },
+    { command = ["df", "**"],      verdict = "auto_approved", only_arguments = ["-h", "-k", "-a", "-i"] },
+    { command = ["file", "**"],    verdict = "auto_approved", only_arguments = ["-b", "-L", "--mime-type"] },
+
     # commands that may have side-effects, but we deem them harmless
     { command = ["md5sum", "**"],          verdict = "auto_approved" },
     { command = ["sha1sum", "**"],         verdict = "auto_approved" },

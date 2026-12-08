@@ -115,6 +115,8 @@ enum Grammar {
     Options {
         options: &'static [OptionSpec],
         permutes_options: bool,
+        /// Operands beyond this limit make the analysis incomplete (`None`: unlimited).
+        max_operands: Option<usize>,
     },
 }
 
@@ -122,6 +124,17 @@ const fn options_grammar(options: &'static [OptionSpec], permutes_options: bool)
     Grammar::Options {
         options,
         permutes_options,
+        max_operands: None,
+    }
+}
+
+/// Like [`options_grammar`] for commands whose operands after the limit are
+/// output files (`xxd INFILE OUTFILE`, `uniq INPUT OUTPUT`).
+const fn single_input_grammar(options: &'static [OptionSpec]) -> Grammar {
+    Grammar::Options {
+        options,
+        permutes_options: false,
+        max_operands: Some(1),
     }
 }
 
@@ -147,6 +160,17 @@ fn grammar_for(name: &str) -> Option<Grammar> {
         "printf" => Grammar::Printf,
         "set" => Grammar::Set,
         "rumdl" => Grammar::Rumdl,
+        // The option tables omit output-writing and BSD/GNU conflicting spellings.
+        "xxd" => single_input_grammar(tables::XXD),
+        "base64" => single_input_grammar(tables::BASE64),
+        "base32" => single_input_grammar(tables::BASE32),
+        "uniq" => single_input_grammar(tables::UNIQ),
+        "od" => options_grammar(tables::OD, false),
+        "strings" => options_grammar(tables::STRINGS, false),
+        "shasum" => options_grammar(tables::SHASUM, false),
+        "du" => options_grammar(tables::DU, false),
+        "df" => options_grammar(tables::DF, false),
+        "file" => options_grammar(tables::FILE, false),
         _ => return None,
     })
 }
@@ -196,14 +220,20 @@ pub(super) fn parse(command: &ExtractedCommand) -> ArgumentAnalysis {
         Some(Grammar::Options {
             options,
             permutes_options,
-        }) => parse_options(
-            name,
-            &command.argv,
-            1,
-            options,
-            permutes_options,
-            &mut analysis,
-        ),
+            max_operands,
+        }) => {
+            parse_options(
+                name,
+                &command.argv,
+                1,
+                options,
+                permutes_options,
+                &mut analysis,
+            );
+            if max_operands.is_some_and(|limit| analysis.operands.len() > limit) {
+                analysis.complete = false;
+            }
+        }
         None => analysis.complete = false,
     }
     analysis

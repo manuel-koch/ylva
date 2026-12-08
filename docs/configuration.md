@@ -1600,6 +1600,12 @@ argument instead of a wildcard.
 `["git", "**"]` requires at least one argument; `["git"]` still matches only
 an invocation with no arguments. Command-name globs are not supported.
 
+Terms (argument, option, option value, subcommand, operand) are defined in
+[CONTEXT](../CONTEXT.md). In `xxd -l 64 -s 16 in.bin out.hex`, the options are
+`-l` and `-s`, the option values are `64` and `16`, and the operands are
+`in.bin` and `out.hex`. Despite its name, `only_arguments` lists only option and
+subcommand identities; operands and option values are never matched against it.
+
 | Field | Matching requirement |
 |---|---|
 | `with_arguments` | At least one pattern matches a confidently identified option or subcommand. An empty list is invalid. |
@@ -1619,8 +1625,13 @@ For example, `find . -name -exec` has a `-name` predicate whose value is
 Conditional rules require a literal **bare executable name** with a built-in
 grammar. The roster is:
 
+- `base32`
+- `base64`
 - `cat`
 - `cd`
+- `df`
+- `du`
+- `file`
 - `find`
 - `git`:
   - `git check-ignore`
@@ -1639,13 +1650,18 @@ grammar. The roster is:
 - `grep`
 - `head`
 - `ls`
+- `od`
 - `printf`
 - `rg`
 - `sed`
 - `set`
+- `shasum`
 - `sort`
+- `strings`
 - `tail`
+- `uniq`
 - `wc`
+- `xxd`
 
 This is a conservative subset of BSD/macOS and GNU forms plus Git/ripgrep, not every option those
 tools implement. Tables record documentation provenance and review dates in
@@ -1685,6 +1701,13 @@ the `-o` value is the identity (`pipefail`, `-e`, `-u`), and bare `set`,
 `rumdl` supports only `check`, as the first argument, with report-only options;
 `--fix`, `--preflight`, `-c`/`--config`, `--watch`, `--stdin*`, `--cache-dir`,
 global options before the subcommand and other subcommands (`fmt`) are incomplete.
+`xxd`, `base64`, `base32` and `uniq` accept at most one operand because a second
+operand is an output file (`xxd in out`, `uniq in out`); more operands are
+incomplete. `base64 -o`/`--output`, `-i` and `-b` (BSD file writing and BSD/GNU
+conflicts), `uniq -D`/`-w`, `shasum -p`/`-U`, `file -C`/`-m`/`-f` and the
+BSD/GNU-conflicting `du`, `df`, `od` and `strings` spellings are unknown. `xxd -r` is
+recognized (to stdout with one operand) so a rule must opt in by listing `-r`;
+`-p` and `-ps` share one identity.
 Git global options and subcommand options have separate scopes; find predicates
 have their own operand/value rules. `awk` has no conditional grammar.
 `sed` recognizes `-n`/`--quiet`/`--silent`, `-E`/`-r`, `-s`, `-u`, `--posix`,

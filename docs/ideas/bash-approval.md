@@ -171,20 +171,19 @@ must not be assumed semantically identical.
   prompt-injectable, unreliable and adds latency. Consider it only as a veto or
   explanation aid, never as authority to auto-approve.
 
-## Improved grammar
-
-Maybe improve/add grammar for further commands or propose modified bash rules
-in `tests/sandbox_evaluation/sample.config.toml`.
-
-- `xxd`
-- `base32` and `base64`
-
 ## Grammar coverage and adversarial validation
 
 Extend the grammar roster only when repeated approvals demonstrate a useful
 read-only subset. `awk` remains a potential narrowly scoped addition;
 its program operands need dedicated validation, not just option allow-lists.
 User-defined grammars are a possible later extension, not a prerequisite.
+
+Deferred candidates:
+
+- `diff`: `--to-file` and `-D` quirks.
+- `jq`: `$ENV` exposure and `-f` program files.
+- `stat`: `-f` conflicts between BSD and GNU.
+- `fold`, `paste`, `column`: safe under broad rules, so a grammar adds little.
 
 Further validation could include:
 

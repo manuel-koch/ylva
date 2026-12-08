@@ -61,8 +61,9 @@ contain credentials, private paths and command payloads. The local corpus is not
 distributed with a fresh checkout; export one before evaluating it there.
 Only small, reviewed fixtures should be committed.
 
-`grammar-expectations.json` is a committed fixture with verdict expectations for
-the grammar rules in `sample.config.toml`; run it with `--rules sample.config.toml`.
+Verdict expectations for the grammar rules in `sample.config.toml` live in the unit
+test `migrated_sample_uses_argument_filters_and_explicit_structural_protection`
+(`src/sandbox/command/tests.rs`), which runs in the normal test gate.
 
 ## Extend a collection or add expectations
 

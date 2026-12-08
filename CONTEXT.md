@@ -166,6 +166,29 @@ and the host's approval capability.
 The filesystem boundary that governs which paths tools may access and when user
 approval is required.
 
+**Argument**:
+Any token after the executable name in a command's argv. It is an **option**,
+an **option value**, a **subcommand** or an **operand**.
+
+**Option**:
+An argument in a command's argv that modifies behavior (`-l`, `--decode`),
+also called flag or switch. Argument conditions (`only_arguments`,
+`with_arguments`) match options and subcommands by identity.
+
+**Subcommand**:
+An argument in a command's argv that selects a mode (`status` in `git status`).
+Like options, it has an identity that argument conditions match.
+
+**Option value**:
+The argument in a command's argv consumed by a value-taking option (`64` in `-l 64`).
+Argument conditions never match it.
+
+**Operand**:
+An argument in a command's argv the command acts on: an input or output file,
+a pattern, a directory. Argument conditions never match it, but a grammar may
+limit how many are allowed (`xxd in out` has two operands; the second is an output file).
+_Avoid_: using "argument" for operands only
+
 **Tool availability**:
 Whether a tool is registered for an agent (`allowed_tools`, `can_spawn`). Availability never grants
 approval: an available tool may still need approval before each call.

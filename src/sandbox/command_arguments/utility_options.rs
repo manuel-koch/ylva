@@ -281,3 +281,153 @@ pub(super) const RUMDL_CHECK: &[OptionSpec] = &[
     flag(&["-s", "--silent"]),
     required(&["--fail-on"]),
 ];
+
+// Reviewed 2026-12-08. xxd 2025-08-24 (`xxd -h` on macOS) and the Vim xxd manual:
+// https://vimhelp.org/xxd.txt.html
+// The second operand is an output file, so the grammar admits one operand only.
+// `-r` writes to stdout unless an output operand is given and stays recognized.
+pub(super) const XXD: &[OptionSpec] = &[
+    flag(&["-a"]),
+    flag(&["-b"]),
+    flag(&["-C"]),
+    flag(&["-E"]),
+    flag(&["-e"]),
+    flag(&["-i"]),
+    flag(&["-p", "-ps"]),
+    flag(&["-u"]),
+    flag(&["-d"]),
+    flag(&["-r"]),
+    flag(&["-v"]),
+    flag(&["-h"]),
+    required(&["-c"]),
+    required(&["-g"]),
+    required(&["-l"]),
+    required(&["-o"]),
+    required(&["-s"]),
+    required(&["-n"]),
+    required(&["-R"]),
+];
+
+// Reviewed 2026-12-08. BSD/macOS `man base64` (bintrans) and GNU coreutils:
+// https://www.gnu.org/software/coreutils/manual/html_node/base64-invocation.html
+// Omitted: -o/--output (BSD, writes a file), -i (BSD input file, GNU
+// --ignore-garbage) and -b (BSD only). -D is BSD only (decode).
+pub(super) const BASE64: &[OptionSpec] = &[
+    flag(&["-d", "-D", "--decode"]),
+    required(&["-w", "--wrap"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. GNU coreutils only (absent on macOS):
+// https://www.gnu.org/software/coreutils/manual/html_node/base32-invocation.html
+pub(super) const BASE32: &[OptionSpec] = &[
+    flag(&["-d", "--decode"]),
+    flag(&["-i", "--ignore-garbage"]),
+    required(&["-w", "--wrap"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. BSD `man uniq` (macOS) and GNU coreutils:
+// https://www.gnu.org/software/coreutils/manual/html_node/uniq-invocation.html
+// The second operand is an output file. Omitted: -D/--all-repeated and --group
+// (differing spellings) and -w (GNU only).
+pub(super) const UNIQ: &[OptionSpec] = &[
+    flag(&["-c", "--count"]),
+    flag(&["-d", "--repeated"]),
+    flag(&["-u", "--unique"]),
+    flag(&["-i", "--ignore-case"]),
+    required(&["-f", "--skip-fields"]),
+    required(&["-s", "--skip-chars"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. BSD `man od` (macOS) and GNU coreutils:
+// https://www.gnu.org/software/coreutils/manual/html_node/od-invocation.html
+// Omitted: -i, -I, -l, -L (BSD/GNU conflicts), -S, -w and other GNU-only options.
+pub(super) const OD: &[OptionSpec] = &[
+    required(&["-A", "--address-radix"]),
+    required(&["-t", "--format"]),
+    required(&["-j", "--skip-bytes"]),
+    required(&["-N", "--read-bytes"]),
+    flag(&["-v", "--output-duplicates"]),
+    flag(&["-a"]),
+    flag(&["-b"]),
+    flag(&["-c"]),
+    flag(&["-d"]),
+    flag(&["-f"]),
+    flag(&["-o"]),
+    flag(&["-x"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. macOS `strings` usage and GNU binutils:
+// https://sourceware.org/binutils/docs/binutils/strings.html
+// Omitted: GNU-only options and the BSD `-arch`/`-number` forms.
+pub(super) const STRINGS: &[OptionSpec] = &[
+    flag(&["-a"]),
+    flag(&["-o"]),
+    required(&["-n"]),
+    required(&["-t"]),
+];
+
+// Reviewed 2026-12-08. macOS `man shasum` (Perl) and the same script on GNU systems.
+// Omitted: -p, -U, -0 (not portable across variants).
+pub(super) const SHASUM: &[OptionSpec] = &[
+    required(&["-a", "--algorithm"]),
+    flag(&["-b", "--binary"]),
+    flag(&["-t", "--text"]),
+    flag(&["-c", "--check"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. BSD `man du` (macOS) and GNU coreutils:
+// https://www.gnu.org/software/coreutils/manual/html_node/du-invocation.html
+// Only spellings with the same meaning on both. Omitted: -A, -B, -I, -g, -l, -n, -t.
+pub(super) const DU: &[OptionSpec] = &[
+    flag(&["-a", "--all"]),
+    flag(&["-c", "--total"]),
+    flag(&["-h", "--human-readable"]),
+    flag(&["-k"]),
+    flag(&["-m"]),
+    flag(&["-s", "--summarize"]),
+    flag(&["-x", "--one-file-system"]),
+    flag(&["-H"]),
+    flag(&["-L", "--dereference"]),
+    flag(&["-P", "--no-dereference"]),
+    required(&["-d", "--max-depth"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. BSD `man df` (macOS) and GNU coreutils:
+// https://www.gnu.org/software/coreutils/manual/html_node/df-invocation.html
+// Omitted: -P, -t, -T (differing meanings).
+pub(super) const DF: &[OptionSpec] = &[
+    flag(&["-a", "--all"]),
+    flag(&["-h", "--human-readable"]),
+    flag(&["-H"]),
+    flag(&["-k"]),
+    flag(&["-m"]),
+    flag(&["-i", "--inodes"]),
+    flag(&["-l", "--local"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
+];
+
+// Reviewed 2026-12-08. `man file` 5.41 (macOS) and file(1) of the same upstream:
+// https://man7.org/linux/man-pages/man1/file.1.html
+// Omitted: -C and -m/--magic-file/-M (magic compilation and custom magic),
+// -f (reads names from a file), -i/-I (differ between variants), -z, -s.
+pub(super) const FILE: &[OptionSpec] = &[
+    flag(&["-b", "--brief"]),
+    flag(&["-L", "--dereference"]),
+    flag(&["-h", "--no-dereference"]),
+    flag(&["--mime-type"]),
+    flag(&["--mime-encoding"]),
+    flag(&["--help"]),
+];
