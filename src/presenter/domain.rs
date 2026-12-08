@@ -25,10 +25,53 @@ use crate::tui_reducer_state::{
     SubagentOutcome, SubagentRunInfo, TuiMode, UserMessageState,
 };
 use std::time::Instant;
+use uuid::Uuid;
 
 // ─── Domain routing ───────────────────────────────────────────────────────────
 
-pub(super) fn route_domain(state: &mut AppState, event: DomainEvent) -> Vec<Effect> {
+/// Shows a subagent's label next to a short run id in the title of the
+/// subagent-addressing tools, because a bare UUID does not tell the user
+/// which of several running subagents is meant.
+fn label_subagent_recipient(
+    state: &AppState,
+    name: &str,
+    title_arguments: &mut [(String, serde_json::Value)],
+) {
+    use crate::agent::tools::{
+        get_subagent_status::GetSubagentStatusTool, steer_subagent::SteerSubagentTool,
+    };
+    if name != SteerSubagentTool::NAME && name != GetSubagentStatusTool::NAME {
+        return;
+    }
+    for (key, value) in title_arguments.iter_mut() {
+        let Some(run_id) = (key == "run_id")
+            .then(|| value.as_str())
+            .flatten()
+            .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+        else {
+            continue;
+        };
+        if let Some(conversation) = state.subagent_conversations.get(&run_id) {
+            let short_id: String = run_id.to_string().chars().take(8).collect();
+            *value = serde_json::Value::String(format!("{} ({short_id})", conversation.info.label));
+        }
+    }
+}
+
+pub(super) fn route_domain(state: &mut AppState, mut event: DomainEvent) -> Vec<Effect> {
+    if let DomainEvent::ToolPending {
+        name,
+        title_arguments,
+        ..
+    }
+    | DomainEvent::ToolStart {
+        name,
+        title_arguments,
+        ..
+    } = &mut event
+    {
+        label_subagent_recipient(state, name, title_arguments);
+    }
     let interactive_run_id = match &event {
         DomainEvent::ToolPending {
             run_id: Some(run_id),

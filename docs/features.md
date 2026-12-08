@@ -1050,9 +1050,11 @@ parent keeps processing its own messages and tools while the subagent works.
   time in strict arrival order; a prompt on screen is never displaced by a later
   one, and a subagent waiting behind another prompt stays blocked while other
   subagents continue running.
-- Use `--auto-approve-spawn` to skip the human-approval prompt for `spawn_subagent` calls;
+- Use `--auto-approve-spawn` to skip the human-approval prompt for `spawn_subagent` and
+  `get_subagent_status` calls;
   `allowed_tools` cannot grant it and the CLI has no prompt (mirrors `--auto-approve-edit` /
   `--auto-approve-write`).
+- Inter-agent communication: see [below](#inter-agent-communication).
 - Concurrent subagents share a filesystem. They may write the same file at the
   same time; the scheduler does not serialize or merge those writes.
 - A subagent spawned after a root `/models` switch uses the root's active
@@ -1068,6 +1070,43 @@ parent keeps processing its own messages and tools while the subagent works.
 
 See [implementation notes](./implementation-notes.md#subagent-delegation-internals)
 for the full mechanics.
+
+### Inter-agent communication
+
+Parents and their direct subagents can talk while the subagents run. Three tools
+cover it; each message travels in-process and never cancels running work.
+
+- `get_subagent_status` (parent): reports each direct subagent's `run_id`, label,
+  state (`queued`, `running`, `waiting_for_reply`, `finished`, `failed`,
+  `cancelled`), turn and tool-call counts, runtime in seconds and last activity.
+  Pass `run_id` for one subagent. It is approved like `spawn_subagent`.
+- `steer_subagent` (parent): sends `message` to the running direct subagent `run_id`. The
+  subagent receives it at its next safe point, as a labelled notice after the
+  current tool result. A target that has ended is reported with its terminal state.
+  If the subagent is waiting for an answer, the message becomes that answer
+  (`reply_delivered`). Needs approval: `--auto-approve-steer-subagent`; a headless run
+  without the flag does not offer the tool.
+- `message_parent` (subagent): sends `message` to the parent. One-way by default; with
+  `wait_for_reply_seconds` the subagent waits (no model request, concurrency slot
+  kept) for the parent's answer, capped by `max_subagent_reply_wait_seconds`, and
+  gets `no_reply` on timeout. Needs approval: `--auto-approve-message-parent`.
+
+Both sending tools can also be approved from the grant dialog. A grant is unconditional, like the
+`spawn_subagent` grant: it covers every later call of that tool, temporarily or persistently.
+
+A message to an idle parent wakes it with the labelled notice, which tells it that no
+acknowledgement is needed and `steer_subagent` is only for answers or new direction; the wake-up
+counts against `max_tool_iterations`, so two agents cannot message each other forever. If the parent
+is busy the notice is queued. Messages longer than `max_agent_message_bytes` are rejected. The
+sending tool shows the same layout in the tool border color (`Message to parent:` plus
+`waiting up to Ns for a reply` when it waits, or `Message to subagent: <label> (<short run id>)`;
+the full Markdown message below, always expanded; a failure or the no-reply outcome follows, a reply
+is not repeated because it arrives as the recipient notice); the recipient shows the message as a
+bubble with the notice-colored left border: a bold title (`Message from parent:` in the subagent's
+conversation, `Message from subagent: <label> (<short run id>)` in the parent's) above the Markdown
+body; the tool descriptions ask the model to write messages in Markdown. Messages persist as the
+notices and tool results already in the transcript. `allowed_tools` can remove the three tools from
+an agent.
 
 ### Drill-in TUI conversation view
 
@@ -1221,7 +1260,8 @@ for the full mechanics.
   selected row, the marker `●` on the viewed conversation, the elided label, then the status glyph,
   the tool-call count and the elapsed time flush right, three spaces apart.
   - **Label:** the root row shows the session title once generated, else
-    `Root (main conversation)`.
+    `Root (main conversation)`. A subagent row shows its label followed by
+    the short run id, e.g. `Count docs (1234abcd)`.
   - **Prompts:** a tool approval or clarify question that arrives while the popup is open closes
     it; once the last outstanding prompt is resolved, denied or cancelled, the popup returns with
     the same row selected and scroll position (the root row if that agent is gone). It stays

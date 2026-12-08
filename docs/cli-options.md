@@ -33,7 +33,9 @@ provides read-only catalog discovery.
 | `--auto-approve-edit` | none | — | — | Skip the human-approval prompt for `edit` tool calls. |
 | `--auto-approve-web-search` | none | — | — | Skip the human-approval prompt for `web_search` tool calls. |
 | `--auto-approve-web-fetch` | none | — | — | Skip the human-approval prompt for `web_fetch` tool calls. |
-| `--auto-approve-spawn` | none | — | — | Skip the human-approval prompt for `spawn_subagent` tool calls. See `can_spawn` in `docs/configuration.md` and "Subagent delegation" in `docs/features.md`. |
+| `--auto-approve-spawn` | none | — | — | Skip the human-approval prompt for `spawn_subagent` and `get_subagent_status` tool calls. See `can_spawn` in `docs/configuration.md` and "Subagent delegation" in `docs/features.md`. |
+| `--auto-approve-steer-subagent` | none | — | — | Skip the human-approval prompt for `steer_subagent` tool calls. Without it a headless run does not offer `steer_subagent` to the agent. See "Inter-agent communication" in `docs/features.md`. |
+| `--auto-approve-message-parent` | none | — | — | Skip the human-approval prompt for `message_parent` tool calls. Without it a headless subagent does not get `message_parent`. See "Inter-agent communication" in `docs/features.md`. |
 | `--strict-config` | none | — | — | Treat configuration warnings (unknown keys, unknown tool names) and problems in `model-scores.toml` as a startup error (exit code 2) instead of a warning. |
 | `--max-concurrent-subagents <N>` | signed integer | any integer | profile setting | Override the profile's maximum number of simultaneously running subagents for this run. A value `<= 0` means unlimited. |
 

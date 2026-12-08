@@ -313,6 +313,7 @@ fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
             current_cancel: None,
             current_tool_cancel: None,
             pending_steers: VecDeque::new(),
+            parent_link: None,
             pending_model_changes: VecDeque::new(),
             pending_tools: VecDeque::new(),
             iterations: 0,
@@ -1042,7 +1043,9 @@ fn session_replacement_barrier_checks_authoritative_pending_runtime_work() {
             assert!(!state.session_switch_frozen);
         }
         state.mode = AgentMode::Idle;
-        state.pending_steers.push_back("queued steer".to_string());
+        state
+            .pending_steers
+            .push_back(PendingSteer::User("queued steer".to_string()));
         assert!(!state.session_switch_quiescent());
         state.pending_steers.clear();
         state.current_cancel = Some(CancellationToken::new());
@@ -1445,7 +1448,9 @@ fn busy_manual_command_snapshots_immediately_excludes_queued_steers_and_stop_can
         state.context.push_user("latest task".to_string());
         state.mode = AgentMode::Streaming;
         state.current_cancel = Some(CancellationToken::new());
-        state.pending_steers.push_back("not committed".to_string());
+        state
+            .pending_steers
+            .push_back(PendingSteer::User("not committed".to_string()));
         let transcript = state.context.messages().to_vec();
         state.handle_command(Some(AgentCommand::Compact)).await;
         assert!(state.compaction.summary_pending());
@@ -1544,4 +1549,509 @@ fn a_finishing_subagent_publishes_its_final_status() {
     let snapshot = registry.get(run_id).expect("snapshot published");
     assert_eq!(snapshot.run_id, Some(run_id));
     assert!(!snapshot.finished_subagent);
+}
+
+fn parent_link_for_test() -> crate::subagent_messaging::ParentLink {
+    let (message_sender, _receiver) = mpsc::channel(4);
+    crate::subagent_messaging::ParentLink {
+        own_run_id: Uuid::new_v4(),
+        message_sender,
+        pending_reply: Default::default(),
+        progress: crate::subagent_manager::SubagentProgress::new(Default::default()),
+    }
+}
+
+fn harness_notice_count(state: &RunState) -> usize {
+    state
+        .context
+        .messages()
+        .iter()
+        .filter(|message| matches!(message, Message::User { .. }))
+        .count()
+}
+
+#[test]
+fn a_child_message_to_a_busy_parent_is_queued_and_never_interrupts() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        state.mode = AgentMode::ToolPending;
+        state.current_tool_cancel = Some(CancellationToken::new());
+        state
+            .handle_subagent_message(crate::subagent_messaging::SubagentMessage {
+                sender_run_id: Uuid::new_v4(),
+                text: "found the answer".to_string(),
+                awaiting_reply: false,
+            })
+            .await;
+        assert_eq!(state.mode, AgentMode::ToolPending);
+        assert!(!state.current_tool_cancel.as_ref().unwrap().is_cancelled());
+        assert_eq!(state.pending_steers.len(), 1);
+        assert!(matches!(
+            state.pending_steers.front(),
+            Some(PendingSteer::HarnessNotice(notice)) if notice.contains("found the answer")
+        ));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiUpdate::AgentMessage { text, .. }) if text.contains("found the answer")
+        ));
+        let injected = inject_pending_steers(&mut state.pending_steers, &mut state.context);
+        assert!(injected.harness_notice && !injected.user_steer);
+        assert_eq!(harness_notice_count(&state), 1);
+    });
+}
+
+#[test]
+fn a_parent_message_answers_an_open_reply_wait_and_is_otherwise_queued() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let link = parent_link_for_test();
+        state.parent_link = Some(link.clone());
+        state.mode = AgentMode::ToolPending;
+
+        let (reply_sender, mut reply_receiver) = tokio::sync::oneshot::channel();
+        *link.pending_reply.lock().unwrap() = Some(reply_sender);
+        state
+            .handle_command(Some(AgentCommand::ParentMessage {
+                text: "use the cache".to_string(),
+            }))
+            .await;
+        assert_eq!(reply_receiver.try_recv().unwrap(), "use the cache");
+        assert!(
+            state.pending_steers.is_empty(),
+            "a reply is not also queued"
+        );
+
+        state
+            .handle_command(Some(AgentCommand::ParentMessage {
+                text: "also check logs".to_string(),
+            }))
+            .await;
+        assert_eq!(state.mode, AgentMode::ToolPending, "never cancels work");
+        assert!(matches!(
+            state.pending_steers.front(),
+            Some(PendingSteer::HarnessNotice(notice)) if notice.contains("also check logs")
+        ));
+    });
+}
+
+#[test]
+fn child_progress_counts_turns_and_tool_calls_when_linked() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let link = parent_link_for_test();
+        state.parent_link = Some(link.clone());
+        state
+            .handle_agent_event(
+                1,
+                AgentEvent::StreamDone {
+                    partial: "done".to_string(),
+                },
+            )
+            .await;
+        assert_eq!(link.progress.snapshot().turn_count, 1);
+    });
+}
+
+#[test]
+fn waking_an_idle_parent_counts_against_the_iteration_cap() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        state.max_tool_iterations = 1;
+        state.iterations = 1;
+        state
+            .handle_subagent_message(crate::subagent_messaging::SubagentMessage {
+                sender_run_id: Uuid::new_v4(),
+                text: "ping".to_string(),
+                awaiting_reply: false,
+            })
+            .await;
+        assert!(
+            state.iteration_cap_exceeded.is_some() || state.mode != AgentMode::Streaming,
+            "the wake-up must not bypass max_tool_iterations"
+        );
+        assert_ne!(state.mode, AgentMode::Streaming);
+    });
+}
+
+struct CapturedChild {
+    run_id: Uuid,
+    link: crate::subagent_messaging::ParentLink,
+    commands: mpsc::Receiver<AgentCommand>,
+}
+
+type CapturedChildren = Arc<Mutex<Vec<CapturedChild>>>;
+
+/// Manager whose spawned children are inert tasks, with their progress,
+/// parent link and command receiver captured for the test to drive.
+fn manager_capturing_children(
+    max_concurrent_subagents: Option<usize>,
+) -> (crate::subagent_manager::SubagentManager, CapturedChildren) {
+    let captured: CapturedChildren = Arc::default();
+    let recorded = Arc::clone(&captured);
+    let spawn_fn: crate::subagent_manager::SpawnFn =
+        Box::new(move |request, _cancellation_token, _subagent_ui_tx| {
+            let (command_sender, commands) = mpsc::channel(8);
+            recorded.lock().unwrap().push(CapturedChild {
+                run_id: request.run_id,
+                link: crate::subagent_messaging::ParentLink {
+                    own_run_id: request.run_id,
+                    message_sender: request.parent_message_sender.clone(),
+                    pending_reply: Default::default(),
+                    progress: request.progress.clone(),
+                },
+                commands,
+            });
+            crate::subagent_manager::SpawnOutcome {
+                command_sender: Some(command_sender),
+                handle: tokio::spawn(async {}),
+            }
+        });
+    let (subagent_ui_tx, _subagent_ui_rx) = mpsc::unbounded_channel();
+    (
+        crate::subagent_manager::SubagentManager::new(
+            subagent_ui_tx,
+            spawn_fn,
+            max_concurrent_subagents,
+        ),
+        captured,
+    )
+}
+
+fn spawn_child(manager: &mut crate::subagent_manager::SubagentManager, label: &str) -> Uuid {
+    manager
+        .spawn(
+            format!("task {label}"),
+            None,
+            "default".to_string(),
+            label.to_string(),
+            Uuid::new_v4(),
+        )
+        .run_id()
+}
+
+/// Resolves one subagent tool call and returns the call id with the outcome
+/// recorded in the conversation (`Ok` result text or `Err` error text).
+async fn resolve_subagent_call(
+    state: &mut RunState,
+    tool: &dyn Tool,
+    arguments: serde_json::Value,
+) -> (Uuid, Result<String, String>) {
+    let call_id = Uuid::new_v4();
+    let pending = PendingTool::new(tool.create_call(call_id, arguments));
+    crate::agent::tool_queue::subagent_tools::resolve_subagent_tool(
+        pending,
+        &mut state.subagent_manager,
+        &mut state.context,
+        &state.ui_tx,
+        state.own_run_id,
+    )
+    .await;
+    let outcomes: Vec<Result<String, String>> = state
+        .context
+        .messages()
+        .iter()
+        .filter_map(|message| match message {
+            Message::ToolResult { value } if value.id == call_id => Some(Ok(value.result.clone())),
+            Message::ToolError { id, error, .. } if *id == call_id => Some(Err(error.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes.len(), 1, "exactly one outcome per tool call");
+    (call_id, outcomes.into_iter().next().unwrap())
+}
+
+#[test]
+fn status_calls_with_two_running_subagents_each_get_exactly_one_result() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let (mut manager, _captured) = manager_capturing_children(None);
+        let first = spawn_child(&mut manager, "first");
+        let second = spawn_child(&mut manager, "second");
+        state.subagent_manager = Some(manager);
+        let status_tool =
+            crate::agent::tools::get_subagent_status::GetSubagentStatusTool::new(true);
+
+        let (_, list) =
+            resolve_subagent_call(&mut state, &status_tool, serde_json::json!({})).await;
+        let listed: serde_json::Value = serde_json::from_str(&list.unwrap()).unwrap();
+        let run_ids: Vec<&str> = listed["subagents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["run_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(run_ids, [first.to_string(), second.to_string()]);
+
+        let (_, single) = resolve_subagent_call(
+            &mut state,
+            &status_tool,
+            serde_json::json!({"run_id": second.to_string()}),
+        )
+        .await;
+        let entry: serde_json::Value = serde_json::from_str(&single.unwrap()).unwrap();
+        assert_eq!(entry["run_id"], second.to_string());
+        assert_eq!(entry["state"], "running");
+
+        let (_, unknown) = resolve_subagent_call(
+            &mut state,
+            &status_tool,
+            serde_json::json!({"run_id": Uuid::new_v4().to_string()}),
+        )
+        .await;
+        assert!(unknown.unwrap_err().contains("not a direct subagent"));
+    });
+}
+
+#[test]
+fn steering_reaches_a_running_child_and_is_refused_once_it_ended() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let (mut manager, captured) = manager_capturing_children(None);
+        let child = spawn_child(&mut manager, "worker");
+        state.subagent_manager = Some(manager);
+        let steer_tool = crate::agent::tools::steer_subagent::SteerSubagentTool::new(true, 4096);
+
+        let (_, delivered) = resolve_subagent_call(
+            &mut state,
+            &steer_tool,
+            serde_json::json!({"run_id": child.to_string(), "message": "focus on tests"}),
+        )
+        .await;
+        let delivered: serde_json::Value = serde_json::from_str(&delivered.unwrap()).unwrap();
+        assert_eq!(delivered["status"], "delivered");
+        assert!(matches!(
+            captured.lock().unwrap()[0].commands.try_recv(),
+            Ok(AgentCommand::ParentMessage { text }) if text == "focus on tests"
+        ));
+
+        captured.lock().unwrap()[0]
+            .link
+            .progress
+            .set_state(crate::subagent_manager::SubagentState::WaitingForReply);
+        let (_, reply) = resolve_subagent_call(
+            &mut state,
+            &steer_tool,
+            serde_json::json!({"run_id": child.to_string(), "message": "use the cache"}),
+        )
+        .await;
+        assert!(reply.unwrap().contains("reply_delivered"));
+
+        captured.lock().unwrap()[0]
+            .link
+            .progress
+            .finish(crate::subagent_manager::SubagentState::Finished, None);
+        let (_, ended) = resolve_subagent_call(
+            &mut state,
+            &steer_tool,
+            serde_json::json!({"run_id": child.to_string(), "message": "too late"}),
+        )
+        .await;
+        assert!(ended.unwrap_err().contains("already ended"));
+    });
+}
+
+#[test]
+fn a_waiting_subagent_keeps_its_concurrency_slot() {
+    crate::test_support::run_locked(async {
+        let (mut manager, captured) = manager_capturing_children(Some(1));
+        let waiting = spawn_child(&mut manager, "waiting");
+        let queued = spawn_child(&mut manager, "queued");
+        assert_eq!(manager.queue_len(), 1);
+
+        captured.lock().unwrap()[0]
+            .link
+            .progress
+            .set_state(crate::subagent_manager::SubagentState::WaitingForReply);
+        assert!(!manager.has_free_slot(), "waiting is not finished");
+        assert_eq!(manager.queue_len(), 1);
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            1,
+            "queued child not started"
+        );
+
+        manager.on_subagent_finished(waiting);
+        assert_eq!(manager.queue_len(), 0);
+        assert_eq!(captured.lock().unwrap()[1].run_id, queued);
+    });
+}
+
+#[test]
+fn messaging_follows_direct_links_only_in_a_three_level_chain() {
+    crate::test_support::run_locked(async {
+        // root -> middle -> leaf; `middle` is a RunState with its own manager.
+        let (mut root_manager, _root_children) = manager_capturing_children(None);
+        let middle_id = spawn_child(&mut root_manager, "middle");
+
+        let (mut middle, mut middle_updates) = run_state();
+        let (mut middle_manager, middle_children) = manager_capturing_children(None);
+        let leaf_id = spawn_child(&mut middle_manager, "leaf");
+        let mut middle_inbox = middle_manager.take_message_receiver().unwrap();
+        middle.own_run_id = Some(middle_id);
+        middle.subagent_manager = Some(middle_manager);
+        let steer_tool = crate::agent::tools::steer_subagent::SteerSubagentTool::new(true, 4096);
+
+        // Downwards: the middle agent reaches its own child ...
+        let (_, delivered) = resolve_subagent_call(
+            &mut middle,
+            &steer_tool,
+            serde_json::json!({"run_id": leaf_id.to_string(), "message": "go"}),
+        )
+        .await;
+        assert!(delivered.is_ok());
+        // ... but not itself, its parent's other children, or a made-up id.
+        for foreign in [middle_id, Uuid::new_v4()] {
+            let (_, rejected) = resolve_subagent_call(
+                &mut middle,
+                &steer_tool,
+                serde_json::json!({"run_id": foreign.to_string(), "message": "go"}),
+            )
+            .await;
+            assert!(rejected.unwrap_err().contains("not a direct subagent"));
+        }
+
+        // Upwards: the leaf's message lands in the middle agent's inbox.
+        let leaf_link = middle_children.lock().unwrap()[0].link.clone();
+        leaf_link
+            .message_sender
+            .send(crate::subagent_messaging::SubagentMessage {
+                sender_run_id: leaf_id,
+                text: "leaf finding".to_string(),
+                awaiting_reply: false,
+            })
+            .await
+            .unwrap();
+        let message = middle_inbox.recv().await.unwrap();
+        assert_eq!(message.sender_run_id, leaf_id);
+        middle.handle_subagent_message(message).await;
+        let mut shown = false;
+        while let Ok(update) = middle_updates.try_recv() {
+            shown |= matches!(update, UiUpdate::AgentMessage { .. });
+        }
+        assert!(shown, "the leaf's message is shown to the middle agent");
+    });
+}
+
+#[test]
+fn inter_agent_notices_and_results_replay_as_ordinary_messages() {
+    crate::test_support::run_locked(async {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::Store::create(
+            directory.path(),
+            directory.path(),
+            Uuid::new_v4(),
+            "mock",
+            "model",
+            None,
+        )
+        .unwrap();
+        let (mut state, _updates) = run_state();
+        let child = Uuid::new_v4();
+        state.context.push_async_harness_notice(
+            crate::subagent_messaging::subagent_message_notice(child, "Reader", "found it"),
+        );
+        let result_id = Uuid::new_v4();
+        state.context.push_tool_result(ToolResult {
+            id: result_id,
+            name: "steer_subagent".to_string(),
+            result: crate::agent::tools::steer_subagent::delivered_result(child, false),
+            attachments: vec![],
+            result_section_id: None,
+            result_metadata: None,
+            result_metadata_schema: None,
+            summary: vec![],
+            content_sections: vec![],
+            duration: Duration::from_millis(1),
+            duration_measured: true,
+        });
+        for message in state.context.messages() {
+            store.record_message(message);
+        }
+        store.flush().await;
+
+        let replayed = crate::Store::read_messages(store.path()).unwrap();
+        assert_eq!(replayed, state.context.messages());
+        let tail = &replayed[replayed.len() - 2..];
+        assert!(matches!(
+            &tail[0],
+            Message::User { content, kind: crate::agent::UserMessageKind::ImplicitToolNote }
+                if content.contains("found it") && content.contains(&child.to_string())
+        ));
+        assert!(matches!(
+            &tail[1],
+            Message::ToolResult { value } if value.id == result_id && value.result.contains("delivered")
+        ));
+    });
+}
+
+#[test]
+fn an_approved_steer_call_is_resolved_by_the_loop_not_executed_standalone() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let (mut manager, captured) = manager_capturing_children(None);
+        let child = spawn_child(&mut manager, "worker");
+        state.subagent_manager = Some(manager);
+        let tool = crate::agent::tools::steer_subagent::SteerSubagentTool::new(false, 4096);
+        let id = Uuid::new_v4();
+        state
+            .pending_tools
+            .push_back(PendingTool::new(tool.create_call(
+                id,
+                serde_json::json!({"run_id": child.to_string(), "message": "focus on tests"}),
+            )));
+        state.advance_tool_queue(false).await;
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiUpdate::ToolPending { .. })
+        ));
+
+        state
+            .handle_command(Some(AgentCommand::ApproveTool { id }))
+            .await;
+
+        assert!(matches!(
+            captured.lock().unwrap()[0].commands.try_recv(),
+            Ok(AgentCommand::ParentMessage { text }) if text == "focus on tests"
+        ));
+        let mut done = false;
+        while let Ok(update) = updates.try_recv() {
+            assert!(!matches!(update, UiUpdate::ToolError { .. }), "{update:?}");
+            done |= matches!(update, UiUpdate::ToolDone { id: done_id, .. } if done_id == id);
+        }
+        assert!(done);
+    });
+}
+
+#[test]
+fn inter_agent_tools_offer_an_unconditional_grant() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let sandbox = Arc::new(std::sync::RwLock::new(crate::Sandbox::new()));
+        let grants = Arc::new(crate::grants::GrantState::new(
+            sandbox.read().unwrap().sandbox_root.clone(),
+        ));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(tools::steer_subagent::SteerSubagentTool::new(
+            false, 4096,
+        )));
+        state.registry = Arc::new(registry.with_grant_state(Some(grants)));
+        let id = Uuid::new_v4();
+        let call = state
+            .registry
+            .create_call(
+                "steer_subagent",
+                id,
+                serde_json::json!({"run_id": Uuid::new_v4().to_string(), "message": "go"}),
+            )
+            .unwrap();
+        state.pending_tools.push_back(PendingTool::new(call));
+        state
+            .handle_command(Some(AgentCommand::RequestGrantPreview { id }))
+            .await;
+        let UiUpdate::GrantPreview { preview, .. } = updates.try_recv().unwrap() else {
+            panic!("expected preview")
+        };
+        assert_eq!(preview.refusal, None);
+        assert_eq!(preview.rows.len(), 1);
+    });
 }

@@ -270,7 +270,11 @@ default_engine = "ollama/local"
 theme = "dark"
 input_history_limit = 50
 # Maximum subagents running at once; <= 0 means unlimited.
-# max_concurrent_subagents = 4
+#max_concurrent_subagents = 4
+# Upper bound in seconds on how long a subagent's message_parent may wait for an answer.
+#max_subagent_reply_wait_seconds = 300
+# Largest agent-to-agent message in bytes (message_parent, steer_subagent).
+#max_agent_message_bytes = 16384
 
 [provider_connections.ollama-local]
 provider = "ollama"
@@ -326,6 +330,8 @@ engine = "ollama/local"
 | `theme` | `dark` \| `light` | Colour theme for the whole TUI and CLI output, not only syntax highlighting: `dark` for dark terminal backgrounds (default), `light` for light ones. See [features — rendering](./features.md#tui-architecture). |
 | `input_history_limit` | number | Maximum number of explicit messages from prior root sessions loaded into TUI input history. Defaults to `50`; `0` disables prior-session history. |
 | `max_concurrent_subagents` | integer or integer string | Profile-level cap on simultaneously running subagents across the delegation tree. Defaults to `4`; values `<= 0` mean unlimited. `--max-concurrent-subagents <N>` overrides this for one run. The cap limits subagent runs, not the root request. The [provider request concurrency cap](../CONTEXT.md#models-and-providers) separately allows 4 simultaneous requests per connection, shared by root, subagents, title generation and compaction; excess requests wait for a free permit. |
+| `max_subagent_reply_wait_seconds` | integer or integer string | Upper bound, in seconds, on how long a subagent's `message_parent` call may wait for the parent's answer; the call's own `wait_for_reply_seconds` is capped to it. Defaults to `300`; values `<= 0` are rejected at load. See [Inter-agent communication](./features.md#inter-agent-communication). |
+| `max_agent_message_bytes` | integer or integer string | Largest message, in bytes, that `message_parent` or `steer_subagent` accepts; longer messages are rejected with an error naming this setting. Defaults to `16384`; values `<= 0` are rejected at load. |
 | `[tui]` | table | TUI presentation settings — see [TUI configuration](#tui-configuration) below. |
 | `[provider_connections.<name>]` | table | A named provider connection. Its `provider` field selects the implementation kind (`copilot`, `edenai`, `mock`, `ollama` or `openrouter`; any other value fails at load); its endpoint and credentials belong to this connection. For `copilot`, `api_base_url` is ignored: the endpoint comes from the session-token exchange. |
 | `[engines.<name>]` | table | A named engine — see [Engine configuration](#engine-configuration) below. |
@@ -896,7 +902,7 @@ field table, defaults, and engine-reference requirements.
 |---|---|---|
 | `engine` | string (optional) | Override the engine for this agent type. When absent, the profile's `default_engine` is used. |
 | `description` | string (optional) | Model-facing summary of the tasks this agent type is suited for. The root agent receives it in the `spawn_subagent` tool description. |
-| `allowed_tools` | list of strings (optional) | Restrict which tool names this agent may invoke. This controls availability only; it never approves a call (see `--auto-approve-*` in [CLI options](./cli-options.md)) and does not gate `spawn_subagent`, which `can_spawn` registers. When absent, the caller's flat default tool list applies (the CLI's or TUI's standard tool set, whichever is unset). When set, a distinct agent type — including one used only for spawned subagents — can be restricted to a genuinely different tool set than the root or any other agent type. |
+| `allowed_tools` | list of strings (optional) | Restrict which tool names this agent may invoke. This controls availability only; it never approves a call (see `--auto-approve-*` in [CLI options](./cli-options.md)) and does not gate `spawn_subagent`, which `can_spawn` registers. When set, it also gates `get_subagent_status`, `steer_subagent` and `message_parent`; when absent they follow `can_spawn` (the first two) and the subagent role (`message_parent`). When absent, the caller's flat default tool list applies (the CLI's or TUI's standard tool set, whichever is unset). When set, a distinct agent type — including one used only for spawned subagents — can be restricted to a genuinely different tool set than the root or any other agent type. |
 | `allowed_skills` | list of strings (optional) | Restrict callable discovered skills. Omission permits all retained names; `[]` permits none; explicit values replace inherited lists. See [Agent Skills](#agent-skills). |
 | `timeout_secs` | number (optional) | Maximum wall-clock seconds before the agent is cancelled. Omitted means no timeout. |
 | `max_tool_iterations` | number (optional) | Cap on consecutive tool-use rounds one turn may spend, for this agent type's root and subagent loops alike. Defaults to the runtime limit of `50` when omitted, for any agent type; `0` is rejected at profile load because it would trip the guard on the very first tool-use round. |

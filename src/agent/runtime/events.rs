@@ -74,6 +74,9 @@ impl RunState {
                 self.context
                     .push_assistant(partial, AssistantStatus::Complete);
                 crate::run_report::record_turn_completed();
+                if let Some(link) = &self.parent_link {
+                    link.progress.record_turn();
+                }
                 // Signal the driver only after the completed
                 // assistant message has entered Context and
                 // the session store. This ordering lets
@@ -85,18 +88,36 @@ impl RunState {
                 if !self.pending_steers.is_empty() {
                     self.apply_pending_model_changes().await;
                 }
-                let steers_injected =
-                    inject_pending_steers(&mut self.pending_steers, &mut self.context);
-                if steers_injected {
+                let injected = inject_pending_steers(&mut self.pending_steers, &mut self.context);
+                if injected.any() {
                     self.pending_subagent_finish_reprompt = false;
-                    let _ = self
-                        .ui_tx
-                        .send(UiUpdate::SteerApplied {
-                            run_id: self.own_run_id,
-                        })
+                    if injected.user_steer {
+                        let _ = self
+                            .ui_tx
+                            .send(UiUpdate::SteerApplied {
+                                run_id: self.own_run_id,
+                            })
+                            .await;
+                    }
+                    // A re-prompt caused only by another agent's message
+                    // counts against the iteration budget like any other
+                    // harness-initiated re-prompt, so two agents cannot
+                    // message each other forever.
+                    let cap_exceeded = !injected.user_steer
+                        && bump_and_check_iteration_cap(
+                            &mut self.iterations,
+                            self.max_tool_iterations,
+                            &mut self.context,
+                            &mut self.mode,
+                            &self.ui_tx,
+                            self.own_run_id,
+                            &mut self.iteration_cap_exceeded,
+                        )
                         .await;
-                    self.mode = AgentMode::Streaming;
-                    self.start_request();
+                    if !cap_exceeded {
+                        self.mode = AgentMode::Streaming;
+                        self.start_request();
+                    }
                 } else if self.pending_subagent_finish_reprompt {
                     self.pending_subagent_finish_reprompt = false;
                     // Same iteration budget as any other
@@ -238,6 +259,12 @@ impl RunState {
             }
             AgentEvent::ToolCall { calls } => {
                 crate::run_report::record_turn_completed();
+                if let Some(link) = &self.parent_link {
+                    link.progress.record_turn();
+                    for call in &calls {
+                        link.progress.record_tool_call(&call.name);
+                    }
+                }
                 let unknown_only_round = tool_queue::admit_tool_batch(
                     calls,
                     &self.registry,

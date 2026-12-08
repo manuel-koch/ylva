@@ -196,6 +196,7 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
         UiUpdate::ToolError { .. }
         | UiUpdate::ToolAutoDenied { .. }
         | UiUpdate::Notice { .. }
+        | UiUpdate::AgentMessage { .. }
         | UiUpdate::GrantPreview { .. }
         | UiUpdate::GrantFailed { .. }
         | UiUpdate::OutputTruncated { .. } => None,
@@ -313,6 +314,16 @@ pub(super) async fn process_one_update(
             reason.clone(),
             *run_id,
         );
+        return ActionOutcome::Continue;
+    }
+    if let UiUpdate::AgentMessage {
+        run_id,
+        from,
+        subject,
+        text,
+    } = update
+    {
+        state.push_agent_message_to(*run_id, from.clone(), subject.clone(), text.clone());
         return ActionOutcome::Continue;
     }
     if let UiUpdate::Notice { text, run_id } = update {

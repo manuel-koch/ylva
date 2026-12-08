@@ -146,6 +146,12 @@ pub enum AgentCommand {
         run_id: Uuid,
         command: Box<AgentCommand>,
     },
+    /// A message from this subagent's parent (`steer_subagent`). Answers an
+    /// open `message_parent` reply wait, otherwise is queued as a harness
+    /// notice for the next safe point; it never cancels running work.
+    ParentMessage {
+        text: String,
+    },
     /// `/clear`: drop the conversation and continue in a
     /// brand-new persisted session.
     ///
@@ -190,6 +196,7 @@ pub(super) fn agent_command_name(command: &AgentCommand) -> &'static str {
         AgentCommand::AnswerClarify(_) => "answer_clarify",
         AgentCommand::AbortClarify => "abort_clarify",
         AgentCommand::ForSubagent { .. } => "for_subagent",
+        AgentCommand::ParentMessage { .. } => "parent_message",
         AgentCommand::ClearContext => "clear_context",
         AgentCommand::RecordModelChanged { .. } => "record_model_changed",
     }
@@ -203,7 +210,9 @@ pub(super) fn log_agent_command(
 ) {
     let command_name = agent_command_name(command);
     match command {
-        AgentCommand::Prompt(text) | AgentCommand::AnswerClarify(text) => {
+        AgentCommand::Prompt(text)
+        | AgentCommand::AnswerClarify(text)
+        | AgentCommand::ParentMessage { text } => {
             tracing::debug!(
                 command = command_name,
                 ?mode,
@@ -427,6 +436,17 @@ pub enum UiUpdate {
         text: String,
         /// See `UiUpdate::Error::run_id`.
         run_id: Option<Uuid>,
+    },
+    /// A message received from another agent (`steer_subagent` /
+    /// `message_parent`), rendered as Markdown in the recipient's conversation
+    /// (`run_id`; `None` is the root). `from` names the sender's role (`parent` or
+    /// `subagent`); `subject` identifies it further, e.g. a subagent's label and
+    /// short run id (empty when there is nothing to add).
+    AgentMessage {
+        run_id: Option<Uuid>,
+        from: String,
+        subject: String,
+        text: String,
     },
     /// The latest response was cut off by the output-token limit. Sent after
     /// the response's own updates; the TUI renders it as a red trailer below

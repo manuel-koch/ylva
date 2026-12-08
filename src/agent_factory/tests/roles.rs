@@ -378,6 +378,7 @@ fn root_and_subagent_contexts_share_global_and_agent_type_prompt_once() {
                     parent_cancel: CancellationToken::new(),
                     subagent_ui_tx,
                     finish_tx,
+                    parent_link: None,
                 }),
             )
             .expect("subagent construction succeeds");
@@ -565,4 +566,113 @@ fn create_honors_per_agent_type_tools_sandbox_rules_override() {
         "the scratch-writer agent type's own tools.write table must win \
              over the profile-level table for that tool"
     );
+}
+
+fn subagent_role_with_link() -> (
+    Role,
+    mpsc::Receiver<crate::subagent_messaging::SubagentMessage>,
+) {
+    let (finish_tx, _finish_rx) = mpsc::channel(1);
+    let (subagent_ui_tx, _subagent_ui_rx) = mpsc::unbounded_channel();
+    let (message_sender, message_receiver) = mpsc::channel(4);
+    let run_id = Uuid::new_v4();
+    let role = Role::Subagent(SubagentRoleConfig {
+        run_id,
+        call_id: Uuid::new_v4(),
+        session_id: None,
+        briefing: None,
+        parent_cancel: CancellationToken::new(),
+        subagent_ui_tx,
+        finish_tx,
+        parent_link: Some(crate::subagent_messaging::ParentLink {
+            own_run_id: run_id,
+            message_sender,
+            pending_reply: Default::default(),
+            progress: crate::subagent_manager::SubagentProgress::new(Default::default()),
+        }),
+    });
+    (role, message_receiver)
+}
+
+fn has_tool(agent: &crate::agent::AgentLoop, name: &str) -> bool {
+    agent.registry().get(name).is_some()
+}
+
+#[test]
+fn headless_root_omits_steer_subagent_unless_its_flag_is_set() {
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (factory, profile) = make_factory();
+    let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    assert!(has_tool(&agent, "get_subagent_status"));
+    assert!(!has_tool(&agent, "steer_subagent"));
+    assert!(!has_tool(&agent, "message_parent"));
+
+    let (factory, profile) = make_factory();
+    let factory = factory.with_auto_approve(AutoApproveTool::SteerSubagent);
+    let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    assert!(has_tool(&agent, "steer_subagent"));
+}
+
+#[test]
+fn interactive_root_registers_steer_subagent_without_a_flag() {
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (factory, profile) = make_factory();
+    let factory = factory.with_skill_catalog(Default::default(), true);
+    let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    assert!(has_tool(&agent, "steer_subagent"));
+}
+
+#[test]
+fn root_without_spawn_capability_has_no_subagent_management_tools() {
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (factory, mut profile) = make_factory();
+    profile.agents.get_mut("default").unwrap().can_spawn = false;
+    let factory = factory.with_skill_catalog(Default::default(), true);
+    let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    assert!(!has_tool(&agent, "get_subagent_status"));
+    assert!(!has_tool(&agent, "steer_subagent"));
+}
+
+#[test]
+fn subagent_with_a_parent_link_gets_message_parent_when_allowed_to_send() {
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (factory, profile) = make_factory();
+    let (role, _receiver) = subagent_role_with_link();
+    let (headless, _ui_rx) = factory.create(&profile, "default", role).unwrap();
+    assert!(!has_tool(&headless, "message_parent"));
+    assert!(!has_tool(&headless, "steer_subagent"));
+    assert!(!has_tool(&headless, "get_subagent_status"));
+    assert!(has_tool(&headless, "agent_finish"));
+
+    let (factory, profile) = make_factory();
+    let factory = factory.with_auto_approve(AutoApproveTool::MessageParent);
+    let (role, _receiver) = subagent_role_with_link();
+    let (agent, _ui_rx) = factory.create(&profile, "default", role).unwrap();
+    assert!(has_tool(&agent, "message_parent"));
+}
+
+#[test]
+fn explicit_allowed_tools_without_the_messaging_tools_removes_them() {
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (factory, mut profile) = make_factory();
+    profile.agents.get_mut("default").unwrap().allowed_tools = Some(vec!["read".to_string()]);
+    let factory = factory.with_skill_catalog(Default::default(), true);
+    let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    assert!(!has_tool(&agent, "get_subagent_status"));
+    assert!(!has_tool(&agent, "steer_subagent"));
+
+    profile.agents.get_mut("default").unwrap().allowed_tools =
+        Some(vec!["read".to_string(), "steer_subagent".to_string()]);
+    let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    assert!(has_tool(&agent, "steer_subagent"));
 }

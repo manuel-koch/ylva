@@ -16,6 +16,7 @@
 
 mod body;
 mod diff;
+mod message;
 mod title;
 
 use ratatui::text::Line;
@@ -126,6 +127,18 @@ pub(super) fn append_tool_layout(
 ) -> usize {
     let bubble_start_row = lines.len();
     let style = BubbleStyle::new(tool_bubble_border_color());
+    if message::is_message_tool(bubble.name) {
+        // The title is a single row; the cache renders it apart from the body.
+        message::append_message_bubble(lines, bubble, &style, wrap_width);
+        let body_start = bubble_start_row + 1;
+        if chrome_only {
+            lines.truncate(body_start);
+        } else {
+            let bubble_end_row = lines.len() - 1;
+            bubble_title_rows.push((bubble_start_row, bubble_end_row, bubble.id));
+        }
+        return body_start;
+    }
     let extra_content_sections = title::append_tool_chrome(lines, bubble, &style, wrap_width);
     let body_start = lines.len();
     if chrome_only {

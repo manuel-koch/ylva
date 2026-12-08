@@ -173,6 +173,14 @@ pub struct Cli {
     #[arg(long)]
     pub auto_approve_spawn: bool,
 
+    /// Auto-approve steer_subagent tool calls
+    #[arg(long)]
+    pub auto_approve_steer_subagent: bool,
+
+    /// Auto-approve message_parent tool calls
+    #[arg(long)]
+    pub auto_approve_message_parent: bool,
+
     /// Maximum subagents running at once; values <= 0 mean unlimited
     #[arg(long, value_name = "N", allow_negative_numbers = true)]
     pub max_concurrent_subagents: Option<i64>,
@@ -541,6 +549,12 @@ impl Cli {
         }
         if self.auto_approve_spawn {
             tools.push(AutoApproveTool::Spawn);
+        }
+        if self.auto_approve_steer_subagent {
+            tools.push(AutoApproveTool::SteerSubagent);
+        }
+        if self.auto_approve_message_parent {
+            tools.push(AutoApproveTool::MessageParent);
         }
         tools
     }
@@ -950,6 +964,8 @@ mod tests {
             "--auto-approve-web-search",
             "--auto-approve-web-fetch",
             "--auto-approve-spawn",
+            "--auto-approve-steer-subagent",
+            "--auto-approve-message-parent",
         ])
         .expect("parses");
         assert_eq!(
@@ -964,6 +980,8 @@ mod tests {
                 AutoApproveTool::WebSearch,
                 AutoApproveTool::WebFetch,
                 AutoApproveTool::Spawn,
+                AutoApproveTool::SteerSubagent,
+                AutoApproveTool::MessageParent,
             ]
         );
     }

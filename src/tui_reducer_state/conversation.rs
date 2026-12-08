@@ -227,6 +227,13 @@ pub enum ChatEntry {
     Notice {
         text: String,
     },
+    /// A message received from another agent (`steer_subagent` /
+    /// `message_parent`), rendered as Markdown at the recipient.
+    AgentMessage {
+        from: String,
+        subject: String,
+        text: String,
+    },
     /// Warning counterpart of [`Self::Notice`] for a TUI-side warning, such as
     /// an engine configuration the provider catalog does not advertise.
     WarningNotice {
@@ -738,6 +745,23 @@ impl AppState {
     pub fn push_notice_to(&mut self, run_id: Option<Uuid>, text: String) {
         self.target_messages_mut(run_id)
             .push(ChatEntry::Notice { text });
+    }
+
+    /// Push a received agent message into the transcript of `run_id` (`None`
+    /// is the root).
+    pub fn push_agent_message_to(
+        &mut self,
+        run_id: Option<Uuid>,
+        from: String,
+        subject: String,
+        text: String,
+    ) {
+        self.target_messages_mut(run_id)
+            .push(ChatEntry::AgentMessage {
+                from,
+                subject,
+                text,
+            });
     }
 
     /// Push an orange warning notice into the root transcript.

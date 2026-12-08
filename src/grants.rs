@@ -72,10 +72,12 @@ pub enum GrantTool {
     WebFetch,
     WebSearch,
     SpawnSubagent,
+    SteerSubagent,
+    MessageParent,
 }
 
 impl GrantTool {
-    pub const ALL: [GrantTool; 10] = [
+    pub const ALL: [GrantTool; 12] = [
         GrantTool::Read,
         GrantTool::Write,
         GrantTool::Edit,
@@ -86,6 +88,8 @@ impl GrantTool {
         GrantTool::WebFetch,
         GrantTool::WebSearch,
         GrantTool::SpawnSubagent,
+        GrantTool::SteerSubagent,
+        GrantTool::MessageParent,
     ];
 
     /// The tool's canonical name, as stored in `grants.toml`.
@@ -101,6 +105,8 @@ impl GrantTool {
             GrantTool::WebFetch => "web_fetch",
             GrantTool::WebSearch => "web_search",
             GrantTool::SpawnSubagent => "spawn_subagent",
+            GrantTool::SteerSubagent => "steer_subagent",
+            GrantTool::MessageParent => "message_parent",
         }
     }
 
@@ -122,7 +128,13 @@ impl GrantTool {
 
     /// Whether a grant for this tool is stored without any matcher.
     pub fn is_unconditional(self) -> bool {
-        matches!(self, GrantTool::WebSearch | GrantTool::SpawnSubagent)
+        matches!(
+            self,
+            GrantTool::WebSearch
+                | GrantTool::SpawnSubagent
+                | GrantTool::SteerSubagent
+                | GrantTool::MessageParent
+        )
     }
 
     /// Whether a grant for this tool permits any later content change at the

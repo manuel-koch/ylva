@@ -96,6 +96,17 @@ impl SubagentRunTiming {
         self.with_state(|state| state.duration)
     }
 
+    /// Time since the loop started, frozen at the terminal boundary.
+    pub fn elapsed(&self) -> Option<Duration> {
+        self.with_state(|state| {
+            state.duration.or_else(|| {
+                state
+                    .started_at
+                    .map(|started| Instant::now().saturating_duration_since(started))
+            })
+        })
+    }
+
     pub(crate) fn enter(&self) -> SubagentRunTimingGuard {
         let started_at = Instant::now();
         self.with_state(|state| {
@@ -130,6 +141,137 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentCommand, UiUpdate};
 use crate::store::Store;
+use crate::subagent_messaging::SubagentMessage;
+
+/// Lifecycle state of a subagent run as seen by its parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentState {
+    Queued,
+    Running,
+    WaitingForReply,
+    Finished,
+    Failed,
+    Cancelled,
+}
+
+impl SubagentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubagentState::Queued => "queued",
+            SubagentState::Running => "running",
+            SubagentState::WaitingForReply => "waiting_for_reply",
+            SubagentState::Finished => "finished",
+            SubagentState::Failed => "failed",
+            SubagentState::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            SubagentState::Finished | SubagentState::Failed | SubagentState::Cancelled
+        )
+    }
+}
+
+#[derive(Debug)]
+struct SubagentProgressState {
+    state: SubagentState,
+    turn_count: u64,
+    tool_call_count: u64,
+    last_activity: Option<String>,
+    final_status: Option<String>,
+}
+
+/// Progress record shared between a subagent loop (writer) and its parent's
+/// status tool (reader). A terminal state is never overwritten.
+#[derive(Debug, Clone)]
+pub struct SubagentProgress {
+    inner: Arc<Mutex<SubagentProgressState>>,
+    timing: SubagentRunTiming,
+}
+
+/// Point-in-time copy of a [`SubagentProgress`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentProgressSnapshot {
+    pub state: SubagentState,
+    pub turn_count: u64,
+    pub tool_call_count: u64,
+    pub last_activity: Option<String>,
+    pub final_status: Option<String>,
+    pub runtime_seconds: u64,
+}
+
+impl SubagentProgress {
+    pub fn new(timing: SubagentRunTiming) -> Self {
+        SubagentProgress {
+            inner: Arc::new(Mutex::new(SubagentProgressState {
+                state: SubagentState::Queued,
+                turn_count: 0,
+                tool_call_count: 0,
+                last_activity: None,
+                final_status: None,
+            })),
+            timing,
+        }
+    }
+
+    fn with_state<T>(&self, action: impl FnOnce(&mut SubagentProgressState) -> T) -> T {
+        action(
+            &mut self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Moves to a non-terminal or terminal `state`; ignored once terminal.
+    pub fn set_state(&self, state: SubagentState) {
+        self.with_state(|inner| {
+            if !inner.state.is_terminal() {
+                inner.state = state;
+            }
+        });
+    }
+
+    /// Enters a terminal state with the run's final status text.
+    pub fn finish(&self, state: SubagentState, final_status: Option<String>) {
+        debug_assert!(state.is_terminal());
+        self.with_state(|inner| {
+            if !inner.state.is_terminal() {
+                inner.state = state;
+                inner.final_status = final_status;
+            }
+        });
+    }
+
+    pub fn record_turn(&self) {
+        self.with_state(|inner| inner.turn_count += 1);
+    }
+
+    pub fn record_tool_call(&self, tool_name: &str) {
+        self.with_state(|inner| {
+            inner.tool_call_count += 1;
+            inner.last_activity = Some(format!("tool call: {tool_name}"));
+        });
+    }
+
+    pub fn state(&self) -> SubagentState {
+        self.with_state(|inner| inner.state)
+    }
+
+    pub fn snapshot(&self) -> SubagentProgressSnapshot {
+        let runtime_seconds = self.timing.elapsed().map_or(0, |elapsed| elapsed.as_secs());
+        self.with_state(|inner| SubagentProgressSnapshot {
+            state: inner.state,
+            turn_count: inner.turn_count,
+            tool_call_count: inner.tool_call_count,
+            last_activity: inner.last_activity.clone(),
+            final_status: inner.final_status.clone(),
+            runtime_seconds,
+        })
+    }
+}
 
 /// A request to run a subagent, either starting immediately or queued
 /// behind an already-running subagent.
@@ -154,6 +296,10 @@ pub struct SpawnRequest {
     pub label: String,
     /// Shared loop boundaries for this request.
     pub run_timing: SubagentRunTiming,
+    /// Progress record the subagent loop updates and the parent reads.
+    pub progress: SubagentProgress,
+    /// Sender for the subagent's messages to its parent (`message_parent`).
+    pub parent_message_sender: mpsc::Sender<SubagentMessage>,
 }
 
 /// Identifies whether a subagent outcome came from the subagent itself or was
@@ -372,6 +518,29 @@ pub struct SubagentManager {
     /// subagent run appends a `subagent_start`/`subagent_result` pair to it.
     store: Option<Store>,
     finished_status: crate::agent::FinishedStatusRegistry,
+    /// Every direct child ever spawned, in spawn order (kept after the run
+    /// ends so a status query can still report its terminal state).
+    children: Vec<ChildRecord>,
+    message_sender: mpsc::Sender<SubagentMessage>,
+    message_receiver: Option<mpsc::Receiver<SubagentMessage>>,
+}
+
+/// Capacity of the channel carrying subagent messages to the parent.
+const SUBAGENT_MESSAGE_CHANNEL_CAPACITY: usize = 64;
+
+#[derive(Debug, Clone)]
+struct ChildRecord {
+    run_id: Uuid,
+    label: String,
+    progress: SubagentProgress,
+}
+
+/// A direct child's identity and progress, as reported by status queries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildProgressReport {
+    pub run_id: Uuid,
+    pub label: String,
+    pub snapshot: SubagentProgressSnapshot,
 }
 
 /// Builds the `UiUpdate::ToolProgress` title-argument pairs shown on the
@@ -392,7 +561,11 @@ impl SubagentManager {
         spawn_fn: SpawnFn,
         max_concurrent_subagents: Option<usize>,
     ) -> Self {
+        let (message_sender, message_receiver) = mpsc::channel(SUBAGENT_MESSAGE_CHANNEL_CAPACITY);
         SubagentManager {
+            children: Vec::new(),
+            message_sender,
+            message_receiver: Some(message_receiver),
             running: Vec::new(),
             queue: VecDeque::new(),
             max_concurrent_subagents: max_concurrent_subagents.filter(|limit| *limit > 0),
@@ -401,6 +574,45 @@ impl SubagentManager {
             store: None,
             finished_status: crate::agent::FinishedStatusRegistry::default(),
         }
+    }
+
+    /// Hands the receiving end of the subagent-to-parent message channel to
+    /// the parent loop. Returns `None` after the first call.
+    pub fn take_message_receiver(&mut self) -> Option<mpsc::Receiver<SubagentMessage>> {
+        self.message_receiver.take()
+    }
+
+    /// Progress of every direct child in spawn order.
+    pub fn child_progress_reports(&self) -> Vec<ChildProgressReport> {
+        self.children
+            .iter()
+            .map(|child| ChildProgressReport {
+                run_id: child.run_id,
+                label: child.label.clone(),
+                snapshot: child.progress.snapshot(),
+            })
+            .collect()
+    }
+
+    /// Progress of the direct child `run_id`; `None` for an unknown id or a
+    /// run that is not a direct child of this manager's agent.
+    pub fn child_progress_report(&self, run_id: Uuid) -> Option<ChildProgressReport> {
+        self.children
+            .iter()
+            .find(|child| child.run_id == run_id)
+            .map(|child| ChildProgressReport {
+                run_id: child.run_id,
+                label: child.label.clone(),
+                snapshot: child.progress.snapshot(),
+            })
+    }
+
+    /// Label of a direct child, including finished ones.
+    pub fn child_label(&self, run_id: Uuid) -> Option<&str> {
+        self.children
+            .iter()
+            .find(|child| child.run_id == run_id)
+            .map(|child| child.label.as_str())
     }
 
     /// The configured cap on concurrently running subagents; `None` is unlimited.
@@ -442,6 +654,26 @@ impl SubagentManager {
     /// [`FinishResult`] arrives, before `on_subagent_finished` clears the
     /// running slot.
     pub fn record_subagent_result(&self, finish_result: &FinishResult) {
+        if let Some(child) = self
+            .children
+            .iter()
+            .find(|child| child.run_id == finish_result.run_id)
+        {
+            let state = match finish_result.status.as_str() {
+                STATUS_CANCELLED => SubagentState::Cancelled,
+                STATUS_FAILURE => SubagentState::Failed,
+                _ => SubagentState::Finished,
+            };
+            let final_status = finish_result
+                .result
+                .clone()
+                .or_else(|| finish_result.error.clone())
+                .map(|text| format!("{}: {text}", finish_result.status));
+            child.progress.finish(
+                state,
+                Some(final_status.unwrap_or_else(|| finish_result.status.clone())),
+            );
+        }
         let Some(store) = &self.store else {
             return;
         };
@@ -529,6 +761,13 @@ impl SubagentManager {
         call_id: Uuid,
     ) -> SpawnStatus {
         let run_id = Uuid::new_v4();
+        let run_timing = SubagentRunTiming::default();
+        let progress = SubagentProgress::new(run_timing.clone());
+        self.children.push(ChildRecord {
+            run_id,
+            label: label.clone(),
+            progress: progress.clone(),
+        });
         let request = SpawnRequest {
             run_id,
             call_id,
@@ -536,7 +775,9 @@ impl SubagentManager {
             briefing,
             agent_type,
             label,
-            run_timing: SubagentRunTiming::default(),
+            run_timing,
+            progress,
+            parent_message_sender: self.message_sender.clone(),
         };
         // Starting out of order is never allowed: a request may start directly
         // only when nothing is waiting ahead of it.
@@ -604,6 +845,7 @@ impl SubagentManager {
         }
         let cancel = CancellationToken::new();
         let run_timing = request.run_timing.clone();
+        request.progress.set_state(SubagentState::Running);
         let outcome = (self.spawn_fn)(request, cancel.clone(), self.subagent_ui_tx.clone());
         self.running.push(RunningSubagent {
             run_id,
@@ -658,6 +900,11 @@ impl SubagentManager {
     pub async fn cancel_all(&mut self) -> Vec<CancelledSpawn> {
         let mut cancelled = Vec::new();
         let mut handles = Vec::new();
+        for child in &self.children {
+            child
+                .progress
+                .finish(SubagentState::Cancelled, Some(STATUS_CANCELLED.to_string()));
+        }
         for running in self.running.drain(..) {
             running.run_timing.cancel(&running.cancel);
             handles.push((running.handle, running.run_timing.clone()));
@@ -736,6 +983,36 @@ mod tests {
             "label".to_string(),
             Uuid::new_v4(),
         )
+    }
+
+    #[test]
+    fn progress_walks_through_states_and_counts_activity() {
+        let progress = SubagentProgress::new(SubagentRunTiming::default());
+        assert_eq!(progress.state(), SubagentState::Queued);
+        progress.set_state(SubagentState::Running);
+        progress.record_turn();
+        progress.record_turn();
+        progress.record_tool_call("read");
+        progress.set_state(SubagentState::WaitingForReply);
+        let snapshot = progress.snapshot();
+        assert_eq!(snapshot.state, SubagentState::WaitingForReply);
+        assert_eq!(snapshot.turn_count, 2);
+        assert_eq!(snapshot.tool_call_count, 1);
+        assert_eq!(snapshot.last_activity.as_deref(), Some("tool call: read"));
+        assert_eq!(snapshot.final_status, None);
+    }
+
+    #[test]
+    fn progress_terminal_state_sets_final_status_and_is_never_overwritten() {
+        let progress = SubagentProgress::new(SubagentRunTiming::default());
+        progress.finish(SubagentState::Failed, Some("boom".to_string()));
+        progress.set_state(SubagentState::Running);
+        progress.finish(SubagentState::Finished, Some("ok".to_string()));
+        let snapshot = progress.snapshot();
+        assert_eq!(snapshot.state, SubagentState::Failed);
+        assert_eq!(snapshot.final_status.as_deref(), Some("boom"));
+        assert_eq!(SubagentState::Cancelled.as_str(), "cancelled");
+        assert_eq!(SubagentState::WaitingForReply.as_str(), "waiting_for_reply");
     }
 
     #[test]

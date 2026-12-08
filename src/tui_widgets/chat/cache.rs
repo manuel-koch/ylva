@@ -35,8 +35,8 @@ use crate::tui_reducer_state::{BubbleExpansionTarget, ChatEntry, ToolCallState, 
 use crate::tui_render_state::TuiState;
 
 use super::super::bubbles::{
-    append_assistant_lines, append_streaming_lines, append_streaming_thinking_lines,
-    append_thinking_lines, append_user_lines, BubbleStyle,
+    append_agent_message_lines, append_assistant_lines, append_streaming_lines,
+    append_streaming_thinking_lines, append_thinking_lines, append_user_lines, BubbleStyle,
 };
 use super::super::footer::plural_noun;
 use super::super::tool_bubble::{append_tool_layout, ToolBubbleArgs};
@@ -298,6 +298,11 @@ pub(super) fn build_entry(
                 ));
             }
         }
+        ChatEntry::AgentMessage {
+            from,
+            subject,
+            text,
+        } => append_agent_message_lines(&mut layout.rows, from, subject, text, body_width),
         ChatEntry::Notice { text } | ChatEntry::WarningNotice { text } => {
             let (marker, color) = if matches!(entry, ChatEntry::WarningNotice { .. }) {
                 ("✗", warning_color())

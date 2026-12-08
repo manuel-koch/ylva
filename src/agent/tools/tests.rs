@@ -133,3 +133,30 @@ fn validate_args_with_schema_does_not_resolve_external_references() {
 
     assert!(result.is_err(), "external $ref must not be resolved");
 }
+
+#[test]
+fn auto_approve_tool_maps_the_inter_agent_tools() {
+    assert_eq!(
+        AutoApproveTool::from_tool_name("get_subagent_status"),
+        Some(AutoApproveTool::Spawn)
+    );
+    assert_eq!(
+        AutoApproveTool::from_tool_name("steer_subagent"),
+        Some(AutoApproveTool::SteerSubagent)
+    );
+    assert_eq!(
+        AutoApproveTool::from_tool_name("message_parent"),
+        Some(AutoApproveTool::MessageParent)
+    );
+    assert_eq!(
+        AutoApproveTool::SteerSubagent.cli_flag(),
+        "--auto-approve-steer-subagent"
+    );
+    assert_eq!(
+        AutoApproveTool::MessageParent.cli_flag(),
+        "--auto-approve-message-parent"
+    );
+    for name in ["get_subagent_status", "steer_subagent", "message_parent"] {
+        assert!(is_registered_tool_name(name), "{name}");
+    }
+}

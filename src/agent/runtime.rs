@@ -18,7 +18,9 @@ pub(super) mod compaction_updates;
 mod events;
 mod subagents;
 use self::compaction_updates::send_context_usage_estimate;
-use self::compaction_updates::{cancelled_or_pending, recv_finish, recv_subagent_ui};
+use self::compaction_updates::{
+    cancelled_or_pending, recv_finish, recv_subagent_message, recv_subagent_ui,
+};
 use self::compaction_updates::{report_compaction_failure, sweep_compaction_and_report};
 
 struct RunState {
@@ -46,7 +48,9 @@ struct RunState {
     mode: AgentMode,
     current_cancel: Option<CancellationToken>,
     current_tool_cancel: Option<CancellationToken>,
-    pending_steers: VecDeque<String>,
+    pending_steers: VecDeque<PendingSteer>,
+    /// Present for a subagent that can message its parent.
+    parent_link: Option<crate::subagent_messaging::ParentLink>,
     /// Model switches recorded but not yet applied to a request; see
     /// [`RunState::apply_pending_model_changes`].
     pending_model_changes: VecDeque<PendingModelChange>,
@@ -228,6 +232,8 @@ impl AgentLoop {
         let subagent_manager = self.subagent_manager.take();
         let mut finish_rx = self.finish_rx.take();
         let mut subagent_ui_rx = self.subagent_ui_rx.take();
+        let mut subagent_message_rx = self.subagent_message_rx.take();
+        let parent_link = self.parent_link.clone();
         let max_tool_iterations = self.max_tool_iterations;
         #[cfg(test)]
         let batch_cap = self.test_batch_cap;
@@ -345,7 +351,7 @@ impl AgentLoop {
             let mode = AgentMode::Idle;
             let current_cancel: Option<CancellationToken> = None;
             let current_tool_cancel: Option<CancellationToken> = None;
-            let pending_steers: VecDeque<String> = VecDeque::new();
+            let pending_steers: VecDeque<PendingSteer> = VecDeque::new();
             let pending_tools: VecDeque<PendingTool> = VecDeque::new();
             let iterations = 0usize;
             let clarify_started_at: Option<std::time::Instant> = None;
@@ -420,6 +426,7 @@ impl AgentLoop {
                 current_cancel,
                 current_tool_cancel,
                 pending_steers,
+                parent_link,
                 pending_model_changes: VecDeque::new(),
                 pending_tools,
                 iterations,
@@ -506,6 +513,7 @@ impl AgentLoop {
                 LoopControl::CheckCompletion => {}
                 }
                 }
+                Some(message) = recv_subagent_message(&mut subagent_message_rx) => { state.handle_subagent_message(message).instrument(session_span.clone()).await; }
                 Some(update) = recv_subagent_ui(&mut subagent_ui_rx) => { state.forward_subagent_update(update).instrument(session_span.clone()).await; }
                 _ = cancelled_or_pending(&state.parent_cancel) => {
                                             // The parent cancelled this subagent (e.g. it stopped

@@ -173,7 +173,7 @@ impl AppState {
             };
             let row = AgentRow {
                 key: AgentRowKey::Run(*run_id),
-                label: conversation.info.label.clone(),
+                label: format!("{} ({})", conversation.info.label, &run_id.to_string()[..8]),
                 status: if is_running {
                     AgentRowStatus::Running
                 } else {

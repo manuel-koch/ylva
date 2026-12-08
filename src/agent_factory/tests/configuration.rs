@@ -386,6 +386,7 @@ fn per_agent_compaction_engine_and_timeout_are_applied_to_subagent_loops() {
         parent_cancel: CancellationToken::new(),
         subagent_ui_tx: mpsc::unbounded_channel().0,
         finish_tx: mpsc::channel(4).0,
+        parent_link: None,
     });
 
     let (subagent, _ui_rx) = factory
@@ -621,6 +622,7 @@ fn profile_compaction_settings_apply_to_subagent_without_agent_override() {
         parent_cancel: CancellationToken::new(),
         subagent_ui_tx: mpsc::unbounded_channel().0,
         finish_tx: mpsc::channel(4).0,
+        parent_link: None,
     });
 
     let (subagent, _ui_rx) = factory
@@ -841,6 +843,7 @@ fn create_returns_ok_for_subagent_role_with_known_engine() {
         parent_cancel: CancellationToken::new(),
         subagent_ui_tx,
         finish_tx,
+        parent_link: None,
     };
     let result = factory.create(&profile, "default", Role::Subagent(subagent_role_config));
     assert!(

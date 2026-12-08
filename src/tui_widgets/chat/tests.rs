@@ -119,3 +119,27 @@ fn pending_model_notice_renders_before_queued_steer() {
     let steer_row = position("queued message").expect("steer rendered");
     assert!(notice_row < steer_row, "{lines:?}");
 }
+
+#[test]
+fn agent_message_bubble_shows_direction_and_wrapped_text() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut state = TuiState::new();
+    state.chat_entries.push(ChatEntry::AgentMessage {
+        from: "subagent".to_string(),
+        subject: "Count docs (1234abcd)".to_string(),
+        text: "please also check the **configuration** file before continuing".to_string(),
+    });
+    let mut terminal = Terminal::new(TestBackend::new(30, 20)).expect("terminal");
+    terminal
+        .draw(|frame| draw_chat(frame, frame.area(), &mut state, &ToolRegistry::new()))
+        .expect("draw");
+    let lines = &state.conversation.chat_rendered_lines;
+    let has = |needle: &str| lines.iter().any(|line| line.contains(needle));
+    assert!(
+        has("Message from subagent: Count docs (1234abcd)"),
+        "{lines:?}"
+    );
+    assert!(has("configuration file"), "{lines:?}");
+}
