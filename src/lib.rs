@@ -96,6 +96,7 @@ pub use run_outcome::RunOutcome;
 pub use version_check::NewVersionHint;
 
 pub use agent::subagent_manager;
+pub use agent::subagent_messaging;
 pub use agent::tools::{
     default_registry, spawn_subagent::AgentTypeInfo, tool_schema_for, AutoApproveTool, Tool,
     ToolCall, ToolCallResult, ToolError, ToolRegistry, ToolRegistryConfig, DEFAULT_CLI_TOOLS,

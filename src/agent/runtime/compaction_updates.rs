@@ -208,6 +208,17 @@ pub(super) async fn recv_subagent_ui(
     }
 }
 
+/// Awaits the next message from a child agent when `rx` is `Some`, else
+/// never resolves. See [`recv_finish`].
+pub(super) async fn recv_subagent_message(
+    rx: &mut Option<mpsc::Receiver<crate::subagent_messaging::SubagentMessage>>,
+) -> Option<crate::subagent_messaging::SubagentMessage> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Awaits cancellation of `token` when `token` is `Some`, else never
 /// resolves. See [`recv_finish`].
 pub(super) async fn cancelled_or_pending(token: &Option<CancellationToken>) {

@@ -1409,3 +1409,49 @@ fn restore_agents_popup_cleared_on_abort_and_absent_on_fresh_state() {
         assert_ne!(state.focus, Focus::AgentsPopup);
     }
 }
+
+#[test]
+fn subagent_addressing_tool_titles_show_the_label_with_a_short_run_id() {
+    let mut state = AppState::new();
+    let run_id = tracked_subagent(&mut state);
+    let unknown_run_id = Uuid::new_v4();
+    for (name, addressed) in [
+        ("steer_subagent", run_id),
+        ("get_subagent_status", run_id),
+        ("steer_subagent", unknown_run_id),
+    ] {
+        update(
+            &mut state,
+            TuiEvent::Domain(DomainEvent::ToolPending {
+                id: Uuid::new_v4(),
+                name: name.to_string(),
+                arguments: serde_json::json!({"run_id": addressed.to_string()}),
+                content_sections: vec![],
+                title_arguments: vec![(
+                    "run_id".to_string(),
+                    serde_json::json!(addressed.to_string()),
+                )],
+                run_id: None,
+            }),
+            &empty_textarea(),
+        );
+    }
+    let titles: Vec<String> = state
+        .chat_entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ChatEntry::ToolBubble { state, .. } => match state.as_ref() {
+                ToolCallState::Pending {
+                    title_arguments, ..
+                } => title_arguments[0].1.as_str().map(str::to_string),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let short_id: String = run_id.to_string().chars().take(8).collect();
+    let expected = format!("Investigate flaky test ({short_id})");
+    assert_eq!(titles[0], expected);
+    assert_eq!(titles[1], expected);
+    assert_eq!(titles[2], unknown_run_id.to_string());
+}

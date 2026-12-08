@@ -85,6 +85,20 @@ pub struct ProfileConfig {
         deserialize_with = "deserialize_max_concurrent_subagents"
     )]
     pub max_concurrent_subagents: Option<usize>,
+    /// Longest a subagent may wait for its parent's reply after
+    /// `message_parent`, in seconds. Must be positive.
+    #[serde(
+        default = "default_max_subagent_reply_wait_seconds",
+        deserialize_with = "deserialize_max_subagent_reply_wait_seconds"
+    )]
+    pub max_subagent_reply_wait_seconds: u64,
+    /// Largest inter-agent message body accepted, in UTF-8 bytes. Must be
+    /// positive.
+    #[serde(
+        default = "default_max_agent_message_bytes",
+        deserialize_with = "deserialize_max_agent_message_bytes"
+    )]
+    pub max_agent_message_bytes: usize,
     #[serde(default)]
     pub agents: HashMap<String, AgentConfig>,
     /// Per-tool settings. An omitted rules list inherits the built-in
@@ -611,6 +625,65 @@ where
     Ok(concurrency_limit_from_setting(value))
 }
 
+pub const DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS: u64 = 300;
+pub const DEFAULT_MAX_AGENT_MESSAGE_BYTES: usize = 16384;
+
+fn default_max_subagent_reply_wait_seconds() -> u64 {
+    DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS
+}
+
+fn default_max_agent_message_bytes() -> usize {
+    DEFAULT_MAX_AGENT_MESSAGE_BYTES
+}
+
+/// Deserializes a strictly positive integer given as a number or an integer
+/// string, naming `key` in the error otherwise.
+fn deserialize_positive_setting<'de, D>(deserializer: D, key: &str) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SettingValue {
+        Number(i64),
+        Text(String),
+    }
+
+    let value = match SettingValue::deserialize(deserializer)? {
+        SettingValue::Number(value) => value,
+        SettingValue::Text(value) => value.trim().parse::<i64>().map_err(|error| {
+            serde::de::Error::custom(format!("invalid {key} '{value}': {error}"))
+        })?,
+    };
+    u64::try_from(value)
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "invalid {key} '{value}': must be a positive integer"
+            ))
+        })
+}
+
+fn deserialize_max_subagent_reply_wait_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_positive_setting(deserializer, "max_subagent_reply_wait_seconds")
+}
+
+fn deserialize_max_agent_message_bytes<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = deserialize_positive_setting(deserializer, "max_agent_message_bytes")?;
+    usize::try_from(value).map_err(|_| {
+        serde::de::Error::custom(format!(
+            "invalid max_agent_message_bytes '{value}': too large"
+        ))
+    })
+}
+
 fn default_agent_config() -> AgentConfig {
     AgentConfig {
         engine: None,
@@ -641,6 +714,8 @@ impl Default for ProfileConfig {
             theme: ThemeName::default(),
             input_history_limit: default_input_history_limit(),
             max_concurrent_subagents: default_max_concurrent_subagents(),
+            max_subagent_reply_wait_seconds: default_max_subagent_reply_wait_seconds(),
+            max_agent_message_bytes: default_max_agent_message_bytes(),
             agents: HashMap::from([(DEFAULT_PROFILE_NAME.to_string(), default_agent_config())]),
             tools: HashMap::new(),
             web_search: WebSearchConfig::default(),

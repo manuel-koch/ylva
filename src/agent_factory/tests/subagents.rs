@@ -191,6 +191,7 @@ fn subagent_with_over_context_task_compacts_and_finishes() {
             parent_cancel: CancellationToken::new(),
             subagent_ui_tx: forward_ui_tx,
             finish_tx: subagent_finish_tx,
+            parent_link: None,
         });
 
         let (subagent_loop, subagent_ui_rx) = factory
@@ -325,6 +326,7 @@ fn terminal_finish_is_received_only_after_the_subagent_finish_tool_done_is_forwa
             parent_cancel: CancellationToken::new(),
             subagent_ui_tx: mpsc::unbounded_channel().0,
             finish_tx: subagent_finish_tx,
+            parent_link: None,
         });
 
         let (subagent_loop, subagent_ui_rx) = factory
@@ -811,6 +813,8 @@ fn run_subagent_sends_unstructured_finish_result_when_finish_never_called() {
             call_id,
             task: "do the subagent task".to_string(),
             run_timing: Default::default(),
+            progress: crate::subagent_manager::SubagentProgress::new(Default::default()),
+            parent_message_sender: mpsc::channel(1).0,
             briefing: None,
             agent_type: "default".to_string(),
             label: "label".to_string(),
@@ -825,6 +829,7 @@ fn run_subagent_sends_unstructured_finish_result_when_finish_never_called() {
             parent_cancel: cancel.clone(),
             subagent_ui_tx: forward_ui_tx.clone(),
             finish_tx: subagent_finish_tx,
+            parent_link: None,
         };
         let (subagent_loop, subagent_ui_rx) = AgentFactory::build(
             &SkillRuntime::default(),
@@ -922,6 +927,7 @@ fn run_subagent_reports_stream_error_as_failure_instead_of_unstructured_result()
             parent_cancel: cancel.clone(),
             subagent_ui_tx: forward_ui_tx.clone(),
             finish_tx: subagent_finish_tx,
+            parent_link: None,
         };
         let (subagent_loop, subagent_ui_rx) = AgentFactory::build(
             &SkillRuntime::default(),

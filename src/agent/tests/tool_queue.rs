@@ -499,7 +499,8 @@ async fn advance_tool_queue_injects_pending_steers_before_starting_next_request(
     let mut iterations = 1usize;
     let max_tool_iterations = DEFAULT_MAX_TOOL_USE_ITERATIONS;
     let mut clarify_started_at = None;
-    let mut pending_steers = VecDeque::from(["steered while tool ran".to_string()]);
+    let mut pending_steers =
+        VecDeque::from([PendingSteer::User("steered while tool ran".to_string())]);
     let mut pending_model_changes = VecDeque::from([crate::agent::runtime::PendingModelChange {
         provider_connection: "connection".to_string(),
         model: "model".to_string(),

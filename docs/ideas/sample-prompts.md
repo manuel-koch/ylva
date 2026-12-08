@@ -453,7 +453,7 @@ Cluster the documents by scope, use subagents to perform the review.
 Only review, don't touch any file!
 
 - `docs/*.md`
-- `docs/*.mmd`
+- `docs/diagrams/*.mmd`
 - `docs/architecture-design-records/*.md`
 - `docs/ideas/*.md` ( treat them as non-authoritative, WIP )
 - `docs/plans/*.md` ( treat them as authoritative, may be WIP )

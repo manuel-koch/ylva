@@ -52,6 +52,19 @@ Rules:
 - Completed durations keep the existing UI rounding; the model-facing value is
   truncated to whole milliseconds and can differ by one millisecond.
 
+## Message bubbles
+
+- A message from another agent is a bubble with a left border in `notice_color`. Its title is a
+  bold `Message from parent:` or `Message from subagent:` in `notice_color`, followed by the bold
+  white `<label> (<short run id>)` (no subject for the parent). The body is rendered as Markdown.
+- The sending `steer_subagent` / `message_parent` bubble uses the same layout in
+  `tool_bubble_border_color`: `Message to subagent: <label> (<short run id>)` or
+  `Message to parent: waiting up to Ns for a reply`, the duration right-aligned, always expanded,
+  without the generic tool chrome.
+- The `<label> (<short run id>)` form (label plus the first eight characters of the run id) is also
+  the title argument of `steer_subagent` / `get_subagent_status`; an id that is not a tracked
+  subagent stays the raw UUID.
+
 ## Glyphs
 
 | Glyph | Meaning |

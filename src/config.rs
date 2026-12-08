@@ -42,7 +42,8 @@ pub use favorite_models::{
 };
 pub use profile::{
     is_valid_profile_name, profile_config_source_path, AgentCompactionConfig, CompactionConfig,
-    ProfileConfig, ToolConfig, TuiConfig, MAX_PROFILE_NAME_LENGTH,
+    ProfileConfig, ToolConfig, TuiConfig, DEFAULT_MAX_AGENT_MESSAGE_BYTES,
+    DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS, MAX_PROFILE_NAME_LENGTH,
 };
 pub use provider::{
     ModelPolicy, ModelPolicyError, ProviderConfig, ProviderConnectionConfig, ProviderKind,

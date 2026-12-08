@@ -39,6 +39,7 @@ mod request;
 mod runtime;
 mod status_timeline;
 pub mod subagent_manager;
+pub mod subagent_messaging;
 mod tool_execution;
 mod tool_queue;
 use request::start_request;
@@ -51,7 +52,7 @@ pub use tool_execution::PendingTool;
 use tool_queue::spawn::resolve_spawn_subagent;
 use tool_queue::{
     advance_tool_queue, bump_and_check_iteration_cap, inject_pending_steers, queued_tool_names,
-    tool_output_token_limit,
+    tool_output_token_limit, PendingSteer,
 };
 
 pub mod tools;
@@ -204,6 +205,9 @@ pub struct SubagentRoleConfig {
     pub subagent_ui_tx: mpsc::UnboundedSender<UiUpdate>,
     /// Sent to by this subagent's `agent_finish` tool when called.
     pub finish_tx: mpsc::Sender<crate::subagent_manager::FinishResult>,
+    /// Link to the parent for `message_parent` and reply delivery; `None`
+    /// when the subagent has no parent channel (e.g. in isolated tests).
+    pub parent_link: Option<crate::subagent_messaging::ParentLink>,
 }
 
 /// The outer loop task is the sole writer of `Context` (`single-writer`
@@ -244,6 +248,12 @@ pub struct AgentLoop {
     subagent_manager: Option<crate::subagent_manager::SubagentManager>,
     finish_rx: Option<mpsc::UnboundedReceiver<crate::subagent_manager::FinishResult>>,
     subagent_ui_rx: Option<mpsc::UnboundedReceiver<UiUpdate>>,
+    /// Receives messages from this agent's subagents; taken from the
+    /// `SubagentManager` by [`AgentLoop::with_subagent_manager`].
+    subagent_message_rx: Option<mpsc::Receiver<crate::subagent_messaging::SubagentMessage>>,
+    /// Set via [`AgentLoop::with_subagent_role`]: this subagent's link to its
+    /// parent, used to complete an open `message_parent` reply wait.
+    parent_link: Option<crate::subagent_messaging::ParentLink>,
     /// Set via [`AgentLoop::with_max_tool_iterations`]: the effective
     /// tool-use iteration limit for this loop, applied by the shared
     /// iteration guard. Defaults to [`DEFAULT_MAX_TOOL_USE_ITERATIONS`].
@@ -311,6 +321,8 @@ impl AgentLoop {
             subagent_manager: None,
             finish_rx: None,
             subagent_ui_rx: None,
+            subagent_message_rx: None,
+            parent_link: None,
             max_tool_iterations: DEFAULT_MAX_TOOL_USE_ITERATIONS,
             compaction_engine: None,
             compaction_engine_name: None,
@@ -356,6 +368,7 @@ impl AgentLoop {
         self.briefing = config.briefing;
         self.own_run_id = Some(config.run_id);
         self.session_id = config.session_id;
+        self.parent_link = config.parent_link;
         self
     }
 
@@ -454,10 +467,11 @@ impl AgentLoop {
     /// whose sending ends `manager` hands to each subagent it spawns.
     pub fn with_subagent_manager(
         mut self,
-        manager: crate::subagent_manager::SubagentManager,
+        mut manager: crate::subagent_manager::SubagentManager,
         finish_rx: mpsc::UnboundedReceiver<crate::subagent_manager::FinishResult>,
         subagent_ui_rx: mpsc::UnboundedReceiver<UiUpdate>,
     ) -> Self {
+        self.subagent_message_rx = manager.take_message_receiver();
         self.subagent_manager = Some(manager);
         self.finish_rx = Some(finish_rx);
         self.subagent_ui_rx = Some(subagent_ui_rx);

@@ -128,6 +128,7 @@ fn root_subagent_and_storeless_factory_copies_keep_independent_catalogs() {
                     parent_cancel: CancellationToken::new(),
                     subagent_ui_tx,
                     finish_tx,
+                    parent_link: None,
                 }),
             )
             .unwrap();

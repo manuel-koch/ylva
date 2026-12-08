@@ -227,6 +227,7 @@ fn subagent_role_run_returns_immediately_after_finish_tool_is_called() {
             parent_cancel: CancellationToken::new(),
             subagent_ui_tx,
             finish_tx,
+            parent_link: None,
         });
 
         let handle = agent_loop.run();
@@ -404,6 +405,7 @@ fn subagent_role_iteration_cap_exceeded_returns_err_not_unstructured_ok() {
                     parent_cancel: CancellationToken::new(),
                     subagent_ui_tx,
                     finish_tx,
+                    parent_link: None,
                 });
 
         let handle = agent_loop.run();

@@ -189,6 +189,12 @@ a pattern, a directory. Argument conditions never match it, but a grammar may
 limit how many are allowed (`xxd in out` has two operands; the second is an output file).
 _Avoid_: using "argument" for operands only
 
+**Inter-agent message**:
+Text ( preferable markdown formated ) exchanged between a parent agent and one of its
+direct subagents with `steer_subagent` or `message_parent`. It reaches the recipient
+as a labelled notice at a safe point and never cancels running work.
+_Avoid_: "steer" for agent-to-agent messages when the user's queued input is meant
+
 **Tool availability**:
 Whether a tool is registered for an agent (`allowed_tools`, `can_spawn`). Availability never grants
 approval: an available tool may still need approval before each call.

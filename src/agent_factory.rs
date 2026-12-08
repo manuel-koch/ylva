@@ -527,6 +527,34 @@ impl AgentFactory {
             Vec::new()
         };
 
+        // An explicit per-agent-type `allowed_tools` also gates the messaging
+        // tools; with the default list they are structural, like
+        // `spawn_subagent`. Headless runs have no approval prompt, so the two
+        // sending tools are advertised only when their flag is set.
+        let explicitly_allowed = |tool_name: &str| {
+            profile
+                .agents
+                .get(agent_type)
+                .and_then(|agent_config| agent_config.allowed_tools.as_ref())
+                .is_none_or(|tools| tools.iter().any(|name| name == tool_name))
+        };
+        let may_send =
+            |tool: AutoApproveTool| skills.interactive || auto_approve.contains_key(&tool);
+        let include_get_subagent_status = can_spawn
+            && explicitly_allowed(
+                crate::agent::tools::get_subagent_status::GetSubagentStatusTool::NAME,
+            );
+        let include_steer_subagent = can_spawn
+            && explicitly_allowed(crate::agent::tools::steer_subagent::SteerSubagentTool::NAME)
+            && may_send(AutoApproveTool::SteerSubagent);
+        let parent_link = subagent_role_config
+            .as_ref()
+            .and_then(|config| config.parent_link.clone())
+            .filter(|_| {
+                explicitly_allowed(crate::agent::tools::message_parent::MessageParentTool::NAME)
+                    && may_send(AutoApproveTool::MessageParent)
+            });
+
         let agent_finish_config =
             subagent_role_config
                 .as_ref()
@@ -586,6 +614,11 @@ impl AgentFactory {
                     include_spawn_subagent: can_spawn,
                     spawn_agent_types,
                     agent_finish: agent_finish_config,
+                    include_get_subagent_status,
+                    include_steer_subagent,
+                    parent_link,
+                    max_agent_message_bytes: profile.max_agent_message_bytes,
+                    max_subagent_reply_wait_seconds: profile.max_subagent_reply_wait_seconds,
                     tool_sandbox_rules,
                     bash_timeout_secs: profile
                         .effective_tool_timeout_secs(Some(agent_type), "bash")
@@ -797,6 +830,12 @@ impl AgentFactory {
                     parent_cancel: cancel.clone(),
                     subagent_ui_tx: forward_ui_tx.clone(),
                     finish_tx: subagent_finish_tx,
+                    parent_link: Some(crate::subagent_messaging::ParentLink {
+                        own_run_id: run_id,
+                        message_sender: request.parent_message_sender.clone(),
+                        pending_reply: Default::default(),
+                        progress: request.progress.clone(),
+                    }),
                 };
 
                 // Constructing the subagent `AgentLoop` is synchronous

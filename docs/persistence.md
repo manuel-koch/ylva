@@ -28,6 +28,10 @@ unavailable.
 A subagent's transcript is a session file of its own in the same
 `<project_key>` directory. Ylva writes it once, when the subagent finishes.
 
+Messages between a parent and a subagent add no record type: the recipient stores
+them as the hidden harness notice in its transcript, and the sender's call as its
+ordinary tool call and result.
+
 Manual compression replaces `<session_id>.jsonl` with a lossless
 `<session_id>.jsonl.gz` archive and a `<session_id>.meta.json` file holding the
 header fields. `<session_id>.lock` and `.project.lock` files coordinate writers

@@ -308,3 +308,100 @@ impl RunState {
         }
     }
 }
+
+impl RunState {
+    /// A running child sent a message: wake an idle parent or queue the notice
+    /// for the next safe point, never interrupting a stream or running tool.
+    pub(super) async fn handle_subagent_message(
+        &mut self,
+        message: crate::subagent_messaging::SubagentMessage,
+    ) {
+        if self.session_switch_frozen {
+            tracing::debug!("ignoring subagent message while session replacement is frozen");
+            return;
+        }
+        let label = self
+            .subagent_manager
+            .as_ref()
+            .and_then(|manager| manager.child_label(message.sender_run_id))
+            .unwrap_or_default()
+            .to_string();
+        let notice = crate::subagent_messaging::subagent_message_notice(
+            message.sender_run_id,
+            &label,
+            &message.text,
+        );
+        tracing::info!(
+            run_id = %message.sender_run_id,
+            awaiting_reply = message.awaiting_reply,
+            "subagent message received"
+        );
+        // The sender shows its own tool bubble; only the recipient gets a message entry.
+        let _ = self
+            .ui_tx
+            .send(UiUpdate::AgentMessage {
+                run_id: self.own_run_id,
+                from: "subagent".to_string(),
+                subject: format!("{label} ({})", &message.sender_run_id.to_string()[..8]),
+                text: message.text.clone(),
+            })
+            .await;
+        if self.mode == AgentMode::Idle && self.pending_tools.is_empty() {
+            self.context.push_async_harness_notice(notice);
+            if !bump_and_check_iteration_cap(
+                &mut self.iterations,
+                self.max_tool_iterations,
+                &mut self.context,
+                &mut self.mode,
+                &self.ui_tx,
+                self.own_run_id,
+                &mut self.iteration_cap_exceeded,
+            )
+            .await
+            {
+                self.mode = AgentMode::Streaming;
+                self.start_request();
+            }
+        } else {
+            self.pending_steers
+                .push_back(PendingSteer::HarnessNotice(notice));
+        }
+    }
+
+    /// The parent sent this subagent a message via `steer_subagent`.
+    pub(super) async fn handle_parent_message(&mut self, text: String) {
+        let Some(link) = self.parent_link.clone() else {
+            tracing::warn!("parent message received by an agent without a parent link");
+            return;
+        };
+        let _ = self
+            .ui_tx
+            .send(UiUpdate::AgentMessage {
+                run_id: Some(link.own_run_id),
+                from: "parent".to_string(),
+                subject: String::new(),
+                text: text.clone(),
+            })
+            .await;
+        let waiting_reply = link
+            .pending_reply
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        match waiting_reply {
+            Some(sender) => {
+                if let Err(unsent) = sender.send(text) {
+                    // The waiting call went away; keep the message instead.
+                    self.pending_steers.push_back(PendingSteer::HarnessNotice(
+                        crate::subagent_messaging::parent_message_notice(&unsent),
+                    ));
+                }
+            }
+            None => {
+                self.pending_steers.push_back(PendingSteer::HarnessNotice(
+                    crate::subagent_messaging::parent_message_notice(&text),
+                ));
+            }
+        }
+    }
+}

@@ -1195,6 +1195,43 @@ fn max_concurrent_subagents_rejects_a_non_integer_string() {
     );
 }
 
+fn load_profile_with(setting_toml: &str) -> Result<ProfileConfig, ConfigError> {
+    let temp = tempfile::tempdir().expect("tempdir");
+    write_profile_config(temp.path(), "messaging", setting_toml);
+    ProfileConfig::load(temp.path(), "messaging")
+}
+
+#[test]
+fn inter_agent_messaging_settings_default_to_300_seconds_and_16384_bytes() {
+    let defaults = ProfileConfig::default();
+    assert_eq!(defaults.max_subagent_reply_wait_seconds, 300);
+    assert_eq!(defaults.max_agent_message_bytes, 16384);
+    let loaded = load_profile_with("theme = \"dark\"\n").expect("the fixture loads");
+    assert_eq!(loaded.max_subagent_reply_wait_seconds, 300);
+    assert_eq!(loaded.max_agent_message_bytes, 16384);
+}
+
+#[test]
+fn inter_agent_messaging_settings_accept_explicit_positive_values() {
+    let loaded = load_profile_with(
+        "max_subagent_reply_wait_seconds = 45\nmax_agent_message_bytes = \"2048\"\n",
+    )
+    .expect("loads");
+    assert_eq!(loaded.max_subagent_reply_wait_seconds, 45);
+    assert_eq!(loaded.max_agent_message_bytes, 2048);
+}
+
+#[test]
+fn inter_agent_messaging_settings_reject_zero_and_negative_values_naming_the_key() {
+    for key in ["max_subagent_reply_wait_seconds", "max_agent_message_bytes"] {
+        for value in ["0", "-3"] {
+            let error = load_profile_with(&format!("{key} = {value}\n"))
+                .expect_err("a non-positive value must be rejected");
+            assert!(error.to_string().contains(key), "{error}");
+        }
+    }
+}
+
 // ── provider-connection favorites and allowed models ─────────────────────
 
 fn load_with_environment(

@@ -54,11 +54,14 @@ pub mod backends;
 pub mod bash;
 pub mod clarify;
 pub mod edit;
+pub mod get_subagent_status;
 pub mod glob;
 pub mod load_skill;
+pub mod message_parent;
 pub mod read;
 pub mod search;
 pub mod spawn_subagent;
+pub mod steer_subagent;
 pub mod web_fetch;
 pub mod web_search;
 pub mod write;
@@ -908,6 +911,9 @@ pub fn is_registered_tool_name(name: &str) -> bool {
     DEFAULT_TUI_TOOLS.contains(&name)
         || DEFAULT_CLI_TOOLS.contains(&name)
         || name == spawn_subagent::SpawnSubagentTool::NAME
+        || name == get_subagent_status::GetSubagentStatusTool::NAME
+        || name == steer_subagent::SteerSubagentTool::NAME
+        || name == message_parent::MessageParentTool::NAME
         || name == agent_finish::AgentFinishTool::NAME
 }
 
@@ -926,6 +932,8 @@ pub enum AutoApproveTool {
     WebSearch,
     WebFetch,
     Spawn,
+    SteerSubagent,
+    MessageParent,
 }
 
 impl AutoApproveTool {
@@ -941,6 +949,8 @@ impl AutoApproveTool {
             AutoApproveTool::WebSearch => "--auto-approve-web-search",
             AutoApproveTool::WebFetch => "--auto-approve-web-fetch",
             AutoApproveTool::Spawn => "--auto-approve-spawn",
+            AutoApproveTool::SteerSubagent => "--auto-approve-steer-subagent",
+            AutoApproveTool::MessageParent => "--auto-approve-message-parent",
         }
     }
 
@@ -955,7 +965,10 @@ impl AutoApproveTool {
             edit::EditTool::NAME => AutoApproveTool::Edit,
             web_search::WebSearchTool::NAME => AutoApproveTool::WebSearch,
             web_fetch::WebFetchTool::NAME => AutoApproveTool::WebFetch,
-            spawn_subagent::SpawnSubagentTool::NAME => AutoApproveTool::Spawn,
+            spawn_subagent::SpawnSubagentTool::NAME
+            | get_subagent_status::GetSubagentStatusTool::NAME => AutoApproveTool::Spawn,
+            steer_subagent::SteerSubagentTool::NAME => AutoApproveTool::SteerSubagent,
+            message_parent::MessageParentTool::NAME => AutoApproveTool::MessageParent,
             _ => return None,
         })
     }
@@ -989,6 +1002,19 @@ pub struct ToolRegistryConfig {
     /// Present only for `Role::Subagent` agents: registers `agent_finish`, wired to
     /// send its result through this config's channel/ids.
     pub agent_finish: Option<agent_finish::AgentFinishToolConfig>,
+    /// When `true`, registers `get_subagent_status`. Set for agents that own a
+    /// `SubagentManager`.
+    pub include_get_subagent_status: bool,
+    /// When `true`, registers `steer_subagent`. Set for agents that own a
+    /// `SubagentManager`.
+    pub include_steer_subagent: bool,
+    /// Present for agents spawned by another agent: registers
+    /// `message_parent`, sending through this link.
+    pub parent_link: Option<crate::subagent_messaging::ParentLink>,
+    /// The profile's `max_agent_message_bytes` for the messaging tools.
+    pub max_agent_message_bytes: usize,
+    /// The profile's `max_subagent_reply_wait_seconds` for `message_parent`.
+    pub max_subagent_reply_wait_seconds: u64,
     /// Effective explicit sandbox rule lists, keyed by tool name. A tool with
     /// no entry here falls back to `SandboxContext`'s built-in default floor
     /// (`outside_workspace`/`dot_path` → `UserApprovalRequired`); an entry
@@ -1019,6 +1045,11 @@ impl Default for ToolRegistryConfig {
             include_spawn_subagent: false,
             spawn_agent_types: Vec::new(),
             agent_finish: None,
+            include_get_subagent_status: false,
+            include_steer_subagent: false,
+            parent_link: None,
+            max_agent_message_bytes: crate::config::DEFAULT_MAX_AGENT_MESSAGE_BYTES,
+            max_subagent_reply_wait_seconds: crate::config::DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS,
             tool_sandbox_rules: HashMap::new(),
             bash_timeout_secs: bash::DEFAULT_BASH_TIMEOUT_SECS,
             web_search_timeout_secs: crate::config::DEFAULT_WEB_SEARCH_TIMEOUT_SECS,
@@ -1206,6 +1237,29 @@ pub(crate) fn default_registry_with_overrides(
             ))
             .with_agent_types(config.spawn_agent_types),
         ));
+    }
+    if config.include_get_subagent_status {
+        registry.register(Arc::new(
+            get_subagent_status::GetSubagentStatusTool::with_approval_override(approval_override(
+                AutoApproveTool::Spawn,
+            )),
+        ));
+    }
+    if config.include_steer_subagent {
+        registry.register(Arc::new(
+            steer_subagent::SteerSubagentTool::with_approval_override(
+                approval_override(AutoApproveTool::SteerSubagent),
+                config.max_agent_message_bytes,
+            ),
+        ));
+    }
+    if let Some(parent_link) = config.parent_link.clone() {
+        registry.register(Arc::new(message_parent::MessageParentTool::new(
+            parent_link,
+            approval_override(AutoApproveTool::MessageParent),
+            config.max_agent_message_bytes,
+            config.max_subagent_reply_wait_seconds,
+        )));
     }
     if let Some(agent_finish_config) = config.agent_finish.clone() {
         registry.register(Arc::new(agent_finish::AgentFinishTool::new(

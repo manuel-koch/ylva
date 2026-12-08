@@ -121,12 +121,59 @@ pub struct AgentFinishCall {
     config: AgentFinishToolConfig,
 }
 
+/// The error, sources and result of the final report as content sections.
+fn finish_content_sections(arguments: &Value) -> Vec<Section> {
+    let text_argument = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let sources = arguments
+        .get("sources")
+        .and_then(Value::as_array)
+        .map(|sources| {
+            sources
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .filter(|text| !text.is_empty());
+    [
+        ("Error", text_argument("error"), Some("md")),
+        ("Sources", sources, None),
+        ("Result", text_argument("result"), Some("md")),
+    ]
+    .into_iter()
+    .filter_map(|(label, content, file_extension)| {
+        content.map(|content| {
+            Section::Content(ContentSection {
+                label: Some(label.to_string()),
+                content,
+                file_extension: file_extension.map(str::to_string),
+                line_number_offset: None,
+            })
+        })
+    })
+    .collect()
+}
+
 #[derive(Debug)]
-struct AgentFinishAck(String);
+struct AgentFinishAck {
+    text: String,
+    // Keeps the report visible in the finished bubble.
+    sections: Vec<Section>,
+}
 
 impl ToolCallResult for AgentFinishAck {
     fn text(&self) -> String {
-        self.0.clone()
+        self.text.clone()
+    }
+
+    fn content_sections(&self) -> Vec<Section> {
+        self.sections.clone()
     }
 }
 
@@ -196,42 +243,7 @@ impl ToolCall for AgentFinishCall {
     }
 
     fn pending_content_sections(&self) -> Vec<Section> {
-        let text_argument = |key: &str| {
-            self.raw_arguments
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        };
-        let sources = self
-            .raw_arguments
-            .get("sources")
-            .and_then(Value::as_array)
-            .map(|sources| {
-                sources
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .filter(|text| !text.is_empty());
-        [
-            ("Error", text_argument("error"), Some("md")),
-            ("Sources", sources, None),
-            ("Result", text_argument("result"), Some("md")),
-        ]
-        .into_iter()
-        .filter_map(|(label, content, file_extension)| {
-            content.map(|content| {
-                Section::Content(ContentSection {
-                    label: Some(label.to_string()),
-                    content,
-                    file_extension: file_extension.map(str::to_string),
-                    line_number_offset: None,
-                })
-            })
-        })
-        .collect()
+        finish_content_sections(&self.raw_arguments)
     }
 
     fn argument_order(&self, key: &str) -> usize {
@@ -279,10 +291,10 @@ impl ToolCall for AgentFinishCall {
             // already torn down, in which case there is nothing left to
             // notify and the send failure is safely ignored.
             let _ = self.config.finish_tx.send(finish_result).await;
-            let output: Box<dyn ToolCallResult> = Box::new(AgentFinishAck(format!(
-                "Reported {} to the parent agent.",
-                status.as_str()
-            )));
+            let output: Box<dyn ToolCallResult> = Box::new(AgentFinishAck {
+                text: format!("Reported {} to the parent agent.", status.as_str()),
+                sections: finish_content_sections(&self.raw_arguments),
+            });
             Ok(output)
         }
         .boxed()
@@ -448,7 +460,11 @@ mod tests {
                 "error": "could not complete the task",
             }),
         );
-        let _ = call.run().await.expect("finish call succeeds");
+        let output = call.run().await.expect("finish call succeeds");
+        assert!(matches!(
+            output.content_sections().as_slice(),
+            [Section::Content(section)] if section.content == "could not complete the task"
+        ));
         let finish_result = finish_rx.recv().await.expect("finish result sent");
         assert_eq!(finish_result.origin, FinishResultOrigin::Agent);
         assert_eq!(finish_result.status, "failure");

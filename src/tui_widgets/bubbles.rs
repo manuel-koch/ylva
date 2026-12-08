@@ -21,7 +21,7 @@ use ratatui::text::{Line, Span};
 
 use crate::markdown::render_markdown;
 use crate::theme::{
-    assistant_stream_border_color, interrupted_color, thinking_border_color,
+    assistant_stream_border_color, interrupted_color, notice_color, thinking_border_color,
     user_message_border_color, user_message_cancelled_border_color,
     user_message_queued_border_color, user_message_steered_border_color,
 };
@@ -96,6 +96,35 @@ impl BubbleStyle {
             lines.push(self.content_line(md_line.spans, extra_style));
         }
     }
+}
+
+/// Render a message received from another agent as a notice-colored bubble:
+/// a bold title (`Message from <from>:` in the notice color, then the bold
+/// white `subject`) above the Markdown body.
+pub(super) fn append_agent_message_lines(
+    lines: &mut Vec<Line<'static>>,
+    from: &str,
+    subject: &str,
+    text: &str,
+    width: usize,
+) {
+    let style = BubbleStyle::new(notice_color());
+    let mut title = vec![Span::styled(
+        format!("Message from {from}:"),
+        Style::default()
+            .fg(notice_color())
+            .add_modifier(Modifier::BOLD),
+    )];
+    if !subject.is_empty() {
+        title.push(Span::styled(
+            format!(" {subject}"),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    lines.push(style.content_line(title, Style::default()));
+    style.push_markdown_lines(lines, text, width, Style::default());
 }
 
 /// Render a committed assistant message as a blue-bordered bubble.

@@ -105,6 +105,20 @@ impl RunState {
             )
             .await;
             self.advance_tool_queue(true).await;
+        } else if matches!(
+            pending.call.name(),
+            tools::get_subagent_status::GetSubagentStatusTool::NAME
+                | tools::steer_subagent::SteerSubagentTool::NAME
+        ) {
+            crate::agent::tool_queue::subagent_tools::resolve_subagent_tool(
+                pending,
+                &mut self.subagent_manager,
+                &mut self.context,
+                &self.ui_tx,
+                self.own_run_id,
+            )
+            .await;
+            self.advance_tool_queue(true).await;
         } else {
             let name = pending.call.name().to_string();
             let call_id = pending.call.id();
@@ -665,7 +679,7 @@ impl RunState {
                     // Cooperative steering: never cancel the live
                     // stream. Queued from ToolPending too; injection
                     // is deferred (Phase 4 adds descope_pending_tools).
-                    self.pending_steers.push_back(text);
+                    self.pending_steers.push_back(PendingSteer::User(text));
                     let _ = self
                         .ui_tx
                         .send(UiUpdate::SteerQueued {
@@ -765,6 +779,9 @@ impl RunState {
                     self.mode = AgentMode::ToolPending;
                     self.advance_tool_queue(true).await;
                 }
+            }
+            AgentCommand::ParentMessage { text } => {
+                self.handle_parent_message(text).await;
             }
             AgentCommand::AbortClarify => {
                 let is_front = self.mode == AgentMode::ClarifyPending

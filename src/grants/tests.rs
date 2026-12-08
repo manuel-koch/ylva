@@ -24,6 +24,11 @@ fn from_stored_rejects_missing_and_surplus_attributes() {
     assert!(Grant::from_stored(GrantTool::LoadSkill, Some("s"), None).is_err());
     assert!(Grant::from_stored(GrantTool::WebSearch, None, Some("x")).is_err());
     assert!(Grant::from_stored(GrantTool::SpawnSubagent, Some("x"), None).is_err());
+    for tool in [GrantTool::SteerSubagent, GrantTool::MessageParent] {
+        assert!(Grant::from_stored(tool, None, None).is_ok());
+        assert!(Grant::from_stored(tool, None, Some("x")).is_err());
+        assert_eq!(GrantTool::from_name(tool.name()), Some(tool));
+    }
     assert!(Grant::from_stored(GrantTool::WebFetch, None, Some("not a url")).is_err());
 }
 

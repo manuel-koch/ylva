@@ -18,6 +18,7 @@ use super::*;
 use crate::sandbox::{ApprovalCheck, ApprovalVerdict, DecisionMaker};
 use approval_trail::{Disposition, Phase, PublishedApproval};
 pub(super) mod spawn;
+pub(super) mod subagent_tools;
 use spawn::resolve_spawn_subagent;
 
 const INVALID_ARGUMENT_SCHEMA_RULE: &str = "schema.invalid_arguments";
@@ -234,7 +235,7 @@ pub(super) async fn advance_tool_queue(
     agent_tx: mpsc::Sender<(u64, AgentEvent)>,
     generation: u64,
     clarify_started_at: &mut Option<std::time::Instant>,
-    pending_steers: &mut VecDeque<String>,
+    pending_steers: &mut VecDeque<PendingSteer>,
     pending_model_changes: &mut VecDeque<PendingModelChange>,
     subagent_manager: &mut Option<crate::subagent_manager::SubagentManager>,
     spawn_content_sections: &mut HashMap<Uuid, Vec<crate::agent::tools::Section>>,
@@ -283,7 +284,7 @@ pub(super) async fn advance_tool_queue(
                 // The re-prompt below is the first request served by a model
                 // switched while tools ran, so it lands before any steer.
                 apply_model_changes(context, pending_model_changes, &ui_tx).await;
-                if inject_pending_steers(pending_steers, context) {
+                if inject_pending_steers(pending_steers, context).user_steer {
                     let _ = ui_tx
                         .send(UiUpdate::SteerApplied { run_id: own_run_id })
                         .await;
@@ -400,6 +401,22 @@ pub(super) async fn advance_tool_queue(
                                 context,
                                 &ui_tx,
                                 spawn_content_sections,
+                            )
+                            .await;
+                            increment_iterations = true;
+                            continue;
+                        }
+                        if matches!(
+                            pending.call.name(),
+                            tools::get_subagent_status::GetSubagentStatusTool::NAME
+                                | tools::steer_subagent::SteerSubagentTool::NAME
+                        ) {
+                            subagent_tools::resolve_subagent_tool(
+                                pending,
+                                subagent_manager,
+                                context,
+                                &ui_tx,
+                                own_run_id,
                             )
                             .await;
                             increment_iterations = true;
@@ -581,20 +598,49 @@ pub(super) fn evaluate_call_approval(
     CallApproval { check, grants }
 }
 
-/// Drains queued steers into context as user messages; returns true if any
-/// were injected. Injecting is the only way a steer reaches the LLM — it
-/// never cancels a live stream.
+/// A message waiting for the next safe point to reach the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingSteer {
+    /// Text the user typed while the agent was busy; injected as a user message.
+    User(String),
+    /// A message from another agent; injected as a hidden harness notice.
+    HarnessNotice(String),
+}
+
+/// What [`inject_pending_steers`] put into the context.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct InjectedSteers {
+    pub(crate) user_steer: bool,
+    pub(crate) harness_notice: bool,
+}
+
+impl InjectedSteers {
+    pub(crate) fn any(self) -> bool {
+        self.user_steer || self.harness_notice
+    }
+}
+
+/// Drains queued steers into context: user text as user messages, agent
+/// messages as harness notices, in arrival order. Injecting is the only way a
+/// steer reaches the LLM — it never cancels a live stream.
 pub(super) fn inject_pending_steers(
-    pending_steers: &mut VecDeque<String>,
+    pending_steers: &mut VecDeque<PendingSteer>,
     context: &mut Context,
-) -> bool {
-    if pending_steers.is_empty() {
-        return false;
+) -> InjectedSteers {
+    let mut injected = InjectedSteers::default();
+    while let Some(steer) = pending_steers.pop_front() {
+        match steer {
+            PendingSteer::User(message) => {
+                context.push_user(message);
+                injected.user_steer = true;
+            }
+            PendingSteer::HarnessNotice(notice) => {
+                context.push_async_harness_notice(notice);
+                injected.harness_notice = true;
+            }
+        }
     }
-    while let Some(message) = pending_steers.pop_front() {
-        context.push_user(message);
-    }
-    true
+    injected
 }
 
 pub(super) async fn admit_tool_batch(

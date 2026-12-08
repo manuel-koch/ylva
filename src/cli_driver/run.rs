@@ -654,6 +654,26 @@ pub(super) async fn run_cli_to_with_title(
                     }
                 }
             }
+            Some(UiUpdate::AgentMessage {
+                run_id,
+                from,
+                subject,
+                text,
+            }) => {
+                let prefix = run_id
+                    .map(|run_id| format!("[subagent {run_id}] "))
+                    .unwrap_or_default();
+                write_cli_styled_line(
+                    out,
+                    &format!(
+                        "{prefix}message from {from}: {}",
+                        format!("{subject} {text}").trim_start()
+                    ),
+                    notice_color(),
+                    false,
+                    output_options,
+                )?;
+            }
             Some(UiUpdate::StreamDone) => {
                 let previous_section = current_section;
                 flush_stream_section(
