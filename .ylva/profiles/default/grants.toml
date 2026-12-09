@@ -1,6 +1,13 @@
 [[grants]]
+tool = ["steer_subagent", "message_parent"]
+
+[[grants]]
 tool = "read"
 rule = "./.github/**/*"
+
+[[grants]]
+tool = "search"
+rule = "./.github"
 
 [[grants]]
 tool = "read"
@@ -8,7 +15,7 @@ rule = "./.rumdl.toml"
 
 [[grants]]
 tool = "read"
-rule = "./.cargo/config.toml"
+rule = "./.cargo/**"
 
 [[grants]]
 tool = "read"
@@ -54,3 +61,22 @@ rule = "rustfmt *"
 tool = "bash"
 rule = "ylva session list --format json"
 
+[[grants]]
+tool = "web_fetch"
+rule = "https://api.github.com"
+
+[[grants]]
+tool = "web_fetch"
+rule = "https://github.com"
+
+[[grants]]
+tool = "web_fetch"
+rule = "https://crates.io"
+
+[[grants]]
+tool = "web_fetch"
+rule = "https://rustsec.org"
+
+[[grants]]
+tool = "web_fetch"
+rule = "https://doc.rust-lang.org"
