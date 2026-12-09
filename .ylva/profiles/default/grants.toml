@@ -14,16 +14,24 @@ tool = "read"
 rule = "./.rumdl.toml"
 
 [[grants]]
-tool = "read"
+tool = ["read", "search"]
 rule = "./.cargo/**"
 
 [[grants]]
-tool = "read"
-rule = "./.ylva/profiles/default/grants.toml"
+tool = "search"
+rule = "./.cargo"
+
+[[grants]]
+tool = ["read", "search"]
+rule = "./.ylva/profiles/default/**"
 
 [[grants]]
 tool = ["glob", "search", "read"]
-rule = "~/.cargo/registry/src/**"
+rule = "~/.cargo/registry/**"
+
+[[grants]]
+tool = "glob"
+rule = "~/.cargo/shared-target/**"
 
 [[grants]]
 tool = "bash"
@@ -48,6 +56,10 @@ rule = "make format-check"
 [[grants]]
 tool = "bash"
 rule = "cargo build *"
+
+[[grants]]
+tool = "bash"
+rule = "cargo llvm-cov report --quiet"
 
 [[grants]]
 tool = "bash"
