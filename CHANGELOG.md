@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0](https://github.com/manuel-koch/ylva/compare/v0.40.0...v0.41.0) - 2026-12-09
+
+### Added
+
+- *(sandbox)* add argument grammars for git ls-tree, git remote and
+- *(agent)* add inter-agent communication between parent and subagents
+- *(sandbox)* add bash grammars for xxd, base64, base32 and more
+- Track accumulated token input and output counts and show them in
+- Improve sed grammar for bash tool sandbox rules
+- *(sesion)* Show more info for currently selected session in /session
+- Use glyphs to render status of subagents in /agents popup
+- *(tui)* restore /agents popup after interactive prompt
+- expose tool durations in response envelopes
+- Show bash tool label text when rendering collapsed bash bubble in
+- Wrap long clarify answer options instead of clipping them at the
+- Handle grant for bash rules with relative command paths and
+- Allow exporting session with additional template var
+- Create JSON formated run-report when envvar YLVA_RUN_REPORT_PATH
+- *(session)* Support session list as JSON output too
+
+### Fixed
+
+- Improve wording when selected reasoning-effort doesn't match
+- *(session)* Release session lock after /clear has run
+- Update code and docs to better distinct between tool availablility
+- Retry broken stream in SSE handling
+- Improve EdenAI model catalog parsing
+
 ## [0.40.0](https://github.com/manuel-koch/ylva/compare/v0.39.0...v0.40.0) - 2026-11-30
 
 ### Added
