@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{flag, optional, required, OptionSpec};
+use super::{equals, flag, optional, required, OptionSpec};
 
 // All provenance reviewed 2026-10-21. These are selected spellings, not
 // exhaustive OS grammars. GNU long options are accepted only in full.
@@ -430,4 +430,22 @@ pub(super) const FILE: &[OptionSpec] = &[
     flag(&["--mime-type"]),
     flag(&["--mime-encoding"]),
     flag(&["--help"]),
+];
+
+// Reviewed 2026-12-08. BSD `man stat` (macOS) and GNU coreutils:
+// https://www.gnu.org/software/coreutils/manual/html_node/stat-invocation.html
+// Read-only metadata display. `-f` is a format on BSD and a filesystem-status
+// flag on GNU; treating it as taking a value only makes the analysis stricter.
+// Omitted: -t/--terse (conflicting arity), -n, -q, -s, --printf, --cached.
+pub(super) const STAT: &[OptionSpec] = &[
+    required(&["-f"]),
+    required(&["-c"]),
+    equals(&["--format"]),
+    flag(&["-L", "--dereference"]),
+    flag(&["-F"]),
+    flag(&["-x"]),
+    flag(&["-l"]),
+    flag(&["-r"]),
+    flag(&["--help"]),
+    flag(&["--version"]),
 ];

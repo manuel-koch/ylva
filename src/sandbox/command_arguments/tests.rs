@@ -872,6 +872,12 @@ fn git_read_only_subcommands_are_recognized() {
         (&["git", "grep", "-A3", "needle"], &["grep", "-A"]),
         (&["git", "stash", "list"], &["stash", "list"]),
         (
+            &["git", "ls-tree", "-r", "--name-only", "v1", "src"],
+            &["ls-tree", "-r", "--name-only"],
+        ),
+        (&["git", "remote"], &["remote"]),
+        (&["git", "remote", "-v"], &["remote", "-v"]),
+        (
             &["git", "stash", "list", "--oneline"],
             &["stash", "list", "--oneline"],
         ),
@@ -906,6 +912,11 @@ fn git_dangerous_or_unknown_forms_stay_incomplete() {
         vec!["git", "blame", "-S", "revs", "x"],
         vec!["git", "rev-parse", "--parseopt"],
         vec!["git", "stash", "list", "--ylva-unknown"],
+        vec!["git", "remote", "add", "origin", "url"],
+        vec!["git", "remote", "show", "origin"],
+        vec!["git", "remote", "-v", "update"],
+        vec!["git", "remote", "--ylva-unknown"],
+        vec!["git", "ls-tree", "--ylva-unknown", "HEAD"],
     ] {
         assert!(!parse(&command(&arguments)).complete, "{arguments:?}");
     }
@@ -1139,6 +1150,8 @@ fn encoding_and_dump_utilities_accept_read_only_forms() {
         vec!["du", "-d", "1", "dir"],
         vec!["df", "-h"],
         vec!["file", "--mime-type", "file"],
+        vec!["stat", "-f", "%i %N", "src"],
+        vec!["stat", "-L", "-c", "%s", "file"],
     ] {
         let analysis = parse(&command(&arguments));
         assert!(
@@ -1177,6 +1190,8 @@ fn output_writing_or_conflicting_forms_are_incomplete() {
         vec!["file", "--magic-file", "magic", "file"],
         vec!["du", "-t", "1", "dir"],
         vec!["df", "-T"],
+        vec!["stat", "-t", "file"],
+        vec!["stat", "--printf=%s", "file"],
         vec!["od", "-i", "file"],
         vec!["strings", "-e", "l", "file"],
     ] {
