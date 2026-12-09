@@ -196,6 +196,28 @@ const LS_FILES: &[OptionSpec] = &[
     optional(&["--abbrev"]),
 ];
 
+// https://git-scm.com/docs/git-ls-tree (reviewed 2026-12-08)
+// Output selection only; tree-ish and path operands are never options.
+const LS_TREE: &[OptionSpec] = &[
+    flag(&["-d"]),
+    flag(&["-r"]),
+    flag(&["-t"]),
+    flag(&["-l", "--long"]),
+    flag(&["-z"]),
+    flag(&["--name-only", "--name-status"]),
+    flag(&["--object-only"]),
+    flag(&["--full-name"]),
+    flag(&["--full-tree"]),
+    optional(&["--abbrev"]),
+    equals(&["--format"]),
+];
+
+// https://git-scm.com/docs/git-remote (reviewed 2026-12-08)
+// Only the bare listing form: every operand (add, remove, set-url, show, update,
+// prune, ...) modifies refs or config, or contacts the remote, so `parse`
+// demands the absence of operands.
+const REMOTE: &[OptionSpec] = &[flag(&["-v", "--verbose"])];
+
 // https://git-scm.com/docs/git-blame (reviewed 2026-10-21)
 // Omitted: --contents, -S, --ignore-revs-file (read files); -M/-C stay
 // unsupported like for diff.
@@ -325,6 +347,8 @@ const SUBCOMMANDS: &[Subcommand] = &[
     subcommand("diff", &["diff"], &[DIFF, DIFF_OUTPUT]),
     subcommand("show", &["show"], &[HISTORY, DIFF_OUTPUT]),
     subcommand("ls-files", &["ls-files"], &[LS_FILES]),
+    subcommand("ls-tree", &["ls-tree"], &[LS_TREE]),
+    subcommand("remote", &["remote"], &[REMOTE]),
     subcommand("blame", &["blame"], &[BLAME]),
     subcommand("rev-parse", &["rev-parse"], &[REV_PARSE]),
     subcommand("grep", &["grep"], &[GREP]),
@@ -406,6 +430,9 @@ pub(super) fn parse(arguments: &[ArgvToken], analysis: &mut ArgumentAnalysis) {
         }
     }
     if subcommand.identity[0] == "check-ignore" && analysis.operands.is_empty() {
+        analysis.complete = false;
+    }
+    if subcommand.identity[0] == "remote" && !analysis.operands.is_empty() {
         analysis.complete = false;
     }
     if matches!(subcommand.identity[0], "tag" | "branch")

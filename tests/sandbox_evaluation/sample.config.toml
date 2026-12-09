@@ -12,6 +12,7 @@ rules = [
     { command = ["nl", "**"],           verdict = "auto_approved" },
     { command = ["cut", "**"],          verdict = "auto_approved" },
     { command = ["tr", "**"],           verdict = "auto_approved" },
+    { command = ["echo"],               verdict = "auto_approved" },
     { command = ["echo", "**"],         verdict = "auto_approved" },
     { command = ["test", "**"],         verdict = "auto_approved" },
     { command = ["uname"],              verdict = "auto_approved" },
@@ -55,6 +56,9 @@ rules = [
     # The rules below only pick which options are allowed. Git option tables omit
     # options that read files or run programs (grep -O, ls-files -x/-X, blame
     # --contents/-S), so those are unknown and never match any rule.
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["ls-tree", "--no-pager", "-C", "-d", "-r", "-t", "--long", "-z", "--name-only", "--object-only", "--full-name", "--full-tree", "--abbrev", "--format"] },
+    # The grammar admits no operand after `remote`, so only `git remote [-v]` matches.
+    { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["remote", "--no-pager", "-C", "--verbose"] },
     { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["ls-files", "--no-pager", "-C", "--cached", "--others", "--exclude-standard", "--full-name"] },
     { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["blame", "--no-pager", "-C", "-L", "-w", "-e", "--porcelain"] },
     { command = ["git", "**"],    verdict = "auto_approved", only_arguments = ["rev-parse", "--no-pager", "-C", "--show-toplevel", "--git-dir", "--abbrev-ref", "--short", "--verify", "--is-inside-work-tree"] },
@@ -71,7 +75,7 @@ rules = [
     { command = ["sed", "**"],    verdict = "auto_approved", only_arguments = ["-n", "-e", "-E", "-s"], allowed_scripts = ['\d+(,\d+)?p', '\$p', '/[^/]+/p', '/[^/]+/,/[^/]+/p'] },
 
     # grep options may follow the pattern (GNU and BSD/macOS grep permute).
-    { command = ["grep", "**"],   verdict = "auto_approved", only_arguments = ["-n", "-i", "-e", "-F", "-E", "-r", "-v", "-A", "-B", "-l", "-c", "-o", "-H", "-m", "--include", "--exclude", "--exclude-dir"] },
+    { command = ["grep", "**"],   verdict = "auto_approved", only_arguments = ["-n", "-i", "-e", "-F", "-E", "-r", "-R", "-I", "-L", "-v", "-A", "-B", "-l", "-c", "-o", "-H", "-m", "--include", "--exclude", "--exclude-dir"] },
 
     # First-argument head -N (ASCII digits only) is covered by -n below.
     { command = ["head"],         verdict = "auto_approved" },
@@ -103,6 +107,7 @@ rules = [
     { command = ["shasum", "**"],  verdict = "auto_approved", only_arguments = ["-a", "-b", "-t", "-c"] },
     { command = ["du", "**"],      verdict = "auto_approved", only_arguments = ["-h", "-k", "-s", "-a", "-c", "-d"] },
     { command = ["df", "**"],      verdict = "auto_approved", only_arguments = ["-h", "-k", "-a", "-i"] },
+    { command = ["stat", "**"],    verdict = "auto_approved", only_arguments = ["-f", "-c", "--format", "-L", "-F", "-x", "-l", "-r"] },
     { command = ["file", "**"],    verdict = "auto_approved", only_arguments = ["-b", "-L", "--mime-type"] },
 
     # commands that may have side-effects, but we deem them harmless

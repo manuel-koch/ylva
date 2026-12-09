@@ -1646,6 +1646,8 @@ grammar. The roster is:
   - `git diff`
   - `git show`
   - `git ls-files`
+  - `git ls-tree`
+  - `git remote`
   - `git blame`
   - `git rev-parse`
   - `git grep`
@@ -1663,6 +1665,7 @@ grammar. The roster is:
 - `set`
 - `shasum`
 - `sort`
+- `stat`
 - `strings`
 - `tail`
 - `uniq`
@@ -1741,16 +1744,18 @@ it, whatever the patterns say. Patterns can only narrow the floor; invalid or em
 loading. `printf` accepts only `--` as option; `printf -v var` (assigns shell state) is incomplete.
 `cd` accepts one literal operand, optionally after `--`; bare `cd` (`$HOME`) and `cd -` (`$OLDPWD`)
 are incomplete. Every bash call is a new shell, so with a `cd` rule `cd dir; cmd` is equivalent to
-`cmd dir/...`. Git `ls-files`, `blame`, `rev-parse` and `grep` have scoped option tables. Options
-that read files or run programs (`ls-files -x/-X`, `blame --contents/-S/ --ignore-revs-file`,
-`rev-parse --parseopt`, `grep -O/-f`) are unrecognized. `git stash` requires a nested `list` or
-`show` (identities `stash` and `list`/ `show`); bare `git stash` (a push) and other nested commands
-are incomplete. `git check-ignore` recognizes `-v`/`--verbose` and requires at least one explicit
-path, optionally after `--`; quoted paths remain operands. Other reporting/input modes, including
-`--stdin`, `--no-index`, `-q`, `-z`, and `-n`, are outside this initial subset. Invalid selectors,
-unsupported grammars, misplaced fields and malformed conditions fail loading, including in TOML/YAML
-agent-type files. Direct policy construction also returns an error rather than dropping invalid
-rules.
+`cmd dir/...`. Git `ls-files`, `ls-tree`, `blame`, `rev-parse` and `grep` have scoped option tables.
+`git remote` accepts only `-v`/`--verbose` and no operands, so `add`, `remove`, `show`, `update`
+etc. are incomplete. `stat` treats `-f` as value-taking (BSD format; GNU filesystem mode only gets
+stricter). Options that read files or run programs (`ls-files -x/-X`,
+`blame --contents/-S/ --ignore-revs-file`, `rev-parse --parseopt`, `grep -O/-f`) are unrecognized.
+`git stash` requires a nested `list` or `show` (identities `stash` and `list`/ `show`); bare
+`git stash` (a push) and other nested commands are incomplete. `git check-ignore` recognizes
+`-v`/`--verbose` and requires at least one explicit path, optionally after `--`; quoted paths remain
+operands. Other reporting/input modes, including `--stdin`, `--no-index`, `-q`, `-z`, and `-n`, are
+outside this initial subset. Invalid selectors, unsupported grammars, misplaced fields and malformed
+conditions fail loading, including in TOML/YAML agent-type files. Direct policy construction also
+returns an error rather than dropping invalid rules.
 
 Incomplete parsing does not itself approve, deny, or request approval. It
 prevents an `only_arguments` rule from matching. `with_arguments` can still

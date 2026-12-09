@@ -171,6 +171,7 @@ fn grammar_for(name: &str) -> Option<Grammar> {
         "du" => options_grammar(tables::DU, false),
         "df" => options_grammar(tables::DF, false),
         "file" => options_grammar(tables::FILE, false),
+        "stat" => options_grammar(tables::STAT, false),
         _ => return None,
     })
 }
