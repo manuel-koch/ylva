@@ -1091,7 +1091,15 @@ cover it; each message travels in-process and never cancels running work.
 - `get_subagent_status` (parent): reports each direct subagent's `run_id`, label,
   state (`queued`, `running`, `waiting_for_reply`, `finished`, `failed`,
   `cancelled`), turn and tool-call counts, runtime in seconds and last activity.
-  Pass `run_id` for one subagent. It is approved like `spawn_subagent`.
+  Pass `run_id` for one subagent. It is approved like `spawn_subagent`. A parent's first
+  schema-valid, approved call runs immediately; subsequent approved calls are paced at least
+  five seconds apart. Targeted and list calls share this interval, including calls with a
+  malformed or unknown ID and calls returning an empty list. Denied and schema-invalid calls
+  do not consume the interval. When necessary, a call waits asynchronously and takes a
+  fresh snapshot after the delay; the wait is cancellable and subagent completion remains
+  responsive. Stopping cancels a pending call without resetting the interval; clearing the
+  conversation resets it. Pacing reduces polling rather than eliminating it; completion
+  notices still arrive automatically.
 - `steer_subagent` (parent): sends `message` to the running direct subagent `run_id`. The
   subagent receives it at its next safe point, as a labelled notice after the
   current tool result. A target that has ended is reported with its terminal state.

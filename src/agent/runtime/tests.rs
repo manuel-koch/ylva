@@ -296,6 +296,7 @@ fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
             system_prompt: None,
             own_run_id: None,
             subagent_manager: None,
+            status_pacing: Default::default(),
             max_tool_iterations: DEFAULT_MAX_TOOL_USE_ITERATIONS,
             batch_cap: MAX_EXECUTED_TOOL_CALLS_PER_BATCH,
             agent_type: None,
@@ -1765,6 +1766,248 @@ async fn resolve_subagent_call(
         .collect();
     assert_eq!(outcomes.len(), 1, "exactly one outcome per tool call");
     (call_id, outcomes.into_iter().next().unwrap())
+}
+
+#[test]
+fn child_completion_waits_for_last_running_tool_result() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let (mut manager, _) = manager_capturing_children(None);
+        let call_id = Uuid::new_v4();
+        let run_id = manager
+            .spawn(
+                "task".into(),
+                None,
+                "default".into(),
+                "child".into(),
+                call_id,
+            )
+            .run_id();
+        state.subagent_manager = Some(manager);
+        state.mode = AgentMode::ToolPending;
+        let tool_id = Uuid::new_v4();
+        state.context.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            vec![crate::agent::ToolCallRequest {
+                id: tool_id,
+                name: "read".into(),
+                arguments: serde_json::json!({}),
+                persisted_title_arguments: vec![],
+            }],
+        );
+        state.current_tool_cancel = Some(CancellationToken::new());
+        state
+            .handle_subagent_finish(crate::subagent_manager::FinishResult {
+                run_id,
+                call_id,
+                origin: crate::subagent_manager::FinishResultOrigin::Runtime,
+                status: "success".into(),
+                result: Some("completed child".into()),
+                error: None,
+                sources: vec![],
+                run_duration: None,
+            })
+            .await;
+        assert!(!state.context.messages().iter().any(|message| matches!(message, Message::User { content, .. } if content.contains("completed child"))));
+        state.context.push_tool_error(
+            tool_id,
+            "read".into(),
+            "done".into(),
+            None,
+            false,
+            Duration::ZERO,
+            false,
+            vec![],
+        );
+        state.context.flush_deferred_harness_notices(
+            &state.registry.schemas(),
+            state.engine.effective_context_length(),
+        );
+        let messages = state.context.messages();
+        let outcome = messages
+            .iter()
+            .position(|message| matches!(message, Message::ToolError { id, .. } if *id == tool_id))
+            .unwrap();
+        let notice = messages.iter().position(|message| matches!(message, Message::User { content, .. } if content.contains("completed child"))).unwrap();
+        assert!(outcome < notice);
+    });
+}
+
+#[test]
+fn status_pacing_includes_approved_invalid_ids_and_resets_on_clear() {
+    crate::test_support::run_locked_paused(async {
+        let (mut state, _updates) = run_state();
+        let (manager, _) = manager_capturing_children(None);
+        state.subagent_manager = Some(manager);
+        let tool = tools::get_subagent_status::GetSubagentStatusTool::new(true);
+        let first = PendingTool::new(
+            tool.create_call(Uuid::new_v4(), serde_json::json!({"run_id":"not-a-uuid"})),
+        );
+        assert!(
+            !state
+                .status_pacing
+                .start(
+                    first,
+                    &mut state.subagent_manager,
+                    &mut state.context,
+                    &state.ui_tx,
+                    None
+                )
+                .await
+        );
+        assert!(
+            matches!(state.context.messages().last(), Some(Message::ToolError { error, .. }) if error.contains("not a valid UUID"))
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let second = PendingTool::new(tool.create_call(Uuid::new_v4(), serde_json::json!({})));
+        assert!(
+            state
+                .status_pacing
+                .start(
+                    second,
+                    &mut state.subagent_manager,
+                    &mut state.context,
+                    &state.ui_tx,
+                    None
+                )
+                .await
+        );
+        assert_eq!(
+            state.status_pacing.deadline().unwrap() - tokio::time::Instant::now(),
+            Duration::from_secs(3)
+        );
+        state.handle_command(Some(AgentCommand::ClearContext)).await;
+        let third = PendingTool::new(tool.create_call(Uuid::new_v4(), serde_json::json!({})));
+        assert!(
+            !state
+                .status_pacing
+                .start(
+                    third,
+                    &mut state.subagent_manager,
+                    &mut state.context,
+                    &state.ui_tx,
+                    None
+                )
+                .await
+        );
+        assert!(
+            matches!(state.context.messages().last(), Some(Message::ToolResult { value }) if value.result.contains("subagents"))
+        );
+    });
+}
+
+#[test]
+fn status_pacing_cancel_keeps_interval_and_leaves_no_stale_timer() {
+    crate::test_support::run_locked_paused(async {
+        let (mut state, _updates) = run_state();
+        let (manager, _) = manager_capturing_children(None);
+        state.subagent_manager = Some(manager);
+        let tool = tools::get_subagent_status::GetSubagentStatusTool::new(true);
+        macro_rules! start {
+            () => {{
+                let call =
+                    PendingTool::new(tool.create_call(Uuid::new_v4(), serde_json::json!({})));
+                state
+                    .status_pacing
+                    .start(
+                        call,
+                        &mut state.subagent_manager,
+                        &mut state.context,
+                        &state.ui_tx,
+                        None,
+                    )
+                    .await
+            }};
+        }
+        assert!(!start!());
+        assert!(start!());
+        let deadline = state.status_pacing.deadline().unwrap();
+        state
+            .status_pacing
+            .cancel(&mut state.context, &state.ui_tx, None)
+            .await;
+        assert!(!state.status_pacing.is_waiting());
+        assert!(state.status_pacing.deadline().is_none());
+        assert!(
+            matches!(state.context.messages().last(), Some(Message::ToolError { error, .. }) if error.contains("cancelled"))
+        );
+        assert!(start!(), "a cancelled wait must not reset the interval");
+        assert_eq!(state.status_pacing.deadline(), Some(deadline));
+        state
+            .status_pacing
+            .cancel(&mut state.context, &state.ui_tx, None)
+            .await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(!start!());
+    });
+}
+
+#[test]
+fn stop_defers_notices_until_the_cancelled_running_tool_reports() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let (mut manager, _) = manager_capturing_children(None);
+        let call_id = Uuid::new_v4();
+        let run_id = manager
+            .spawn(
+                "task".into(),
+                None,
+                "default".into(),
+                "child".into(),
+                call_id,
+            )
+            .run_id();
+        state.subagent_manager = Some(manager);
+        state.mode = AgentMode::ToolPending;
+        let tool_id = Uuid::new_v4();
+        state.context.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            vec![crate::agent::ToolCallRequest {
+                id: tool_id,
+                name: "read".into(),
+                arguments: serde_json::json!({}),
+                persisted_title_arguments: vec![],
+            }],
+        );
+        state.current_tool_cancel = Some(CancellationToken::new());
+        state
+            .handle_subagent_finish(crate::subagent_manager::FinishResult {
+                run_id,
+                call_id,
+                origin: crate::subagent_manager::FinishResultOrigin::Runtime,
+                status: "success".into(),
+                result: Some("completed child".into()),
+                error: None,
+                sources: vec![],
+                run_duration: None,
+            })
+            .await;
+        state
+            .handle_command(Some(AgentCommand::Stop {
+                reason: String::new(),
+            }))
+            .await;
+        let has_notice = |state: &RunState| {
+            state.context.messages().iter().any(|message| matches!(message, Message::User { content, .. } if content.contains("completed child")))
+        };
+        assert!(
+            !has_notice(&state),
+            "the running tool still owes its result"
+        );
+        let generation = state.generation;
+        state
+            .handle_agent_event(
+                generation,
+                AgentEvent::ToolKilled {
+                    id: tool_id,
+                    name: "read".into(),
+                },
+            )
+            .await;
+        assert!(has_notice(&state));
+    });
 }
 
 #[test]

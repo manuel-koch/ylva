@@ -32,6 +32,7 @@ struct RunState {
     system_prompt: Option<SystemPromptOrigins>,
     own_run_id: Option<Uuid>,
     subagent_manager: Option<crate::subagent_manager::SubagentManager>,
+    status_pacing: tool_queue::subagent_tools::StatusPacing,
     max_tool_iterations: usize,
     batch_cap: usize,
     agent_type: Option<String>,
@@ -121,6 +122,7 @@ impl RunState {
             && self.pending_tools.is_empty()
             && self.current_cancel.is_none()
             && self.current_tool_cancel.is_none()
+            && !self.status_pacing.is_waiting()
             && self.cancelled_run_ids.is_empty()
             && self
                 .subagent_manager
@@ -192,6 +194,7 @@ impl RunState {
             &mut self.pending_steers,
             &mut self.pending_model_changes,
             &mut self.subagent_manager,
+            &mut self.status_pacing,
             &mut self.spawn_content_sections,
             self.own_run_id,
             &mut self.pending_subagent_finish_reprompt,
@@ -409,6 +412,7 @@ impl AgentLoop {
                 system_prompt,
                 own_run_id,
                 subagent_manager,
+                status_pacing: Default::default(),
                 max_tool_iterations,
                 batch_cap,
                 agent_type,
@@ -514,7 +518,6 @@ impl AgentLoop {
                 }
                 }
                 Some(message) = recv_subagent_message(&mut subagent_message_rx) => { state.handle_subagent_message(message).instrument(session_span.clone()).await; }
-                Some(update) = recv_subagent_ui(&mut subagent_ui_rx) => { state.forward_subagent_update(update).instrument(session_span.clone()).await; }
                 _ = cancelled_or_pending(&state.parent_cancel) => {
                                             // The parent cancelled this subagent (e.g. it stopped
                                             // or was torn down). Abort whatever is in flight and
@@ -596,6 +599,21 @@ impl AgentLoop {
                 LoopControl::CheckCompletion => {}
                 }
                 }
+                _ = async {
+                    match state.status_pacing.deadline() {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                }, if state.status_pacing.is_waiting() => {
+                    state.status_pacing.finish(
+                        &mut state.subagent_manager,
+                        &mut state.context,
+                        &state.ui_tx,
+                        state.own_run_id,
+                    ).instrument(session_span.clone()).await;
+                    state.advance_tool_queue(true).await;
+                }
+                Some(update) = recv_subagent_ui(&mut subagent_ui_rx) => { state.forward_subagent_update(update).instrument(session_span.clone()).await; }
                 }
 
                 // A `Role::Subagent` loop has nobody left to drive it once it

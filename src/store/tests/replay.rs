@@ -563,6 +563,306 @@ async fn compaction_events_carry_the_transcript_relative_boundary_for_replay() {
 }
 
 #[tokio::test]
+async fn resumed_interrupted_batch_compaction_marker_precedes_the_retained_turn() {
+    use crate::agent::{compaction::CompactionSnapshot, Context};
+    use crate::tui_reducer_state::{AppState, ChatEntry};
+
+    let directory = tempfile::tempdir().expect("directory");
+    let store = Store::create(
+        &directory.path().join("chats"),
+        directory.path(),
+        Uuid::new_v4(),
+        "mock",
+        "model",
+        None,
+    )
+    .expect("store");
+    let completed = Uuid::new_v4();
+    let interrupted = Uuid::new_v4();
+    store.record_message(&user_message("first task"));
+    store.record_message(&Message::Assistant {
+        content: String::new(),
+        status: AssistantStatus::Complete,
+        tool_calls: [completed, interrupted]
+            .into_iter()
+            .map(|id| ToolCallRequest {
+                id,
+                name: "read".into(),
+                arguments: serde_json::Value::Null,
+                persisted_title_arguments: vec![],
+            })
+            .collect(),
+    });
+    store.record_message(&Message::User {
+        content: crate::prompt::format_prompt_block(
+            crate::prompt::PromptBlockKind::HarnessNotice,
+            "Harness notice; not from the user.\ncompleted subagent",
+        ),
+        kind: UserMessageKind::ImplicitToolNote,
+    });
+    store.record_message(&Message::ToolError {
+        id: completed,
+        name: "read".into(),
+        error: "completed".into(),
+        display_error: None,
+        duration: std::time::Duration::ZERO,
+        duration_measured: false,
+        content_sections: vec![],
+    });
+    store.flush().await;
+
+    let mut resumed = Context::new();
+    resumed.set_store(store.clone());
+    let early_boundary = resumed.messages().len();
+    resumed.push_user("second task".into());
+    resumed.record_compaction(early_boundary, "first summary", None);
+    assert!(resumed.set_compaction(CompactionSnapshot {
+        boundary: early_boundary,
+        summary: "first summary".into(),
+    }));
+    store.flush().await;
+    let early_state = Store::read_session_state(store.path()).expect("first snapshot");
+    assert_eq!(early_state.compaction_transcript_boundary, Some(5));
+    assert_eq!(early_state.replay_compaction_boundary(), Some(4));
+    resumed.push_assistant("second answer".into(), AssistantStatus::Complete);
+    let boundary = resumed.messages().len();
+    resumed.push_user("retained task".into());
+    resumed.record_compaction(boundary, "summary", None);
+    assert!(resumed.set_compaction(CompactionSnapshot {
+        boundary,
+        summary: "summary".into(),
+    }));
+    store.flush().await;
+    let before = std::fs::read(store.path()).expect("transcript");
+    let state = Store::read_session_state(store.path()).expect("replay");
+    assert_eq!(state.compaction_transcript_boundary, Some(7));
+    assert_eq!(state.replay_compaction_boundary(), Some(6));
+    assert_eq!(state.messages.len(), 7);
+    let mut tui = AppState::new();
+    tui.replay_messages(
+        &state.messages,
+        &[],
+        state.replay_compaction_boundary(),
+        &state.model_changes,
+    );
+    let marker = tui
+        .chat_entries
+        .iter()
+        .position(|entry| matches!(entry, ChatEntry::CompactionMarker { .. }))
+        .expect("compaction marker");
+    assert!(matches!(
+        tui.chat_entries.get(marker + 1),
+        Some(ChatEntry::UserMessage { text, .. }) if text == "retained task"
+    ));
+    assert_eq!(std::fs::read(store.path()).expect("transcript"), before);
+    let mut again = Context::new();
+    again.set_store(store.clone());
+    assert_eq!(
+        again.compaction().expect("summary restored").boundary,
+        boundary
+    );
+    assert_eq!(again.model_messages(), resumed.model_messages());
+}
+
+#[test]
+fn replay_boundary_survives_repeated_interruptions_notices_and_projections() {
+    use crate::agent::{compaction::CompactionSnapshot, Context};
+
+    crate::test_support::run_locked(async {
+        let directory = tempfile::tempdir().expect("directory");
+        let store = Store::create(
+            &directory.path().join("chats"),
+            directory.path(),
+            Uuid::new_v4(),
+            "mock",
+            "model",
+            None,
+        )
+        .expect("store");
+        let mut first = Context::new();
+        first.set_store(store.clone());
+        let spawn_call = Uuid::new_v4();
+        first.push_user("initial task".into());
+        first.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            vec![ToolCallRequest {
+                id: spawn_call,
+                name: "spawn_subagent".into(),
+                arguments: serde_json::Value::Null,
+                persisted_title_arguments: vec![],
+            }],
+        );
+        for text in ["first notice", "second notice"] {
+            store.record_message(&Message::User {
+                content: crate::prompt::format_prompt_block(
+                    crate::prompt::PromptBlockKind::HarnessNotice,
+                    &format!("Harness notice; not from the user.\n{text}"),
+                ),
+                kind: UserMessageKind::ImplicitToolNote,
+            });
+        }
+        store.flush().await;
+        let first_bytes = std::fs::read(store.path()).expect("first transcript");
+
+        let mut second = Context::new();
+        second.set_store(store.clone());
+        assert!(second.messages().iter().any(|message| matches!(
+            message,
+            Message::ToolError { id, error, .. }
+                if *id == spawn_call && error.contains("may have started")
+        )));
+        assert_eq!(std::fs::read(store.path()).unwrap(), first_bytes);
+        second.push_user("second task".into());
+        second.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            vec![ToolCallRequest {
+                id: Uuid::new_v4(),
+                name: "read".into(),
+                arguments: serde_json::Value::Null,
+                persisted_title_arguments: vec![],
+            }],
+        );
+        store.record_message(&Message::User {
+            content: crate::prompt::format_prompt_block(
+                crate::prompt::PromptBlockKind::HarnessNotice,
+                "Harness notice; not from the user.\nthird notice",
+            ),
+            kind: UserMessageKind::ImplicitToolNote,
+        });
+        store.flush().await;
+        let second_bytes = std::fs::read(store.path()).expect("second transcript");
+
+        let mut third = Context::new();
+        third.set_store(store.clone());
+        assert_eq!(std::fs::read(store.path()).unwrap(), second_bytes);
+        third.push_user("third task".into());
+        third.push_async_harness_notice("full projected notice".into());
+        let boundary = third.messages().len();
+        third.push_user("retained task".into());
+        third.record_compaction(boundary, "summary", None);
+        assert!(third.set_compaction(CompactionSnapshot {
+            boundary,
+            summary: "summary".into(),
+        }));
+        store.record_model_projection(crate::agent::compaction::ModelProjectionSnapshot {
+            projection_revision: 1,
+            transcript_start: 11,
+            message_overrides: vec![],
+            summary_override: None,
+            handoff: None,
+            anchor: None,
+        });
+        store.flush().await;
+        let final_bytes = std::fs::read(store.path()).expect("final transcript");
+        let state = Store::read_session_state(store.path()).expect("state");
+        assert_eq!(state.compaction_transcript_boundary, Some(11));
+        assert_eq!(state.replay_compaction_boundary(), Some(9));
+        assert!(
+            matches!(&state.messages[9], Message::User { content, .. } if content == "retained task")
+        );
+        assert!(state.model_projection.is_some());
+        assert_eq!(std::fs::read(store.path()).unwrap(), final_bytes);
+        let mut final_context = Context::new();
+        final_context.set_store(store.clone());
+        assert_eq!(final_context.compaction().unwrap().boundary, boundary);
+        assert_eq!(final_context.model_messages(), third.model_messages());
+        assert_eq!(std::fs::read(store.path()).unwrap(), final_bytes);
+    });
+}
+
+#[tokio::test]
+async fn replay_boundary_is_not_shifted_by_a_batch_interrupted_after_the_snapshot() {
+    use crate::agent::{compaction::CompactionSnapshot, Context};
+
+    let directory = tempfile::tempdir().expect("directory");
+    let store = Store::create(
+        &directory.path().join("chats"),
+        directory.path(),
+        Uuid::new_v4(),
+        "mock",
+        "model",
+        None,
+    )
+    .expect("store");
+    let mut context = Context::new();
+    context.set_store(store.clone());
+    context.push_user("first task".into());
+    context.push_assistant("first answer".into(), AssistantStatus::Complete);
+    let boundary = context.messages().len();
+    context.push_user("retained task".into());
+    context.record_compaction(boundary, "first summary", None);
+    assert!(context.set_compaction(CompactionSnapshot {
+        boundary,
+        summary: "first summary".into(),
+    }));
+    context.push_assistant_tool_call(
+        String::new(),
+        AssistantStatus::Complete,
+        vec![ToolCallRequest {
+            id: Uuid::new_v4(),
+            name: "read".into(),
+            arguments: serde_json::Value::Null,
+            persisted_title_arguments: vec![],
+        }],
+    );
+    store.flush().await;
+    let state = Store::read_session_state(store.path()).expect("state");
+    assert_eq!(state.compaction_transcript_boundary, Some(2));
+    assert_eq!(state.replay_compaction_boundary(), Some(2));
+    assert!(
+        matches!(&state.messages[2], Message::User { content, .. } if content == "retained task")
+    );
+}
+
+#[tokio::test]
+async fn replay_boundary_handles_legacy_empty_and_hidden_tails() {
+    let directory = tempfile::tempdir().expect("directory");
+    let store = Store::create(
+        &directory.path().join("chats"),
+        directory.path(),
+        Uuid::new_v4(),
+        "mock",
+        "model",
+        None,
+    )
+    .expect("store");
+    store.record_message(&user_message("task"));
+    store.record_message(&Message::User {
+        content: "hidden note".into(),
+        kind: UserMessageKind::ImplicitToolNote,
+    });
+    store.record_compaction(&CompactionRecord {
+        boundary: 2,
+        transcript_boundary: Some(1),
+        summary: "task".into(),
+        effect: None,
+    });
+    store.flush().await;
+    let state = Store::read_session_state(store.path()).expect("state");
+    assert_eq!(state.replay_compaction_boundary(), Some(2));
+    store.record_compaction(&CompactionRecord {
+        boundary: 3,
+        transcript_boundary: Some(2),
+        summary: "whole transcript".into(),
+        effect: None,
+    });
+    store.flush().await;
+    let state = Store::read_session_state(store.path()).expect("state");
+    assert_eq!(state.replay_compaction_boundary(), Some(2));
+    store.record_compaction(&CompactionRecord {
+        boundary: 4,
+        transcript_boundary: None,
+        summary: "legacy".into(),
+        effect: None,
+    });
+    store.flush().await;
+    let state = Store::read_session_state(store.path()).expect("state");
+    assert_eq!(state.replay_compaction_boundary(), None);
+}
+
+#[tokio::test]
 async fn compaction_events_round_trip_and_the_latest_snapshot_wins() {
     use crate::agent::compaction::CompactionSnapshot;
 

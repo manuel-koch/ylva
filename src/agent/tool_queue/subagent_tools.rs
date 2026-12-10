@@ -15,6 +15,149 @@
 use super::*;
 use crate::subagent_manager::SubagentState;
 
+/// Minimum time between two approved `get_subagent_status` snapshots of one
+/// parent conversation, regardless of which subagent each call targets.
+const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The calling conversation owns this gate, shared by every status target.
+#[derive(Default)]
+pub(in crate::agent) struct StatusPacing {
+    last_snapshot: Option<tokio::time::Instant>,
+    pending: Option<DelayedStatus>,
+}
+
+struct DelayedStatus {
+    call: PendingTool,
+    deadline: tokio::time::Instant,
+    started_at: std::time::Instant,
+}
+
+impl StatusPacing {
+    pub(in crate::agent) fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.pending.as_ref().map(|pending| pending.deadline)
+    }
+
+    pub(in crate::agent) fn is_waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(in crate::agent) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(in crate::agent) async fn start(
+        &mut self,
+        pending: PendingTool,
+        subagent_manager: &mut Option<crate::subagent_manager::SubagentManager>,
+        context: &mut Context,
+        ui_tx: &mpsc::Sender<UiUpdate>,
+        own_run_id: Option<Uuid>,
+    ) -> bool {
+        let now = tokio::time::Instant::now();
+        if let Some(deadline) = self
+            .last_snapshot
+            .map(|last| last + STATUS_INTERVAL)
+            .filter(|deadline| *deadline > now)
+        {
+            let started_at = std::time::Instant::now();
+            send_subagent_tool_start(&pending, ui_tx, own_run_id).await;
+            self.pending = Some(DelayedStatus {
+                call: pending,
+                deadline,
+                started_at,
+            });
+            true
+        } else {
+            send_subagent_tool_start(&pending, ui_tx, own_run_id).await;
+            resolve_started_subagent_tool(
+                pending,
+                subagent_manager,
+                context,
+                ui_tx,
+                own_run_id,
+                std::time::Instant::now(),
+                Some(&mut self.last_snapshot),
+            )
+            .await;
+            false
+        }
+    }
+
+    pub(in crate::agent) async fn finish(
+        &mut self,
+        subagent_manager: &mut Option<crate::subagent_manager::SubagentManager>,
+        context: &mut Context,
+        ui_tx: &mpsc::Sender<UiUpdate>,
+        own_run_id: Option<Uuid>,
+    ) {
+        if let Some(pending) = self.pending.take() {
+            resolve_started_subagent_tool(
+                pending.call,
+                subagent_manager,
+                context,
+                ui_tx,
+                own_run_id,
+                pending.started_at,
+                Some(&mut self.last_snapshot),
+            )
+            .await;
+        }
+    }
+
+    pub(in crate::agent) async fn cancel(
+        &mut self,
+        context: &mut Context,
+        ui_tx: &mpsc::Sender<UiUpdate>,
+        own_run_id: Option<Uuid>,
+    ) {
+        if let Some(pending) = self.pending.take() {
+            let id = pending.call.call.id();
+            let name = pending.call.call.name().to_string();
+            let sections = pending.call.call.pending_content_sections();
+            let duration = pending.started_at.elapsed();
+            let error = format!("Tool '{name}' was cancelled by the user");
+            crate::run_report::record_tool_call(&name, crate::run_report::ToolCallOutcome::Failed);
+            context.push_tool_error(
+                id,
+                name,
+                error.clone(),
+                None,
+                false,
+                duration,
+                true,
+                sections.clone(),
+            );
+            let _ = ui_tx
+                .send(UiUpdate::ToolError {
+                    id,
+                    error,
+                    duration,
+                    duration_available: true,
+                    content_sections: sections,
+                    run_id: own_run_id,
+                })
+                .await;
+        }
+    }
+}
+
+async fn send_subagent_tool_start(
+    pending: &PendingTool,
+    ui_tx: &mpsc::Sender<UiUpdate>,
+    own_run_id: Option<Uuid>,
+) {
+    let _ = ui_tx
+        .send(UiUpdate::ToolStart {
+            name: pending.call.name().to_string(),
+            id: pending.call.id(),
+            arguments: pending.call.arguments().clone(),
+            content_sections: pending.call.pending_content_sections(),
+            title_arguments: pending.call.title_arguments(),
+            run_id: own_run_id,
+        })
+        .await;
+}
+
 /// Resolve an approved `get_subagent_status` call or `steer_subagent` call
 /// immediately against `subagent_manager`. Like `spawn_subagent`, these never
 /// run their own `ToolCall::run` because they need the manager.
@@ -25,21 +168,32 @@ pub(in crate::agent) async fn resolve_subagent_tool(
     ui_tx: &mpsc::Sender<UiUpdate>,
     own_run_id: Option<Uuid>,
 ) {
+    send_subagent_tool_start(&pending, ui_tx, own_run_id).await;
+    resolve_started_subagent_tool(
+        pending,
+        subagent_manager,
+        context,
+        ui_tx,
+        own_run_id,
+        std::time::Instant::now(),
+        None,
+    )
+    .await;
+}
+
+async fn resolve_started_subagent_tool(
+    pending: PendingTool,
+    subagent_manager: &mut Option<crate::subagent_manager::SubagentManager>,
+    context: &mut Context,
+    ui_tx: &mpsc::Sender<UiUpdate>,
+    own_run_id: Option<Uuid>,
+    started_at: std::time::Instant,
+    last_snapshot: Option<&mut Option<tokio::time::Instant>>,
+) {
     let call_id = pending.call.id();
     let name = pending.call.name().to_string();
     let arguments = pending.call.arguments().clone();
     let content_sections = pending.call.pending_content_sections();
-    let _ = ui_tx
-        .send(UiUpdate::ToolStart {
-            name: name.clone(),
-            id: call_id,
-            arguments: arguments.clone(),
-            content_sections: content_sections.clone(),
-            title_arguments: pending.call.title_arguments(),
-            run_id: own_run_id,
-        })
-        .await;
-    let started_at = std::time::Instant::now();
     let outcome = match subagent_manager.as_ref() {
         None => Err(format!(
             "{name} is unavailable: this agent has no subagents"
@@ -52,6 +206,9 @@ pub(in crate::agent) async fn resolve_subagent_tool(
             &manager.child_progress_reports(),
         ),
     };
+    if let Some(last_snapshot) = last_snapshot {
+        *last_snapshot = Some(tokio::time::Instant::now());
+    }
     let duration = started_at.elapsed();
     match outcome {
         Ok(result) => {

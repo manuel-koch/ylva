@@ -445,6 +445,10 @@ impl RunState {
                 tracing::info!(%id, "tool killed; agent returning to idle");
                 self.current_tool_cancel = None;
                 self.pending_tools.clear();
+                self.context.flush_deferred_harness_notices(
+                    &self.registry.schemas(),
+                    self.engine.effective_context_length(),
+                );
                 let _ = self
                     .ui_tx
                     .send(UiUpdate::ToolKilled {

@@ -14,6 +14,700 @@
 
 use super::*;
 
+struct StatusPacingScenario {
+    agent: AgentLoop,
+    ui_rx: mpsc::Receiver<UiUpdate>,
+    finish_tx: mpsc::UnboundedSender<ylva::subagent_manager::FinishResult>,
+    subagent_ui_tx: mpsc::UnboundedSender<UiUpdate>,
+    children: Vec<ylva::subagent_manager::SpawnRequest>,
+    provider: Arc<SequencedMockProvider>,
+}
+
+fn status_pacing_scenario(auto_approve: bool) -> StatusPacingScenario {
+    use ylva::subagent_manager::{SpawnFn, SpawnRequest, SubagentManager};
+
+    let (finish_tx, finish_rx) = mpsc::unbounded_channel();
+    let (subagent_ui_tx, subagent_ui_rx) = mpsc::unbounded_channel();
+    let children = Arc::new(Mutex::new(Vec::<SpawnRequest>::new()));
+    let recorded_children = Arc::clone(&children);
+    let spawn_fn: SpawnFn = Box::new(move |request, cancel, _ui_tx| {
+        recorded_children.lock().unwrap().push(request);
+        ylva::subagent_manager::SpawnOutcome {
+            command_sender: None,
+            handle: tokio::spawn(async move { cancel.cancelled().await }),
+        }
+    });
+    let mut manager = SubagentManager::new(subagent_ui_tx.clone(), spawn_fn, None);
+    for label in ["First child", "Second child"] {
+        manager.spawn(
+            "independent task".to_string(),
+            None,
+            "default".to_string(),
+            label.to_string(),
+            uuid::Uuid::new_v4(),
+        );
+    }
+    let children = children.lock().unwrap().clone();
+    let mut config = ToolRegistryConfig {
+        include_get_subagent_status: true,
+        ..ToolRegistryConfig::default()
+    };
+    if auto_approve {
+        config.auto_approve.insert(AutoApproveTool::Spawn);
+    }
+    let registry = Arc::new(default_registry(make_sandbox(), config).unwrap());
+    let provider = Arc::new(SequencedMockProvider::new(
+        vec![
+            vec![
+                call(
+                    "get_subagent_status",
+                    0,
+                    serde_json::json!({"run_id": children[0].run_id}),
+                ),
+                call(
+                    "get_subagent_status",
+                    1,
+                    serde_json::json!({"run_id": children[1].run_id}),
+                ),
+                call("get_subagent_status", 2, serde_json::json!({})),
+            ],
+            vec![MockEvent::Text("status received".to_string())],
+        ],
+        Duration::from_millis(1),
+    ));
+    let (agent, ui_rx) = AgentLoop::new(
+        Arc::new(EngineImpl::new(
+            provider.clone(),
+            common::test_engine_config(),
+        )),
+        registry,
+    );
+    StatusPacingScenario {
+        agent: agent.with_subagent_manager(manager, finish_rx, subagent_ui_rx),
+        ui_rx,
+        finish_tx,
+        subagent_ui_tx,
+        children,
+        provider,
+    }
+}
+
+// Unlike collect_until_advancing, this never lets the paused clock advance.
+// A finite scheduler budget makes missing events fail rather than hang.
+async fn collect_without_advancing<F>(
+    ui_rx: &mut mpsc::Receiver<UiUpdate>,
+    mut predicate: F,
+) -> Vec<UiUpdate>
+where
+    F: FnMut(&UiUpdate) -> bool,
+{
+    let mut updates = Vec::new();
+    for _ in 0..10_000 {
+        while let Ok(update) = ui_rx.try_recv() {
+            let done = predicate(&update);
+            updates.push(update);
+            if done {
+                return updates;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("expected update without advancing time; observed: {updates:?}");
+}
+
+async fn request_runtime_barrier(
+    agent: &AgentLoop,
+    ui_rx: &mut mpsc::Receiver<UiUpdate>,
+) -> Vec<UiUpdate> {
+    agent.send_command(AgentCommand::RequestStatus).await;
+    collect_without_advancing(ui_rx, |update| {
+        matches!(update, UiUpdate::StatusSnapshot(_))
+    })
+    .await
+}
+
+fn status_results(updates: &[UiUpdate]) -> Vec<(uuid::Uuid, Value)> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            UiUpdate::ToolDone {
+                id,
+                name,
+                result_section,
+                ..
+            } if name == "get_subagent_status" => {
+                Some((*id, serde_json::from_str(&result_section.content).unwrap()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_auto_approved_alternating_children_and_list() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        children,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first_updates = tokio::time::timeout(
+        Duration::from_secs(1),
+        collect_until_advancing(
+            &mut ui_rx,
+            Duration::from_millis(1),
+            |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+        ),
+    )
+    .await
+    .expect("the first status returns immediately, without a five-second delay");
+    let first = status_results(&first_updates);
+    assert_eq!(first.len(), 1, "the first status returns immediately");
+    assert_eq!(first[0].1["run_id"], children[0].run_id.to_string());
+    let first_snapshot = tokio::time::Instant::now();
+
+    let before_deadline = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&before_deadline).is_empty(),
+        "a different child and the list must share the same parent pacing: {before_deadline:?}"
+    );
+    tokio::time::advance(Duration::from_millis(4_999)).await;
+    let just_before = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&just_before).is_empty(),
+        "no snapshot before five seconds: {just_before:?}"
+    );
+
+    children[1].progress.record_tool_call("read");
+    tokio::time::advance(Duration::from_millis(2)).await;
+    let second_updates = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    let second = status_results(&second_updates);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].1["run_id"], children[1].run_id.to_string());
+    assert_eq!(
+        second[0].1["tool_call_count"], 1,
+        "status is captured after waiting"
+    );
+    assert!(tokio::time::Instant::now() >= first_snapshot + Duration::from_secs(5));
+
+    let before_list = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&before_list).is_empty(),
+        "the list must also wait: {before_list:?}"
+    );
+    tokio::time::advance(Duration::from_millis(5_001)).await;
+    let list_updates = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    let list = status_results(&list_updates);
+    let entries = list[0].1["subagents"].as_array().expect("status list");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["run_id"], children[0].run_id.to_string());
+    assert_eq!(entries[1]["run_id"], children[1].run_id.to_string());
+
+    let _ = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::AppendText(text) if text == "status received"),
+    )
+    .await;
+    drop(agent);
+    let context = handle.await.unwrap().unwrap();
+    let ids = [first[0].0, second[0].0, list[0].0];
+    for id in ids {
+        let count = context
+            .messages()
+            .iter()
+            .filter(|message| match message {
+                Message::ToolResult { value } => value.id == id,
+                Message::ToolError { id: error_id, .. } => *error_id == id,
+                _ => false,
+            })
+            .count();
+        assert_eq!(count, 1, "each status call has exactly one model result");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_is_independent_for_each_parent_loop() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first).len(), 1);
+    let first_parent_snapshot = tokio::time::Instant::now();
+
+    let StatusPacingScenario {
+        agent: mut other_agent,
+        ui_rx: mut other_ui_rx,
+        ..
+    } = status_pacing_scenario(true);
+    other_agent
+        .send_command(AgentCommand::Prompt("Check the other children".to_string()))
+        .await;
+    let other_handle = other_agent.run();
+    let other_first = tokio::time::timeout(
+        Duration::from_secs(1),
+        collect_until_advancing(&mut other_ui_rx, Duration::from_millis(1), |update| {
+            matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status")
+        }),
+    )
+    .await
+    .expect("another parent's first status must not wait on the first parent");
+    assert_eq!(status_results(&other_first).len(), 1);
+    assert!(tokio::time::Instant::now() < first_parent_snapshot + Duration::from_secs(5));
+    drop(ui_rx);
+    drop(agent);
+    drop(other_ui_rx);
+    drop(other_agent);
+    handle.await.unwrap().unwrap();
+    other_handle.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_human_approval_uses_same_five_second_interval() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        children,
+        ..
+    } = status_pacing_scenario(false);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let pending = collect_until_advancing(&mut ui_rx, Duration::from_millis(1), |update| {
+        matches!(update, UiUpdate::ToolPending { name, .. } if name == "get_subagent_status")
+    }).await;
+    let first_id = match pending.last().unwrap() {
+        UiUpdate::ToolPending { id, .. } => *id,
+        other => panic!("expected status approval: {other:?}"),
+    };
+    agent
+        .send_command(AgentCommand::ApproveTool { id: first_id })
+        .await;
+    let first_updates = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::ToolDone { id, .. } if *id == first_id),
+    )
+    .await;
+    assert_eq!(
+        status_results(&first_updates)[0].1["run_id"],
+        children[0].run_id.to_string()
+    );
+    let first_snapshot = tokio::time::Instant::now();
+    let pending_second = collect_without_advancing(&mut ui_rx, |update| {
+        matches!(update, UiUpdate::ToolPending { name, .. } if name == "get_subagent_status")
+    }).await;
+    let second_id = match pending_second.last().unwrap() {
+        UiUpdate::ToolPending { id, .. } => *id,
+        other => panic!("expected next status approval: {other:?}"),
+    };
+    agent
+        .send_command(AgentCommand::ApproveTool { id: second_id })
+        .await;
+    let waiting = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&waiting).is_empty(),
+        "approval must not bypass pacing: {waiting:?}"
+    );
+    tokio::time::advance(Duration::from_millis(4_999)).await;
+    assert!(status_results(&request_runtime_barrier(&agent, &mut ui_rx).await).is_empty());
+    children[1].progress.record_turn();
+    tokio::time::advance(Duration::from_millis(2)).await;
+    let second_updates = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::ToolDone { id, .. } if *id == second_id),
+    )
+    .await;
+    let second = status_results(&second_updates);
+    assert_eq!(
+        second[0].1["turn_count"], 1,
+        "approved call snapshots after waiting"
+    );
+    assert!(tokio::time::Instant::now() >= first_snapshot + Duration::from_secs(5));
+    drop(ui_rx);
+    drop(agent);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_processes_child_completion_and_preserves_batch_protocol() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        finish_tx,
+        children,
+        provider,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first_updates = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first_updates).len(), 1);
+    let first_snapshot = tokio::time::Instant::now();
+    finish_tx
+        .send(successful_subagent_finish(
+            children[1].run_id,
+            children[1].call_id,
+        ))
+        .unwrap();
+    let child_updates = collect_without_advancing(&mut ui_rx, |update| {
+        matches!(update, UiUpdate::SubagentDone { run_id, .. } if *run_id == children[1].run_id)
+    }).await;
+    assert!(
+        status_results(&child_updates).is_empty(),
+        "child completion must not release the status delay"
+    );
+    assert_eq!(
+        tokio::time::Instant::now(),
+        first_snapshot,
+        "child completion is serviced without waiting for the timer"
+    );
+
+    tokio::time::advance(Duration::from_millis(5_001)).await;
+    let second_updates = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    let second = status_results(&second_updates);
+    assert_eq!(second[0].1["run_id"], children[1].run_id.to_string());
+    assert_eq!(
+        second[0].1["state"], "finished",
+        "delayed snapshot includes the finished child"
+    );
+    tokio::time::advance(Duration::from_millis(5_001)).await;
+    let _ = collect_without_advancing(
+        &mut ui_rx,
+        |update| matches!(update, UiUpdate::AppendText(text) if text == "status received"),
+    )
+    .await;
+    let continuation = provider
+        .recorded
+        .lock()
+        .unwrap()
+        .get(1)
+        .expect("continuation after the batch")
+        .clone();
+    let batch_ids: Vec<_> = continuation
+        .iter()
+        .find_map(|message| match message {
+            Message::Assistant { tool_calls, .. } if tool_calls.len() == 3 => {
+                Some(tool_calls.iter().map(|call| call.id).collect())
+            }
+            _ => None,
+        })
+        .expect("the three status calls are present in the model request");
+    let mut result_positions = Vec::new();
+    for id in &batch_ids {
+        let positions: Vec<_> = continuation
+            .iter()
+            .enumerate()
+            .filter_map(|(index, message)| match message {
+                Message::ToolResult { value } if value.id == *id => Some(index),
+                Message::ToolError { id: error_id, .. } if error_id == id => Some(index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            positions.len(),
+            1,
+            "each call has exactly one model-visible outcome"
+        );
+        result_positions.push(positions[0]);
+    }
+    let notice = continuation.iter().position(|message| matches!(message,
+        Message::User { content, kind: UserMessageKind::ImplicitToolNote }
+            if content.contains("\"event\":\"subagent_completed\"") && content.contains(&children[1].run_id.to_string())
+    )).unwrap_or_else(|| panic!("the completed child reaches the model: {continuation:?}"));
+    assert!(
+        result_positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "results preserve call order"
+    );
+    assert!(
+        result_positions.iter().all(|index| *index < notice),
+        "completion notice must follow the entire tool-result batch: {continuation:?}"
+    );
+    drop(agent);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_clear_discards_the_delayed_result() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first).len(), 1);
+    let waiting = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&waiting).is_empty(),
+        "the next status must be waiting: {waiting:?}"
+    );
+    let clear_time = tokio::time::Instant::now();
+    agent.send_command(AgentCommand::ClearContext).await;
+    let cleared = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        clear_time,
+        "clear must not wait for the pacing timer"
+    );
+    assert!(status_results(&cleared).is_empty());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let later = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&later).is_empty(),
+        "the old status must not enter the new conversation: {later:?}"
+    );
+    drop(agent);
+    let context = handle.await.unwrap().unwrap();
+    assert!(!context.messages().iter().any(|message| matches!(message,
+        Message::ToolResult { value } if value.name == "get_subagent_status"
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_stop_cancels_wait_and_never_delivers_a_late_result() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first_updates = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first_updates).len(), 1);
+    let waiting = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&waiting).is_empty(),
+        "the next status must be waiting: {waiting:?}"
+    );
+    let stop_time = tokio::time::Instant::now();
+    agent
+        .send_command(AgentCommand::Stop {
+            reason: "stopped in test".to_string(),
+        })
+        .await;
+    let stopped =
+        collect_without_advancing(&mut ui_rx, |update| matches!(update, UiUpdate::AgentIdle)).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        stop_time,
+        "Stop must not wait for the pacing timer"
+    );
+    assert!(
+        status_results(&stopped).is_empty(),
+        "stopped status must not succeed"
+    );
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let later = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&later).is_empty(),
+        "no delayed result may arrive after Stop: {later:?}"
+    );
+    drop(agent);
+    let context = handle.await.unwrap().unwrap();
+    let calls = context
+        .messages()
+        .iter()
+        .find_map(|message| match message {
+            Message::Assistant { tool_calls, .. } if tool_calls.len() == 3 => Some(tool_calls),
+            _ => None,
+        })
+        .expect("status batch");
+    let last_outcome = context
+        .messages()
+        .iter()
+        .rposition(|message| match message {
+            Message::ToolResult { value } => calls.iter().any(|call| call.id == value.id),
+            Message::ToolError { id, .. } => calls.iter().any(|call| call.id == *id),
+            _ => false,
+        })
+        .expect("status outcomes");
+    let cancellation = context
+        .messages()
+        .iter()
+        .position(|message| {
+            matches!(message,
+                Message::User { content, kind: UserMessageKind::ImplicitToolNote }
+                    if content.contains("parent stop cancelled this subagent")
+            )
+        })
+        .expect("subagent cancellation notice");
+    assert!(
+        last_outcome < cancellation,
+        "stop notices must follow every batch result"
+    );
+    for call in calls {
+        let outcomes = context
+            .messages()
+            .iter()
+            .filter(|message| match message {
+                Message::ToolResult { value } => value.id == call.id,
+                Message::ToolError { id, .. } => *id == call.id,
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            outcomes, 1,
+            "each stopped or completed call has exactly one outcome"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_stop_queued_at_deadline_wins_over_the_timer() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first).len(), 1);
+    assert!(status_results(&request_runtime_barrier(&agent, &mut ui_rx).await).is_empty());
+    agent
+        .send_command(AgentCommand::Stop {
+            reason: String::new(),
+        })
+        .await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let stopped =
+        collect_without_advancing(&mut ui_rx, |update| matches!(update, UiUpdate::AgentIdle)).await;
+    assert!(
+        status_results(&stopped).is_empty(),
+        "queued Stop must win over the due timer: {stopped:?}"
+    );
+    drop(agent);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_clear_queued_at_deadline_wins_over_the_timer() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first).len(), 1);
+    assert!(status_results(&request_runtime_barrier(&agent, &mut ui_rx).await).is_empty());
+    agent.send_command(AgentCommand::ClearContext).await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let cleared = request_runtime_barrier(&agent, &mut ui_rx).await;
+    assert!(
+        status_results(&cleared).is_empty(),
+        "queued Clear must win over the due timer: {cleared:?}"
+    );
+    drop(agent);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_pacing_deadline_fires_despite_sustained_subagent_updates() {
+    let StatusPacingScenario {
+        mut agent,
+        mut ui_rx,
+        subagent_ui_tx,
+        ..
+    } = status_pacing_scenario(true);
+    agent
+        .send_command(AgentCommand::Prompt("Check the children".to_string()))
+        .await;
+    let handle = agent.run();
+    let first = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(1),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    assert_eq!(status_results(&first).len(), 1);
+    let flood = tokio::spawn(async move {
+        while subagent_ui_tx
+            .send(UiUpdate::Notice {
+                text: "child progress".to_string(),
+                run_id: None,
+            })
+            .is_ok()
+        {
+            tokio::task::yield_now().await;
+        }
+    });
+    let second = collect_until_advancing(
+        &mut ui_rx,
+        Duration::from_millis(100),
+        |update| matches!(update, UiUpdate::ToolDone { name, .. } if name == "get_subagent_status"),
+    )
+    .await;
+    flood.abort();
+    assert_eq!(status_results(&second).len(), 1);
+    drop(agent);
+    handle.await.unwrap().unwrap();
+}
+
 struct ConcurrencyScenario {
     agent: AgentLoop,
     ui_rx: mpsc::Receiver<UiUpdate>,

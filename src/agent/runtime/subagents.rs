@@ -162,13 +162,24 @@ impl RunState {
         let mut canonical_event = finish_result.to_completion_json(&label, outstanding_count);
         canonical_event["result_summarized"] = serde_json::Value::Bool(false);
         canonical_event["result_reduced"] = serde_json::Value::Bool(false);
-        self.context.push_async_harness_notice(
-            projected_notice.replace(&result_text, &canonical_event.to_string()),
-        );
-        if original_parent_result != parent_result {
-            self.context.project_last_harness_notice(projected_notice);
+        let canonical_notice = projected_notice.replace(&result_text, &canonical_event.to_string());
+        if self.status_pacing.is_waiting()
+            || self.current_tool_cancel.is_some()
+            || !self.pending_tools.is_empty()
+        {
+            // A tool-call batch must have every result before a user-role notice.
+            self.context.defer_async_harness_notice(
+                canonical_notice,
+                projected_notice,
+                result_token_budget,
+            );
+        } else {
+            self.context.push_async_harness_notice(canonical_notice);
+            if original_parent_result != parent_result {
+                self.context.project_last_harness_notice(projected_notice);
+            }
+            self.context.limit_last_model_message(result_token_budget);
         }
-        self.context.limit_last_model_message(result_token_budget);
         let duration = finish_result.run_duration.unwrap_or_default();
         // Emitted before the `spawn_subagent` bubble's own
         // `ToolDone` so the driver can auto-return from the

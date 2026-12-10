@@ -226,11 +226,14 @@ pub(super) fn prepare_subagent_replay_effects(
                                 run_id,
                             );
                             match crate::store::Store::read_session_state(&path) {
-                                Ok(session_state) => (
-                                    session_state.messages,
-                                    session_state.compaction_transcript_boundary,
-                                    session_state.model_changes,
-                                ),
+                                Ok(session_state) => {
+                                    let boundary = session_state.replay_compaction_boundary();
+                                    (
+                                        session_state.messages,
+                                        boundary,
+                                        session_state.model_changes,
+                                    )
+                                }
                                 Err(error) => {
                                     tracing::warn!(
                                         %error,

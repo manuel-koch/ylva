@@ -105,11 +105,21 @@ impl RunState {
             )
             .await;
             self.advance_tool_queue(true).await;
-        } else if matches!(
-            pending.call.name(),
-            tools::get_subagent_status::GetSubagentStatusTool::NAME
-                | tools::steer_subagent::SteerSubagentTool::NAME
-        ) {
+        } else if pending.call.name() == tools::get_subagent_status::GetSubagentStatusTool::NAME {
+            if !self
+                .status_pacing
+                .start(
+                    pending,
+                    &mut self.subagent_manager,
+                    &mut self.context,
+                    &self.ui_tx,
+                    self.own_run_id,
+                )
+                .await
+            {
+                self.advance_tool_queue(true).await;
+            }
+        } else if pending.call.name() == tools::steer_subagent::SteerSubagentTool::NAME {
             crate::agent::tool_queue::subagent_tools::resolve_subagent_tool(
                 pending,
                 &mut self.subagent_manager,
@@ -833,6 +843,9 @@ impl RunState {
                     .take()
                     .map(|started| started.elapsed());
                 self.reset_compaction().await;
+                self.status_pacing
+                    .cancel(&mut self.context, &self.ui_tx, self.own_run_id)
+                    .await;
                 if let Some(manager) = self.subagent_manager.as_mut() {
                     let cancelled_spawns = manager.cancel_all().await;
                     let cancelled_count = cancelled_spawns.len();
@@ -886,14 +899,16 @@ impl RunState {
                         );
                         let result_text =
                             serde_json::to_string(&completion_event).unwrap_or_default();
-                        self.context.push_async_harness_notice(format!(
-                                                "Subagent completion event for \
-                                                 `{tool_name}`; the structured JSON is harness \
-                                                 metadata, not a user-facing message. The parent \
-                                                 stop cancelled this subagent, so no continuation will \
-                                                 be started:\n{result_text}",
-                                                tool_name = tools::spawn_subagent::SpawnSubagentTool::NAME,
-                                            ));
+                        let notice = format!(
+                            "Subagent completion event for \
+                             `{tool_name}`; the structured JSON is harness \
+                             metadata, not a user-facing message. The parent \
+                             stop cancelled this subagent, so no continuation will \
+                             be started:\n{result_text}",
+                            tool_name = tools::spawn_subagent::SpawnSubagentTool::NAME,
+                        );
+                        self.context
+                            .defer_async_harness_notice(notice.clone(), notice, usize::MAX);
                         let _ = self
                             .ui_tx
                             .send(UiUpdate::ToolDone {
@@ -925,6 +940,7 @@ impl RunState {
                 if let Some(cancel_token) = self.current_cancel.take() {
                     cancel_token.cancel();
                 }
+                let tool_was_running = self.current_tool_cancel.is_some();
                 if let Some(tool_cancel) = self.current_tool_cancel.take() {
                     tool_cancel.cancel();
                 }
@@ -1040,11 +1056,20 @@ impl RunState {
                     self.pending_tools.clear();
                     self.mode = AgentMode::Idle;
                 }
+                // A cancelled running tool still owes its result; the notices
+                // follow it once the tool reports back.
+                if !tool_was_running {
+                    self.context.flush_deferred_harness_notices(
+                        &self.registry.schemas(),
+                        self.engine.effective_context_length(),
+                    );
+                }
                 if self.mode == AgentMode::Idle {
                     let _ = self.ui_tx.send(UiUpdate::AgentIdle).await;
                 }
             }
             AgentCommand::ClearContext => {
+                self.status_pacing.clear();
                 self.clarify_started_at = None;
                 self.request_waiting_for_startup_checks = false;
                 self.clear_temporary_grants();

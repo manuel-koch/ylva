@@ -194,8 +194,13 @@ Apart from the title, resuming never changes the header.
 
 One committed conversation message. It is a user turn, a completed or
 interrupted assistant turn, a tool result or a tool error. Ylva does not store
-live streaming output. It writes a message once, when the agent finishes it, so
-the file order is the conversation order.
+live streaming output. It writes a message once, when the agent finishes it.
+A completion notice received during a tool batch is written immediately as a
+hidden user message, before any later tool results. The model sees it only after
+the batch's results; on resume Ylva reconstructs that order without writing the
+notice again. If interrupted tools have no recorded results, Ylva reconstructs
+errors before the notice. For an interrupted subagent start, the error says its
+start is uncertain; it does not assert that the run failed to start.
 
 `timestamp` is that moment in UTC with millisecond precision. It is when you
 sent a user message, or when Ylva received the complete assistant message. Stream start and
@@ -275,7 +280,7 @@ Every summarized message stays in the file. Ylva never shortens the transcript.
 | --- | --- |
 | `compacted_at` | When Ylva applied the compaction, in UTC with millisecond precision. |
 | `boundary` | Position of the first message kept verbatim, counted in the model's view including the system prompts. |
-| `transcript_boundary` | The same position counted in the stored messages, so it points at a `message` line. The TUI uses it to show the compaction marker. Absent in older sessions, which show no marker. |
+| `transcript_boundary` | The same position counted in the hydrated transcript without system prompts. Reconstructed replies or notices deferred past tool results can make it differ from a `message` line index; on resume Ylva maps it to the first visible stored message after the cut. The TUI uses it to show the compaction marker. Absent in older sessions, which show no marker. |
 | `estimated_tokens_before` / `estimated_tokens_after` | Estimated token count of the conversation sent to the model before and after the compaction. Absent in older sessions. |
 | `summary` | The text that stands in for everything before the boundary. On resume the model sees it as one marked user message ahead of the verbatim messages. Ylva never adds it to the transcript. |
 
@@ -462,8 +467,10 @@ resume archived sessions that need restoring. Plain sessions work everywhere.
   queued text and cannot be opened.
 - **Interrupted tools.** A tool call without a stored answer, other than a
   subagent start, shows as the error "Tool call did not complete before the
-  session ended." Ylva sends the same error to the provider, so the next request
-  stays valid. It never writes this message to disk.
+  session ended." Ylva sends the same error to the provider. A missing subagent
+  start response is also reconstructed when a deferred notice needs the batch to
+  close, but describes the start as uncertain. These errors are not written to
+  disk.
 
 ## Clone contract
 

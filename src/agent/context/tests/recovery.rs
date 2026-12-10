@@ -15,6 +15,86 @@
 use super::*;
 
 #[test]
+fn resume_places_deferred_notice_after_completed_and_interrupted_tool_calls() {
+    crate::test_support::run_locked(async {
+        let directory = tempfile::tempdir().expect("directory");
+        let store = Store::create(
+            &directory.path().join("chats"),
+            directory.path(),
+            Uuid::new_v4(),
+            "mock",
+            "model",
+            None,
+        )
+        .expect("store");
+        let completed = Uuid::new_v4();
+        let interrupted = Uuid::new_v4();
+        store.record_message(&Message::Assistant {
+            content: String::new(),
+            status: AssistantStatus::Complete,
+            tool_calls: [(completed, "read"), (interrupted, "spawn_subagent")]
+                .into_iter()
+                .map(|(id, name)| ToolCallRequest {
+                    id,
+                    name: name.to_string(),
+                    arguments: Value::Null,
+                    persisted_title_arguments: Vec::new(),
+                })
+                .collect(),
+        });
+        let notice = Message::User {
+            content: harness_notice_block("a subagent completed"),
+            kind: UserMessageKind::ImplicitToolNote,
+        };
+        store.record_message(&notice);
+        store.record_message(&Message::ToolError {
+            id: completed,
+            name: "read".to_string(),
+            error: "read failed".to_string(),
+            display_error: None,
+            duration: Duration::ZERO,
+            duration_measured: false,
+            content_sections: Vec::new(),
+        });
+        store.flush().await;
+        let before = std::fs::read(store.path()).expect("stored transcript");
+
+        let mut replay = Context::new();
+        replay.set_store(store.clone());
+        let view = replay.model_messages();
+        let tail = &view[replay.leading_system_len()..];
+        assert_eq!(
+            tail.len(),
+            4,
+            "one response per call plus one notice: {tail:?}"
+        );
+        assert!(matches!(&tail[0], Message::Assistant { .. }));
+        assert!(matches!(&tail[1], Message::ToolError { id, .. } if *id == completed));
+        assert!(matches!(&tail[2], Message::ToolError { id, error, .. }
+            if *id == interrupted && error.contains("may have started")));
+        assert_eq!(tail[3], notice);
+        store.flush().await;
+        assert_eq!(
+            std::fs::read(store.path()).expect("stored transcript"),
+            before
+        );
+
+        replay.push_user("continue after resuming".into());
+        replay.push_async_harness_notice("new notice".into());
+        replay.project_last_harness_notice("shortened new notice".into());
+        replay.persist_model_projection();
+        let expected = replay.model_messages();
+        store.flush().await;
+        let mut second_replay = Context::new();
+        second_replay.set_store(store.clone());
+        assert_eq!(second_replay.model_messages(), expected);
+        assert!(
+            matches!(second_replay.model_messages().last(), Some(Message::User { content, .. }) if content.contains("shortened new notice"))
+        );
+    });
+}
+
+#[test]
 fn manual_boundary_retains_the_latest_explicit_task_and_never_repeats_a_summary() {
     let mut context = Context::new();
     assert_eq!(context.manual_summary_boundary(), None);

@@ -245,6 +245,8 @@ pub struct Context {
     /// persistence is enabled. `None` for subagents and
     /// for runs started without a store.
     store: Option<Store>,
+    /// Notices already written to the store, awaiting a complete tool batch.
+    deferred_harness_notices: Vec<(Message, String, usize)>,
 }
 
 impl Context {
@@ -303,6 +305,7 @@ impl Context {
     pub fn with_system_prompt(system_prompt: impl Into<String>) -> Self {
         let mut context = Context {
             store: None,
+            deferred_harness_notices: Vec::new(),
             entries: Vec::new(),
             estimator: crate::llm::TokenEstimator::default(),
             tool_schema_token_cache: Mutex::default(),
@@ -386,47 +389,104 @@ impl Context {
         self.store = Some(store);
     }
 
-    /// Load committed messages into this context without writing them back.
-    /// Existing context messages remain at the front; persisted messages are
-    /// appended in store order. Malformed store lines are handled by the store's
-    /// tolerant read path.
+    /// Load committed messages without writing them back. Notices persisted
+    /// during an open tool batch move after its results in the logical
+    /// transcript, matching their live delivery order. Malformed store lines
+    /// are handled by the store's tolerant read path.
     pub fn hydrate(&mut self, messages: Vec<Message>) {
-        for message in messages {
-            self.push_entry(message);
-        }
+        Self::replay_hydrated_messages(messages, |message, _| self.push_entry(message));
+    }
 
-        let mut completed_tool_calls = std::collections::HashSet::new();
-        let mut tool_calls = Vec::new();
-        for message in &self.messages {
-            match message {
-                Message::Assistant {
-                    tool_calls: calls, ..
-                } => {
-                    tool_calls.extend(calls.iter().map(|call| (call.id, call.name.clone())));
+    /// Persisted-message index for each hydrated entry, or `None` for a
+    /// synthetic reply. Uses the same ordering and recovery as hydration.
+    pub(crate) fn hydration_origins(messages: &[Message]) -> Vec<Option<usize>> {
+        let mut origins = Vec::new();
+        Self::replay_hydrated_messages(messages.iter().cloned(), |_, origin| origins.push(origin));
+        origins
+    }
+
+    fn replay_hydrated_messages(
+        messages: impl IntoIterator<Item = Message>,
+        mut push: impl FnMut(Message, Option<usize>),
+    ) {
+        let mut open_calls = Vec::<(Uuid, String)>::new();
+        let mut deferred_notices = Vec::new();
+        for (index, message) in messages.into_iter().enumerate() {
+            // A non-result marks a subsequent turn after an interrupted batch.
+            // Recreate its missing replies at the original batch boundary on
+            // every resume, rather than shifting later snapshot indices.
+            let is_response_or_deferred_notice = matches!(
+                &message,
+                Message::ToolResult { .. } | Message::ToolError { .. }
+            ) || matches!(
+                &message,
+                Message::User { content, kind: UserMessageKind::ImplicitToolNote }
+                    if PromptBlockKind::HarnessNotice.content(content).is_some()
+            );
+            if !open_calls.is_empty() && !is_response_or_deferred_notice {
+                Self::recover_interrupted_batch(&mut open_calls, &mut deferred_notices, &mut push);
+            }
+            match &message {
+                Message::Assistant { tool_calls, .. } => {
+                    open_calls.extend(tool_calls.iter().map(|call| (call.id, call.name.clone())));
                 }
                 Message::ToolResult { value } => {
-                    completed_tool_calls.insert(value.id);
+                    open_calls.retain(|(id, _)| *id != value.id);
                 }
                 Message::ToolError { id, .. } => {
-                    completed_tool_calls.insert(*id);
+                    open_calls.retain(|(call_id, _)| call_id != id);
+                }
+                Message::User {
+                    content,
+                    kind: UserMessageKind::ImplicitToolNote,
+                } if !open_calls.is_empty()
+                    && PromptBlockKind::HarnessNotice.content(content).is_some() =>
+                {
+                    deferred_notices.push((message, index));
+                    continue;
                 }
                 _ => {}
             }
+            push(message, Some(index));
+            if open_calls.is_empty() {
+                for (notice, notice_index) in deferred_notices.drain(..) {
+                    push(notice, Some(notice_index));
+                }
+            }
         }
-        for (id, name) in tool_calls {
-            if !completed_tool_calls.contains(&id)
-                && name != tools::spawn_subagent::SpawnSubagentTool::NAME
-            {
-                self.push_entry(Message::ToolError {
+        Self::recover_interrupted_batch(&mut open_calls, &mut deferred_notices, &mut push);
+    }
+
+    fn recover_interrupted_batch(
+        open_calls: &mut Vec<(Uuid, String)>,
+        deferred_notices: &mut Vec<(Message, usize)>,
+        push: &mut impl FnMut(Message, Option<usize>),
+    ) {
+        let has_deferred_notice = !deferred_notices.is_empty();
+        for (id, name) in open_calls.drain(..) {
+            if name == tools::spawn_subagent::SpawnSubagentTool::NAME && !has_deferred_notice {
+                continue;
+            }
+            let error = if name == tools::spawn_subagent::SpawnSubagentTool::NAME {
+                "No response was recorded before the session ended; the subagent may have started."
+            } else {
+                "Tool call did not complete before the session ended."
+            };
+            push(
+                Message::ToolError {
                     id,
                     name,
-                    error: "Tool call did not complete before the session ended.".to_string(),
+                    error: error.to_string(),
                     display_error: None,
                     duration: std::time::Duration::ZERO,
                     duration_measured: false,
                     content_sections: vec![],
-                });
-            }
+                },
+                None,
+            );
+        }
+        for (notice, notice_index) in deferred_notices.drain(..) {
+            push(notice, Some(notice_index));
         }
     }
 
@@ -484,6 +544,43 @@ impl Context {
     /// `role:"system"` is unsafe here.
     pub fn push_async_harness_notice(&mut self, text: String) {
         self.push_implicit_user(harness_notice_block(&text));
+    }
+
+    /// Persist a canonical notice now, but deliver it after the active tool batch.
+    /// Call [`Self::flush_deferred_harness_notices`] once all calls have results.
+    pub(in crate::agent) fn defer_async_harness_notice(
+        &mut self,
+        canonical: String,
+        projected: String,
+        allowance: usize,
+    ) {
+        let message = Message::User {
+            content: harness_notice_block(&canonical),
+            kind: UserMessageKind::ImplicitToolNote,
+        };
+        if let Some(store) = &self.store {
+            store.record_message(&message);
+        }
+        self.deferred_harness_notices
+            .push((message, projected, allowance));
+    }
+
+    /// Deliver already-persisted notices, sharing the budget remaining after
+    /// the tool batch. Request-boundary recovery handles irreducible framing.
+    pub(in crate::agent) fn flush_deferred_harness_notices(
+        &mut self,
+        tools: &[ToolSchema],
+        context_length: usize,
+    ) {
+        let notices = std::mem::take(&mut self.deferred_harness_notices);
+        let notice_count = notices.len();
+        for (index, (message, projected, original_allowance)) in notices.into_iter().enumerate() {
+            let available = self.available_result_token_budget(tools, context_length);
+            let allowance = original_allowance.min(available / (notice_count - index));
+            self.push_entry(message);
+            self.project_last_harness_notice(projected);
+            self.limit_last_model_message(allowance);
+        }
     }
 
     /// Like [`push_async_harness_notice`](Self::push_async_harness_notice) for

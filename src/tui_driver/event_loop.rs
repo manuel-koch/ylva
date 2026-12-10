@@ -131,7 +131,7 @@ where
         let mut model_changes = Vec::new();
         let messages = match crate::store::Store::read_session_state(store.path()) {
             Ok(session_state) => {
-                state.replay_compaction_boundary = session_state.compaction_transcript_boundary;
+                state.replay_compaction_boundary = session_state.replay_compaction_boundary();
                 model_changes = session_state.model_changes;
                 session_state.messages
             }
@@ -363,7 +363,7 @@ where
                                 state.tui_config = tui_config;
                                 state.engine_save_context = engine_save_context;
                                 state.enable_render_cache();
-                                state.replay_compaction_boundary = prepared.transcript.compaction_transcript_boundary;
+                                state.replay_compaction_boundary = prepared.transcript.replay_compaction_boundary();
                                 state.replay_messages(&prepared.transcript.messages, &prepared.subagent_runs, state.replay_compaction_boundary, &prepared.transcript.model_changes);
                                 state.prepend_input_history(std::mem::take(&mut prepared.input_history));
                                 state.engine_display = agent.engine_display_info();

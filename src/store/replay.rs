@@ -122,10 +122,9 @@ pub struct SessionState {
     /// The latest compaction snapshot, if the session ever compacted.
     /// `None` for sessions written before the event existed.
     pub compaction: Option<crate::agent::compaction::CompactionSnapshot>,
-    /// That snapshot's boundary in persisted-transcript coordinates (system
-    /// prompts excluded) — what the TUI uses to place its compaction marker.
-    /// `None` when the session never compacted, or when the snapshot predates
-    /// the field.
+    /// That snapshot's logical hydrated-transcript boundary, excluding the
+    /// rebuilt system prompts. Synthetic replies may make it differ from a
+    /// physical message index. `None` when the snapshot predates this field.
     pub compaction_transcript_boundary: Option<usize>,
     pub model_projection: Option<crate::agent::compaction::ModelProjectionSnapshot>,
     /// Every compaction event in append order, superseded ones included — the
@@ -135,6 +134,39 @@ pub struct SessionState {
     /// The first `model_changed` event and any event identical to its
     /// predecessor (process starts that resolved the same model) are omitted.
     pub model_changes: Vec<ModelChangeRecord>,
+}
+
+impl SessionState {
+    /// Map the logical hydrated cut to the physical transcript replayed by the TUI.
+    pub(crate) fn replay_compaction_boundary(&self) -> Option<usize> {
+        let boundary = self.compaction_transcript_boundary?;
+        let origins = crate::agent::Context::hydration_origins(&self.messages);
+        if boundary > origins.len() {
+            // Preserve the existing behavior for an out-of-range stored cut.
+            return Some(boundary);
+        }
+        // Deferred notices are hidden from the TUI and may cross this cut in
+        // physical order. Place the marker before the first visible tail entry.
+        Some(
+            origins[boundary..]
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&index| {
+                    !matches!(
+                        &self.messages[index],
+                        Message::System { .. }
+                            | Message::User {
+                                kind: UserMessageKind::ImplicitToolNote
+                                    | UserMessageKind::ParentMessage,
+                                ..
+                            }
+                    )
+                })
+                .min()
+                .unwrap_or(self.messages.len()),
+        )
+    }
 }
 
 impl Store {

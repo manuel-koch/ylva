@@ -238,6 +238,7 @@ pub(super) async fn advance_tool_queue(
     pending_steers: &mut VecDeque<PendingSteer>,
     pending_model_changes: &mut VecDeque<PendingModelChange>,
     subagent_manager: &mut Option<crate::subagent_manager::SubagentManager>,
+    status_pacing: &mut subagent_tools::StatusPacing,
     spawn_content_sections: &mut HashMap<Uuid, Vec<crate::agent::tools::Section>>,
     own_run_id: Option<Uuid>,
     pending_subagent_finish_reprompt: &mut bool,
@@ -261,6 +262,11 @@ pub(super) async fn advance_tool_queue(
     loop {
         match pending_tools.front() {
             None => {
+                // Completion notices cannot split a batch's tool results.
+                context.flush_deferred_harness_notices(
+                    &registry.schemas(),
+                    engine.effective_context_length(),
+                );
                 // Queue empty: optionally increment and re-prompt.
                 if increment_iterations
                     && bump_and_check_iteration_cap(
@@ -406,11 +412,19 @@ pub(super) async fn advance_tool_queue(
                             increment_iterations = true;
                             continue;
                         }
-                        if matches!(
-                            pending.call.name(),
-                            tools::get_subagent_status::GetSubagentStatusTool::NAME
-                                | tools::steer_subagent::SteerSubagentTool::NAME
-                        ) {
+                        if pending.call.name()
+                            == tools::get_subagent_status::GetSubagentStatusTool::NAME
+                        {
+                            if status_pacing
+                                .start(pending, subagent_manager, context, &ui_tx, own_run_id)
+                                .await
+                            {
+                                return;
+                            }
+                            increment_iterations = true;
+                            continue;
+                        }
+                        if pending.call.name() == tools::steer_subagent::SteerSubagentTool::NAME {
                             subagent_tools::resolve_subagent_tool(
                                 pending,
                                 subagent_manager,

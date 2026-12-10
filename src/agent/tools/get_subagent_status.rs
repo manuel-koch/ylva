@@ -109,7 +109,8 @@ impl Tool for GetSubagentStatusTool {
          waiting_for_reply, finished, failed, cancelled), turn and tool-call counts, runtime in \
          seconds, last activity and, for ended runs, the final status. Pass `run_id` for one \
          subagent or omit it to list all. Read-only; use it to answer a status question or to \
-         tell whether a subagent is still progressing. Do not poll in a loop."
+         tell whether a subagent is still progressing. Repeated calls are paced per parent. \
+         Do not poll in a loop."
     }
 
     fn input_schema(&self) -> schemars::Schema {

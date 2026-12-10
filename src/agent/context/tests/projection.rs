@@ -15,6 +15,174 @@
 use super::*;
 
 #[test]
+fn deferred_notices_share_the_budget_remaining_after_tool_results() {
+    let mut context = Context::new();
+    let id = Uuid::new_v4();
+    context.push_user("task".into());
+    context.push_assistant_tool_call(
+        String::new(),
+        AssistantStatus::Complete,
+        vec![ToolCallRequest {
+            id,
+            name: "read".into(),
+            arguments: Value::Null,
+            persisted_title_arguments: Vec::new(),
+        }],
+    );
+    let long_notice = format!("Subagent completion: {}", "finding ".repeat(4_000));
+    context.defer_async_harness_notice(long_notice.clone(), long_notice.clone(), usize::MAX);
+    context.defer_async_harness_notice(long_notice.clone(), long_notice, usize::MAX);
+    context.push_tool_error(
+        id,
+        "read".into(),
+        "result ".repeat(500),
+        None,
+        false,
+        Duration::ZERO,
+        false,
+        vec![],
+    );
+    let before = context.model_view_token_count();
+    let window = 6_000;
+    let available = context.available_result_token_budget(&[], window);
+    assert!(available > 100 && available < 5_000);
+    context.flush_deferred_harness_notices(&[], window);
+    let notices = &context.model_messages()[context.model_messages().len() - 2..];
+    for notice in notices {
+        assert!(estimate_message_tokens(context.estimator, notice) <= available / 2 + 5);
+    }
+    assert!(context.model_view_token_count() - before <= available);
+}
+
+#[test]
+fn deferred_notices_preserve_logical_snapshot_indices_across_resume() {
+    crate::test_support::run_locked(async {
+        let directory = tempfile::tempdir().expect("directory");
+        let store = Store::create(
+            &directory.path().join("chats"),
+            directory.path(),
+            Uuid::new_v4(),
+            "mock",
+            "model",
+            None,
+        )
+        .expect("store");
+        let mut live = Context::new();
+        live.set_store(store.clone());
+        live.push_user("first task".to_string());
+        live.push_assistant("first answer".to_string(), AssistantStatus::Complete);
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        live.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            [first, second]
+                .into_iter()
+                .map(|id| ToolCallRequest {
+                    id,
+                    name: "read".to_string(),
+                    arguments: Value::Null,
+                    persisted_title_arguments: Vec::new(),
+                })
+                .collect(),
+        );
+        live.defer_async_harness_notice(
+            "first full notice".into(),
+            "first shortened notice".into(),
+            usize::MAX,
+        );
+        live.push_tool_error(
+            first,
+            "read".into(),
+            "first result".into(),
+            None,
+            false,
+            Duration::ZERO,
+            false,
+            vec![],
+        );
+        live.defer_async_harness_notice(
+            "second full notice".into(),
+            "second shortened notice".into(),
+            usize::MAX,
+        );
+        live.push_tool_error(
+            second,
+            "read".into(),
+            "second result".into(),
+            None,
+            false,
+            Duration::ZERO,
+            false,
+            vec![],
+        );
+        live.flush_deferred_harness_notices(&[], 1_000_000);
+        live.flush_deferred_harness_notices(&[], 1_000_000);
+        let boundary = live.messages().len();
+        live.record_compaction(boundary, "first batch summary", None);
+        assert!(live.set_compaction(compaction::CompactionSnapshot {
+            boundary,
+            summary: "first batch summary".into()
+        }));
+        live.push_user("second task".into());
+        let third = Uuid::new_v4();
+        live.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            vec![ToolCallRequest {
+                id: third,
+                name: "read".into(),
+                arguments: Value::Null,
+                persisted_title_arguments: Vec::new(),
+            }],
+        );
+        live.defer_async_harness_notice(
+            "third full notice".into(),
+            "third shortened notice".into(),
+            usize::MAX,
+        );
+        live.push_tool_error(
+            third,
+            "read".into(),
+            "third result".into(),
+            None,
+            false,
+            Duration::ZERO,
+            false,
+            vec![],
+        );
+        live.flush_deferred_harness_notices(&[], 1_000_000);
+        live.persist_model_projection();
+        store.flush().await;
+        let stored = Store::read_messages(store.path()).expect("messages");
+        assert!(
+            matches!(&stored[3], Message::User { content, .. } if content.contains("first full notice"))
+        );
+        assert!(matches!(&stored[4], Message::ToolError { id, .. } if *id == first));
+        assert!(
+            matches!(&stored[5], Message::User { content, .. } if content.contains("second full notice"))
+        );
+        assert!(matches!(&stored[6], Message::ToolError { id, .. } if *id == second));
+        let expected_transcript = live.messages().to_vec();
+        let expected_model = live.model_messages();
+        let file_before = std::fs::read(store.path()).expect("stored transcript");
+        let mut replay = Context::new();
+        replay.set_store(store.clone());
+        assert_eq!(replay.messages(), expected_transcript);
+        assert_eq!(replay.compaction().expect("compaction").boundary, boundary);
+        assert_eq!(replay.model_messages(), expected_model);
+        assert!(
+            matches!(replay.model_messages().last(), Some(Message::User { content, .. }) if content.contains("third shortened notice"))
+        );
+        store.flush().await;
+        assert_eq!(
+            std::fs::read(store.path()).expect("stored transcript"),
+            file_before
+        );
+    });
+}
+
+#[test]
 fn harness_notice_projection_preserves_the_canonical_transcript() {
     let mut context = Context::new();
     context.push_async_harness_notice("full subagent result".to_string());
