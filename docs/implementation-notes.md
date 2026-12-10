@@ -223,7 +223,10 @@ See [configuration](./configuration.md),
   `max_output_tokens_override`. The chat request sets `max_tokens` before the
   provider's `request_body_customizer` (Copilot renames it); the Responses body
   takes it as a parameter. Stream `finish_reason == "length"` or `response.incomplete`
-  becomes a one-shot `StreamEvent::OutputTruncated`, which the agent loop sends
+  is remembered and, just before the terminal event (the usage frame arrives after
+  the stop reason), becomes a one-shot `StreamEvent::OutputTruncated`. Reported output
+  tokens below the requested limit mean the server's context window ran out (Ollama
+  reports `length` for that too), and the notice says so. The agent loop sends
   after the stream's terminal event so the UI renders it as a red
   `ChatEntry::TruncationTrailer` directly below the cut-off bubble.
   `send_with_retry` logs each failed attempt's body, and the chat request

@@ -977,7 +977,7 @@ impl Provider for OpenAiCompatibleProvider {
                 let mut recorded_token_usage = crate::llm::RequestTokenUsage::default();
                 let mut cost_recorded = false;
                 let mut first_token_received = false;
-                let mut truncation_notified = false;
+                let mut length_stop_pending = false;
                 let mut last_event_at = std::time::Instant::now();
                 let mut responses_decoder = use_responses
                     .then(crate::llm::openai_responses::ResponsesStreamDecoder::default);
@@ -1077,23 +1077,10 @@ impl Provider for OpenAiCompatibleProvider {
                                         );
                                         cost_ledger.record(cost);
                                     }
-                                    // A cut-off response is announced once; the stream
-                                    // itself still ends normally.
-                                    if !truncation_notified {
-                                        if let Some(notice) = output_limit_truncation_notice(
-                                            &event.data,
-                                            runtime_config.max_output_tokens,
-                                        ) {
-                                            truncation_notified = true;
-                                            tracing::warn!(
-                                                dump_id = %stream_dump_id,
-                                                max_output_tokens = ?runtime_config.max_output_tokens,
-                                                "response truncated by the output token limit"
-                                            );
-                                            if tx.send(StreamEvent::OutputTruncated(notice)).await.is_err() {
-                                                break 'stream;
-                                            }
-                                        }
+                                    // The stop reason arrives before the usage frame, so the
+                                    // notice is built only when the stream terminates.
+                                    if output_limit_stop_reported(&event.data) {
+                                        length_stop_pending = true;
                                     }
                                     let stream_events = match responses_decoder.as_mut() {
                                         Some(decoder) => decoder.decode(&event.data),
@@ -1102,6 +1089,24 @@ impl Provider for OpenAiCompatibleProvider {
                                     for stream_event in stream_events {
                                         match stream_event {
                                             StreamEvent::Done => {
+                                                if length_stop_pending {
+                                                    // A cut-off response is announced once; the
+                                                    // stream itself still ends normally.
+                                                    let notice = output_limit_truncation_notice(
+                                                        runtime_config.max_output_tokens,
+                                                        reported_input_tokens.map(|(tokens, _)| tokens),
+                                                        reported_output_tokens,
+                                                    );
+                                                    tracing::warn!(
+                                                        dump_id = %stream_dump_id,
+                                                        max_output_tokens = ?runtime_config.max_output_tokens,
+                                                        reported_output_tokens = ?reported_output_tokens,
+                                                        "response truncated by a length stop"
+                                                    );
+                                                    if tx.send(StreamEvent::OutputTruncated(notice)).await.is_err() {
+                                                        break 'stream;
+                                                    }
+                                                }
                                                 tracing::debug!(
                                                     dump_id = %stream_dump_id,
                                                     elapsed_ms = request_started_at.elapsed().as_millis() as u64,
@@ -1201,16 +1206,14 @@ pub(crate) fn with_output_limit_hint(
     }
 }
 
-/// Notice text when an SSE payload reports that the model stopped at its
-/// output-token limit: chat completions `finish_reason: "length"`, or a
-/// Responses `response.incomplete` with reason `max_output_tokens`.
-/// Reasoning tokens count toward the limit, so the answer may be cut short
-/// even when little text was produced.
-pub(crate) fn output_limit_truncation_notice(
-    data: &str,
-    requested_limit: Option<usize>,
-) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(data).ok()?;
+/// Whether an SSE payload reports that generation stopped on a length limit:
+/// chat completions `finish_reason: "length"`, or a Responses
+/// `response.incomplete` with reason `max_output_tokens`. Servers such as
+/// Ollama also report `length` when the context window is full.
+pub(crate) fn output_limit_stop_reported(data: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+        return false;
+    };
     let by_chat_completions = value
         .pointer("/choices/0/finish_reason")
         .and_then(serde_json::Value::as_str)
@@ -1221,16 +1224,34 @@ pub(crate) fn output_limit_truncation_notice(
             .pointer("/response/incomplete_details/reason")
             .and_then(serde_json::Value::as_str)
             == Some("max_output_tokens");
-    if !(by_chat_completions || by_responses) {
-        return None;
-    }
-    Some(match requested_limit {
-        Some(limit) => format!(
+    by_chat_completions || by_responses
+}
+
+/// Notice text for a length stop. When the reported output stayed below the
+/// requested limit, the server's context window ran out instead.
+pub(crate) fn output_limit_truncation_notice(
+    requested_limit: Option<usize>,
+    reported_input_tokens: Option<usize>,
+    reported_output_tokens: Option<usize>,
+) -> String {
+    match (requested_limit, reported_output_tokens) {
+        (Some(limit), Some(output)) if output < limit => {
+            let used = match reported_input_tokens {
+                Some(input) => format!(" ({} of the server's tokens in use)", input + output),
+                None => String::new(),
+            };
+            format!(
+                "The response was cut off after {output} output tokens, below the output limit \
+                 of {limit}: the server's context window is probably full{used}. Raise the \
+                 server's context size (e.g. Ollama num_ctx) or compact the conversation."
+            )
+        }
+        (Some(limit), _) => format!(
             "The response was cut off at the output limit of {limit} tokens (reasoning tokens \
              count too). Raise max_output_tokens in the engine configuration or in /models."
         ),
-        None => "The response was cut off at the model's own output limit.".to_string(),
-    })
+        (None, _) => "The response was cut off at the model's own output limit.".to_string(),
+    }
 }
 
 /// Parse the OpenAI Chat Completions input-token usage fields used by

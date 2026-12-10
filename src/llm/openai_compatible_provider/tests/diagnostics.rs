@@ -672,16 +672,27 @@ fn chat_request_carries_max_tokens_only_when_a_limit_is_set() {
 }
 
 #[test]
-fn truncation_notice_detects_chat_and_responses_limit_stops() {
-    let chat = r#"{"choices":[{"finish_reason":"length"}]}"#;
-    let notice = output_limit_truncation_notice(chat, Some(2048)).expect("chat notice");
-    assert!(notice.contains("2048") && notice.contains("max_output_tokens"));
-    assert!(output_limit_truncation_notice(chat, None).is_some());
+fn length_stop_detection_covers_chat_and_responses() {
+    assert!(output_limit_stop_reported(
+        r#"{"choices":[{"finish_reason":"length"}]}"#
+    ));
     let responses = r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#;
-    assert!(output_limit_truncation_notice(responses, Some(10)).is_some());
-    let stopped = r#"{"choices":[{"finish_reason":"stop"}]}"#;
-    assert!(output_limit_truncation_notice(stopped, Some(10)).is_none());
-    assert!(output_limit_truncation_notice("not json", Some(10)).is_none());
+    assert!(output_limit_stop_reported(responses));
+    assert!(!output_limit_stop_reported(
+        r#"{"choices":[{"finish_reason":"stop"}]}"#
+    ));
+    assert!(!output_limit_stop_reported("not json"));
+}
+
+#[test]
+fn truncation_notice_blames_context_window_when_output_is_below_the_limit() {
+    let context = output_limit_truncation_notice(Some(64000), Some(32441), Some(327));
+    assert!(context.contains("context window") && context.contains("32768"));
+    let output_limit = output_limit_truncation_notice(Some(2048), Some(10), Some(2048));
+    assert!(output_limit.contains("2048") && output_limit.contains("max_output_tokens"));
+    let unreported = output_limit_truncation_notice(Some(2048), None, None);
+    assert!(unreported.contains("max_output_tokens"));
+    assert!(output_limit_truncation_notice(None, None, None).contains("own output limit"));
 }
 
 #[test]
