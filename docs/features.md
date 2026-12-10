@@ -858,7 +858,7 @@ configuration workspace root is above it. Use relative paths directly; change
 directories only when the command needs a different working directory. See
 [sandbox roots and nested launches](configuration.md#sandbox-tool-approval-rules).
 Requires explicit human approval before execution. An
-optional `label` (3–6 word purpose of the command) describes what the
+optional `label` (3–8 word purpose of the command) describes what the
 command will do. The tool description and schema encourage models to include a
 meaningful label on every call to help users understand it when reviewing approval.
 The collapsed bubble shows it below the command title in the same color as
@@ -867,15 +867,26 @@ including while the call is pending approval —
 and the expanded bubble body leads with a `Label` section followed by a
 `Command` section in every state (then an `Output` section with the
 command output once completed — or `Partial output` when the output cap
-truncated the capture). A non-zero exit fails the call with the one-line
-header `command exited with code N` and the captured output as an `Output`
-section (`Partial output` when truncated); a timeout fails it with
+truncated the capture). A successful result (`ok: true`) means the final shell
+exit status was zero. A non-zero exit fails the call with the one-line header
+`command exited with code N` and the captured output as an `Output` section
+(`Partial output` when truncated); a timeout fails it with
 `command timed out after Ns` and any output captured before the kill, under
-the same section rules. The error header remains visible when the bubble
-is collapsed, after the optional label; the output appears only when expanded,
-in the neutral content color rather than the error color. The LLM receives the header followed by
-`Output:` or `Output (truncated):` and the output. When those
-sections carry both arguments the expanded args line is hidden.
+the same section rules. A timeout does not report an exit code. The error header
+remains visible when the bubble is collapsed, after the optional label; the output
+appears only when expanded, in the neutral content color rather than the error
+color. The model receives the header followed by `Output:` or
+`Output (truncated):` and the output. Output truncation does not prevent exit
+status reporting when the command completes. There is no structured `exit_code`
+field. When those sections carry both arguments the expanded args line is hidden.
+
+The tool description explains that appending `echo EXIT=$?` to inspect the
+status is unnecessary and can mask a failure: the shell's final status becomes
+the echo's status. By default a pipeline reports the last command's status, so
+an earlier failure can be hidden; `set -o pipefail` makes an earlier failure
+count. With `pipefail`, a consumer such as `head` can close the pipe early and
+cause an upstream command to fail with `SIGPIPE`, even when the requested output
+was obtained.
 An absent or blank `label` is omitted everywhere, and approval behavior
 does not depend on it. stdout and stderr are merged in true arrival order.
 Output is capped at 1000 whole output lines or 65536 bytes, whichever is

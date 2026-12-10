@@ -62,6 +62,69 @@ fn bash_tool_description_contains_actual_timeout_and_output_cap() {
         "description must include the output cap in bytes: {description}"
     );
 }
+#[test]
+fn bash_tool_description_explains_exit_status_and_pipeline_caveats() {
+    let tool = BashTool::default();
+    let description = tool.description().to_lowercase();
+    let words: Vec<_> = description
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .collect();
+    for (concept, present) in [
+        ("final status", description.contains("final")),
+        ("ok true", words.contains(&"ok") && words.contains(&"true")),
+        (
+            "zero status",
+            words.contains(&"0") || words.contains(&"zero"),
+        ),
+        (
+            "nonzero status",
+            description.contains("nonzero") || description.contains("non-zero"),
+        ),
+        (
+            "error with exit code",
+            description.contains("error") && description.contains("exit code"),
+        ),
+        (
+            "status echo",
+            description.contains("echo") && description.contains("$?"),
+        ),
+        (
+            "unnecessary status echo",
+            [
+                "no need",
+                "unnecessary",
+                "not necessary",
+                "not needed",
+                "avoid",
+                "do not append",
+                "don't append",
+            ]
+            .iter()
+            .any(|phrase| description.contains(phrase)),
+        ),
+        (
+            "masked failure",
+            description.contains("mask") && description.contains("fail"),
+        ),
+        (
+            "last pipeline command",
+            description.contains("pipeline") && description.contains("last"),
+        ),
+        ("pipefail", description.contains("pipefail")),
+        (
+            "earlier failure",
+            ["earlier", "upstream", "previous"]
+                .iter()
+                .any(|word| description.contains(word)),
+        ),
+        (
+            "head SIGPIPE",
+            description.contains("head") && description.contains("sigpipe"),
+        ),
+    ] {
+        assert!(present, "description must explain {concept}: {description}");
+    }
+}
 
 #[test]
 fn bash_tool_description_explains_launch_working_directory() {
@@ -475,6 +538,25 @@ fn bash_child_sees_the_calling_session_id_and_never_an_inherited_one() {
         assert_eq!(
             with_session.expect("run").output.trim(),
             format!("[{session_id}]")
+        );
+    });
+}
+
+#[test]
+fn bash_non_zero_exit_code_is_preserved_when_output_is_capped() {
+    run_locked(async {
+        let command = format!(
+            "for ((i=0; i<{}; i++)); do echo line; done; exit 7",
+            BASH_OUTPUT_LIMIT_LINES + 1
+        );
+        let error = run_bash(make_bash_args(&command), 10)
+            .await
+            .expect_err("exit 7 must fail even when output is capped");
+        assert!(error.to_string().contains("code 7"), "{error}");
+        assert!(error.is_output_truncated());
+        assert_eq!(
+            error.output().expect("partial output").lines().count(),
+            BASH_OUTPUT_LIMIT_LINES
         );
     });
 }

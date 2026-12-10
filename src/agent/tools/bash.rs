@@ -221,8 +221,14 @@ fn build_description(timeout_secs: u64) -> String {
          changing directories. stdout/stderr merged in arrival order. Output capped at \
          {} lines or {} bytes, whichever is hit first \
          (excess discarded). Times out after {} s, killing the whole process group. \
-         Include an optional short `label` (3–8 words) stating the purpose of the \
-         command on every call to help the user understand it when reviewing approval. \
+         The result reports the final shell status: `ok: true` means exit 0; a nonzero \
+         exit produces `ok: false` with the exit code in the error. Do not append \
+         `echo EXIT=$?` just to inspect the status; it can mask failure. Pipelines \
+         normally report the last command's status. Use `set -o pipefail` when earlier \
+         failures must propagate, noting that early-closing consumers such as `head` \
+         may cause SIGPIPE. Include an optional short `label` (3–8 words) stating the \
+         purpose of the command on every call to help the user understand it when \
+         reviewing approval. \
          Never use this tool to sleep, poll, or otherwise wait for a spawned \
          subagent to finish (e.g. `sleep`, `wait`, status-polling loops) — the harness \
          delivers each subagent's completion automatically once it is ready.",
