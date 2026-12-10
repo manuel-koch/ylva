@@ -1240,9 +1240,10 @@ motivating case.
 - A child's `message_parent` is a real tool that sends over the parent's
   `SubagentManager` channel; `get_subagent_status` and `steer_subagent` resolve inside
   the tool queue (like `spawn_subagent`) because they need the manager.
-- Parent-to-child text arrives as `AgentCommand::ParentMessage`. While a reply wait is
-  open (`ParentLink.pending_reply`) it completes the wait; otherwise it joins
-  `pending_steers` as a harness notice, drained by the same safe-point injection as
-  user steers. Wake-ups of an idle parent bump `iterations` like every other re-prompt.
+- Parent-to-child text arrives as `AgentCommand::ParentMessage`. While a reply wait is open
+  (`ParentLink.pending_reply`) it completes the wait; otherwise it joins `pending_steers` as a
+  `ParentMessage` (a harness notice recorded with its own message kind so the session listing counts
+  it as active input), drained by the same safe-point injection as user steers. Wake-ups of an idle
+  parent bump `iterations` like every other re-prompt.
 - `PendingTool::execute` drops the tool future on cancel, so `message_parent` clears its
   open wait with a drop guard.

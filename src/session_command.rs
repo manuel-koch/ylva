@@ -187,12 +187,34 @@ fn session_liveness(
     }
 }
 
+/// Own tool calls for subagent rows, rolled up over all descendants (also hidden ones) for roots.
+/// `sessions` is the complete listing. Shared by the text and JSON renderers.
+fn entry_tool_call_counts(
+    sessions: &[SessionSummary],
+    entries: &[ListEntry],
+) -> Vec<BTreeMap<String, usize>> {
+    let mut root_totals = SessionSummary::root_tool_call_counts(sessions);
+    entries
+        .iter()
+        .map(|entry| {
+            let session = entry.session;
+            if session.parent_session.is_none() {
+                root_totals.remove(&session.session_id).unwrap_or_default()
+            } else {
+                session.tool_call_counts.clone()
+            }
+        })
+        .collect()
+}
+
 fn write_session_text(
+    sessions: &[SessionSummary],
     entries: &[ListEntry],
     output: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> std::io::Result<()> {
-    for entry in entries {
+    let tool_call_counts = entry_tool_call_counts(sessions, entries);
+    for (entry, counts) in entries.iter().zip(tool_call_counts) {
         let session = entry.session;
         let marker = if entry.depth == 0 {
             String::new()
@@ -205,16 +227,18 @@ fn write_session_text(
             ParentState::Unresolved(parent) => format!(" [unresolved parent: {parent}]"),
         };
         let live_marker = if session_liveness(session, diagnostics)? == Some(true) {
-            " [live]"
+            ", live"
         } else {
             ""
         };
         writeln!(
             output,
-            "{} {}{} {}{}{live_marker}",
+            "{} {}{} [turns: {}, tools: {}{live_marker}] {}{}",
             session.last_used_at,
             marker,
             session.session_id,
+            session.user_turns,
+            counts.values().sum::<usize>(),
             single_line_display(&session.title),
             annotation
         )?;
@@ -244,15 +268,12 @@ fn write_session_json(
     output: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> std::io::Result<()> {
-    let mut root_totals = SessionSummary::root_tool_call_counts(sessions);
     let mut records = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for (entry, tool_call_counts) in entries
+        .iter()
+        .zip(entry_tool_call_counts(sessions, entries))
+    {
         let session = entry.session;
-        let tool_call_counts = if session.parent_session.is_none() {
-            root_totals.remove(&session.session_id).unwrap_or_default()
-        } else {
-            session.tool_call_counts.clone()
-        };
         records.push(SessionListRecord {
             session_id: session.session_id,
             title: single_line_display(&session.title),
@@ -307,7 +328,7 @@ fn run_for_project(
             sessions.reverse();
             let entries = list_entries(&sessions, *include_subagents, diagnostics)?;
             match format {
-                ListFormat::Text => write_session_text(&entries, output, diagnostics)?,
+                ListFormat::Text => write_session_text(&sessions, &entries, output, diagnostics)?,
                 ListFormat::Json => write_session_json(&sessions, &entries, output, diagnostics)?,
             }
             Ok(0)

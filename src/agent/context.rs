@@ -66,6 +66,13 @@ struct ContextEntry {
 /// everything else is conversation `Recent`. [`MessageTier::Compacted`] is
 /// only ever assigned to the synthetic summary entry compaction projects
 /// into the model view, never to a transcript message.
+fn harness_notice_block(text: &str) -> String {
+    format_prompt_block(
+        PromptBlockKind::HarnessNotice,
+        &format!("Harness notice; not from the user.\n{text}"),
+    )
+}
+
 fn tier_for(index: usize, message: &Message) -> MessageTier {
     match message {
         Message::System { .. } if index == 0 => MessageTier::System,
@@ -476,10 +483,17 @@ impl Context {
     /// from a real user message — see that constant's doc comment for why
     /// `role:"system"` is unsafe here.
     pub fn push_async_harness_notice(&mut self, text: String) {
-        self.push_implicit_user(format_prompt_block(
-            PromptBlockKind::HarnessNotice,
-            &format!("Harness notice; not from the user.\n{text}"),
-        ));
+        self.push_implicit_user(harness_notice_block(&text));
+    }
+
+    /// Like [`push_async_harness_notice`](Self::push_async_harness_notice) for
+    /// a message from the parent agent, recorded as `ParentMessage` so the
+    /// session listing counts it as active input.
+    pub fn push_parent_message(&mut self, text: String) {
+        self.commit(Message::User {
+            content: harness_notice_block(&text),
+            kind: UserMessageKind::ParentMessage,
+        });
     }
 
     pub fn push_assistant(&mut self, content: String, status: AssistantStatus) {

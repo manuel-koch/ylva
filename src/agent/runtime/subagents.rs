@@ -392,13 +392,13 @@ impl RunState {
             Some(sender) => {
                 if let Err(unsent) = sender.send(text) {
                     // The waiting call went away; keep the message instead.
-                    self.pending_steers.push_back(PendingSteer::HarnessNotice(
+                    self.pending_steers.push_back(PendingSteer::ParentMessage(
                         crate::subagent_messaging::parent_message_notice(&unsent),
                     ));
                 }
             }
             None => {
-                self.pending_steers.push_back(PendingSteer::HarnessNotice(
+                self.pending_steers.push_back(PendingSteer::ParentMessage(
                     crate::subagent_messaging::parent_message_notice(&text),
                 ));
             }

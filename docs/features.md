@@ -176,7 +176,8 @@ intact.
   worktrees map to the equivalent path of the main checkout and share its
   sessions.
 - `ylva session list` discovers raw and archived sessions, least recently used first.
-  On Unix, sessions with a held writer lock are marked `[live]`.
+  Each row shows `[turns: N, tools: M]` (same values as the JSON listing); on Unix, sessions
+  with a held writer lock add `, live` inside it.
   `--include-subagents` groups subagents beneath their parents with nested `+`
   markers; timestamps show the latest persisted activity, not creation time.
   `--format json` prints the same sessions as a machine-readable JSON array,
@@ -1706,13 +1707,13 @@ message are hidden (and are discarded when the session that created them ends). 
 activity comes first, with descending UUID as the tie-breaker. Rows show local date/time with a UTC
 offset before the sanitized title; empty titles display `Untitled`. Below the buttons, a muted
 footer describes the highlighted session when the list is loaded and the terminal is tall enough:
-`Session:` (full UUID), `Turns:` (user messages of the root session) and `Tools (total):` call
-counts per tool, most used first (`Tools: none` without calls). Tool calls of the root session and
-all its subagents are counted. The tools line wraps between entries with indented follow-up lines
-and, when the dialog has no room for all of them, ends with `…`. Dragging over the list rows or the
-footer text selects it and copies it to the clipboard on release. Browsing is allowed while busy,
-but activation requires root work, queued steers, queued/running subagents, and running/pending
-compaction to be quiescent.
+`Session:` (full UUID), `Turns:` (typed user messages of the root session, without hidden harness
+notices) and `Tools (total):` call counts per tool, most used first (`Tools: none` without calls).
+Tool calls of the root session and all its subagents are counted. The tools line wraps between
+entries with indented follow-up lines and, when the dialog has no room for all of them, ends with
+`…`. Dragging over the list rows or the footer text selects it and copies it to the clipboard on
+release. Browsing is allowed while busy, but activation requires root work, queued steers,
+queued/running subagents, and running/pending compaction to be quiescent.
 
 The popup title is `Sessions`; the *Resume* and *Clone* buttons are green (`[ ✓ Resume ]`,
 `[ ✓ Clone ]`) and the *Delete* button is red (`[ ✗ Delete ]`); see the

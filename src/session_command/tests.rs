@@ -44,10 +44,10 @@ fn session_tree_groups_interleaved_subagents_and_marks_missing_parents() {
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let entries = list_entries(&[], true, &mut diagnostics).unwrap();
-    write_session_text(&entries, &mut output, &mut diagnostics).unwrap();
+    write_session_text(&[], &entries, &mut output, &mut diagnostics).unwrap();
     assert!(output.is_empty());
     let entries = list_entries(&sessions, true, &mut diagnostics).unwrap();
-    write_session_text(&entries, &mut output, &mut diagnostics).unwrap();
+    write_session_text(&sessions, &entries, &mut output, &mut diagnostics).unwrap();
     let expected: String = [
         (1, 1, ""),
         (4, 4, "+ "),
@@ -58,7 +58,7 @@ fn session_tree_groups_interleaved_subagents_and_marks_missing_parents() {
     .iter()
     .map(|(identity, day, marker)| {
         format!(
-            "2026-01-{day:02}T00:00:00Z {marker}{} session {identity}\n",
+            "2026-01-{day:02}T00:00:00Z {marker}{} [turns: 0, tools: 0] session {identity}\n",
             uuid::Uuid::from_u128(*identity)
         )
     })
@@ -66,7 +66,7 @@ fn session_tree_groups_interleaved_subagents_and_marks_missing_parents() {
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!(
-            "{expected}2026-01-06T00:00:00Z + {} session 6 [parent unavailable: {}]\n",
+            "{expected}2026-01-06T00:00:00Z + {} [turns: 0, tools: 0] session 6 [parent unavailable: {}]\n",
             uuid::Uuid::from_u128(6),
             uuid::Uuid::from_u128(99)
         )
@@ -84,11 +84,11 @@ fn session_tree_reports_parent_cycles_without_hiding_or_repeating_sessions() {
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let entries = list_entries(&sessions, true, &mut diagnostics).unwrap();
-    write_session_text(&entries, &mut output, &mut diagnostics).unwrap();
+    write_session_text(&sessions, &entries, &mut output, &mut diagnostics).unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!(
-            "2026-01-01T00:00:00Z + {} session 1 [unresolved parent: {}]\n2026-01-02T00:00:00Z   + {} session 2\n2026-01-03T00:00:00Z + {} session 3 [unresolved parent: {}]\n",
+            "2026-01-01T00:00:00Z + {} [turns: 0, tools: 0] session 1 [unresolved parent: {}]\n2026-01-02T00:00:00Z   + {} [turns: 0, tools: 0] session 2\n2026-01-03T00:00:00Z + {} [turns: 0, tools: 0] session 3 [unresolved parent: {}]\n",
             uuid::Uuid::from_u128(1),
             uuid::Uuid::from_u128(2),
             uuid::Uuid::from_u128(2),
@@ -101,6 +101,79 @@ fn session_tree_reports_parent_cycles_without_hiding_or_repeating_sessions() {
     assert!(diagnostics
         .lines()
         .all(|line| line.starts_with("warning: ") && line.contains("no available hierarchy root")));
+}
+
+fn text_listing(sessions: &[SessionSummary], include_subagents: bool) -> String {
+    let mut output = Vec::new();
+    let mut diagnostics = Vec::new();
+    let entries = list_entries(sessions, include_subagents, &mut diagnostics).unwrap();
+    write_session_text(sessions, &entries, &mut output, &mut diagnostics).unwrap();
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn text_listing_reports_turns_and_tool_totals_with_root_rollup() {
+    let mut root = session_summary(1, None, 1);
+    root.user_turns = 3;
+    root.tool_call_counts = [("bash".to_string(), 2), ("read".to_string(), 1)].into();
+    let mut subagent = session_summary(2, Some(1), 2);
+    subagent.user_turns = 1;
+    subagent.tool_call_counts = [("bash".to_string(), 4)].into();
+    let idle = session_summary(3, None, 3);
+    let sessions = [root, subagent, idle];
+    let root_row = format!(
+        "2026-01-01T00:00:00Z {} [turns: 3, tools: 7] session 1\n",
+        uuid::Uuid::from_u128(1)
+    );
+    let subagent_row = format!(
+        "2026-01-02T00:00:00Z + {} [turns: 1, tools: 4] session 2\n",
+        uuid::Uuid::from_u128(2)
+    );
+    let idle_row = format!(
+        "2026-01-03T00:00:00Z {} [turns: 0, tools: 0] session 3\n",
+        uuid::Uuid::from_u128(3)
+    );
+    assert_eq!(
+        text_listing(&sessions, true),
+        format!("{root_row}{subagent_row}{idle_row}")
+    );
+    assert_eq!(
+        text_listing(&sessions, false),
+        format!("{root_row}{idle_row}")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn text_listing_places_live_marker_inside_stats_before_parent_annotation() {
+    use nix::fcntl::{Flock, FlockArg};
+    let directory = tempfile::tempdir().unwrap();
+    let mut live_session = session_summary(7, Some(99), 1);
+    live_session.path = directory.path().join("7.jsonl");
+    let lock_path = directory
+        .path()
+        .join(format!("{}.lock", uuid::Uuid::from_u128(7)));
+    let lock = Flock::lock(
+        std::fs::File::create(&lock_path).unwrap(),
+        FlockArg::LockExclusive,
+    )
+    .unwrap();
+    let live_row = |listing: &str| listing.trim_end().to_string();
+    let identity = uuid::Uuid::from_u128(7);
+    let parent = uuid::Uuid::from_u128(99);
+    assert_eq!(
+        live_row(&text_listing(std::slice::from_ref(&live_session), true)),
+        format!(
+            "2026-01-01T00:00:00Z + {identity} [turns: 0, tools: 0, live] session 7 [parent unavailable: {parent}]"
+        )
+    );
+    drop(lock);
+    assert_eq!(
+        live_row(&text_listing(&[live_session], true)),
+        format!(
+            "2026-01-01T00:00:00Z + {identity} [turns: 0, tools: 0] session 7 [parent unavailable: {parent}]"
+        )
+    );
 }
 
 fn json_listing(
@@ -209,6 +282,27 @@ fn json_listing_reports_turns_and_tool_calls_with_root_rollup() {
         rolled_up["tool_call_counts"],
         serde_json::json!({"bash": 6, "read": 1})
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn json_listing_reports_a_locked_session_as_live() {
+    use nix::fcntl::{Flock, FlockArg};
+    let directory = tempfile::tempdir().unwrap();
+    let mut live_session = session_summary(7, None, 1);
+    live_session.path = directory.path().join("7.jsonl");
+    let lock_path = directory
+        .path()
+        .join(format!("{}.lock", uuid::Uuid::from_u128(7)));
+    let lock = Flock::lock(
+        std::fs::File::create(&lock_path).unwrap(),
+        FlockArg::LockExclusive,
+    )
+    .unwrap();
+    let sessions = [live_session];
+    assert_eq!(json_listing(&sessions, true).0[0]["live"], true);
+    drop(lock);
+    assert_eq!(json_listing(&sessions, true).0[0]["live"], false);
 }
 
 #[test]

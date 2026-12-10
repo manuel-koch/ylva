@@ -88,7 +88,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                 state: UserMessageState::Sent,
             }),
             Message::User {
-                kind: UserMessageKind::ImplicitToolNote,
+                kind: UserMessageKind::ImplicitToolNote | UserMessageKind::ParentMessage,
                 ..
             }
             | Message::System { .. } => {}

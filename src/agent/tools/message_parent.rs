@@ -111,6 +111,8 @@ pub struct MessageParentCall {
 #[derive(Debug)]
 struct MessageParentOutcome {
     text: String,
+    // The parent's answer, as opposed to a `sent` or `no_reply` status.
+    is_reply: bool,
     // Keeps the sent message visible in the finished bubble.
     sections: Vec<Section>,
 }
@@ -122,6 +124,15 @@ impl ToolCallResult for MessageParentOutcome {
 
     fn content_sections(&self) -> Vec<Section> {
         self.sections.clone()
+    }
+
+    fn display_summary(&self) -> Vec<(String, String)> {
+        if self.is_reply {
+            let (key, value) = crate::subagent_messaging::PARENT_REPLY_SUMMARY;
+            vec![(key.to_string(), value.to_string())]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -199,9 +210,10 @@ impl MessageParentCall {
     async fn deliver(self) -> Result<Box<dyn ToolCallResult>, ToolError> {
         let args: MessageParentArgs = serde_json::from_value(self.raw_arguments.clone())
             .map_err(|error| ToolError::failed(MessageParentTool::NAME, error.to_string()))?;
-        let outcome = |text: String| {
+        let outcome = |text: String, is_reply: bool| {
             Box::new(MessageParentOutcome {
                 text,
+                is_reply,
                 sections: message_sections(&self.raw_arguments),
             }) as Box<dyn ToolCallResult>
         };
@@ -226,7 +238,10 @@ impl MessageParentCall {
                 .send(message)
                 .await
                 .map_err(|_| parent_gone())?;
-            return Ok(outcome(serde_json::json!({"status": "sent"}).to_string()));
+            return Ok(outcome(
+                serde_json::json!({"status": "sent"}).to_string(),
+                false,
+            ));
         };
 
         let (reply_sender, reply_receiver) = oneshot::channel::<String>();
@@ -246,11 +261,12 @@ impl MessageParentCall {
             .await
             .map_err(|_| parent_gone())?;
         match tokio::time::timeout(Duration::from_secs(wait_seconds), reply_receiver).await {
-            Ok(Ok(reply)) => Ok(outcome(reply)),
+            Ok(Ok(reply)) => Ok(outcome(reply, true)),
             Ok(Err(_)) => Err(parent_gone()),
             Err(_) => Ok(outcome(
                 serde_json::json!({"status": "no_reply", "waited_seconds": wait_seconds})
                     .to_string(),
+                false,
             )),
         }
     }
@@ -376,6 +392,7 @@ mod tests {
         let call = tool.create_call(Uuid::new_v4(), serde_json::json!({"message": "need help"}));
         let result = call.run().await.expect("sent");
         assert_eq!(result.text(), "{\"status\":\"sent\"}");
+        assert!(result.display_summary().is_empty());
         assert!(matches!(
             result.content_sections().as_slice(),
             [Section::Content(section)] if section.content == "need help"
@@ -406,6 +423,10 @@ mod tests {
         reply_sender.send("use main.rs".to_string()).unwrap();
         let result = handle.await.unwrap().expect("reply");
         assert_eq!(result.text(), "use main.rs");
+        assert_eq!(
+            result.display_summary(),
+            vec![("reply".to_string(), "received".to_string())]
+        );
         assert_eq!(link.progress.state(), SubagentState::Running);
         assert!(link.pending_reply.lock().unwrap().is_none());
     }
@@ -422,6 +443,7 @@ mod tests {
         let value: Value = serde_json::from_str(&result.text()).unwrap();
         assert_eq!(value["status"], "no_reply");
         assert_eq!(value["waited_seconds"], 5);
+        assert!(result.display_summary().is_empty());
         assert!(receiver.recv().await.is_some());
         assert!(link.pending_reply.lock().unwrap().is_none());
         assert_ne!(link.progress.state(), SubagentState::WaitingForReply);

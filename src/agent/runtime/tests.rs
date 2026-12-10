@@ -1629,8 +1629,15 @@ fn a_parent_message_answers_an_open_reply_wait_and_is_otherwise_queued() {
         assert_eq!(state.mode, AgentMode::ToolPending, "never cancels work");
         assert!(matches!(
             state.pending_steers.front(),
-            Some(PendingSteer::HarnessNotice(notice)) if notice.contains("also check logs")
+            Some(PendingSteer::ParentMessage(notice)) if notice.contains("also check logs")
         ));
+        let injected = inject_pending_steers(&mut state.pending_steers, &mut state.context);
+        assert!(injected.harness_notice && !injected.user_steer);
+        assert!(state.context.messages().iter().any(|message| matches!(
+            message,
+            Message::User { content, kind: crate::agent::UserMessageKind::ParentMessage }
+                if content.contains("also check logs")
+        )));
     });
 }
 

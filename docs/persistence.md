@@ -28,9 +28,18 @@ unavailable.
 A subagent's transcript is a session file of its own in the same
 `<project_key>` directory. Ylva writes it once, when the subagent finishes.
 
-Messages between a parent and a subagent add no record type: the recipient stores
-them as the hidden harness notice in its transcript, and the sender's call as its
-ordinary tool call and result.
+Messages between a parent and a subagent add no record type. A subagent stores a
+parent's message as a hidden user message with `kind` `parent_message` (a subagent's
+message to its parent is an ordinary hidden harness notice in the parent), and the
+sender's call as its ordinary tool call and result. The parent's answer to a waiting
+`message_parent` call is that call's tool result, marked by a `["reply","received"]`
+entry in its `summary`. Older builds cannot read a transcript with a `parent_message`
+kind.
+
+The session listing's turn count (`user_turns`) counts the active input of a
+transcript: user messages of `kind` `explicit` or `parent_message`, and `message_parent`
+results marked as a reply. Hidden harness notices, and user messages whose `kind` is
+missing or unknown, are not counted.
 
 Manual compression replaces `<session_id>.jsonl` with a lossless
 `<session_id>.jsonl.gz` archive and a `<session_id>.meta.json` file holding the
@@ -536,11 +545,10 @@ Listing, title updates, compression, decompression and cloning the source cannot
 A clone starts from its own creation time, so copied historical timestamps never
 make a new clone look older than it is.
 
-The CLI shows the last use, lists the oldest first, and marks sessions with a
-held exclusive lock as `[live]` on Unix. It groups included subagents beneath
-their parent. All maintenance `--before` selectors use this
-same time and check it again under the session's lock before they change
-anything. Ylva skips a session or group that you used again and that no longer
+The CLI shows the last use, lists the oldest first, and marks sessions with a held exclusive lock as
+live (`, live` in the stats field) on Unix. It groups included subagents beneath their parent. All
+maintenance `--before` selectors use this same time and check it again under the session's lock
+before they change anything. Ylva skips a session or group that you used again and that no longer
 qualifies. See [Session commands](cli-options.md#session-commands).
 
 ## Session export snapshots

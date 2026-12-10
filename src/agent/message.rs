@@ -105,12 +105,16 @@ pub struct ToolResult {
 /// headless CLI output. `ImplicitToolNote` messages are sent to the model
 /// as regular `role: "user"` turns but are **never rendered** in any UI —
 /// they exist solely to give the model richer context (e.g. a denial reason).
+/// `ParentMessage` is a hidden message a parent agent sent to a subagent; it
+/// reaches the model like an implicit note but counts as active input in the
+/// session listing's turn count.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserMessageKind {
     #[default]
     Explicit,
     ImplicitToolNote,
+    ParentMessage,
 }
 
 /// Persisted as one JSONL line by `crate::store` — hence the `serde`

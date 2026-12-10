@@ -237,7 +237,7 @@ async fn listing_groups_archived_and_nested_subagents_with_their_parents() {
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "2026-01-01T00:00:00Z {} root one\n2026-01-02T00:00:00Z {} root two\n",
+            "2026-01-01T00:00:00Z {} [turns: 0, tools: 0] root one\n2026-01-02T00:00:00Z {} [turns: 0, tools: 0] root two\n",
             uuid::Uuid::from_u128(1),
             uuid::Uuid::from_u128(2)
         )
@@ -258,7 +258,7 @@ async fn listing_groups_archived_and_nested_subagents_with_their_parents() {
     .iter()
     .map(|(identity, day, marker, title)| {
         format!(
-            "2026-01-{day:02}T00:00:00Z {marker}{} {title}\n",
+            "2026-01-{day:02}T00:00:00Z {marker}{} [turns: 0, tools: 0] {title}\n",
             uuid::Uuid::from_u128(*identity)
         )
     })
@@ -266,7 +266,7 @@ async fn listing_groups_archived_and_nested_subagents_with_their_parents() {
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "{expected}2026-01-06T00:00:00Z + {} orphan [parent unavailable: {}]\n",
+            "{expected}2026-01-06T00:00:00Z + {} [turns: 0, tools: 0] orphan [parent unavailable: {}]\n",
             uuid::Uuid::from_u128(7),
             uuid::Uuid::from_u128(99)
         )
@@ -2297,15 +2297,15 @@ fn session_list_marks_a_held_writer_lock_but_not_an_unlocked_file() {
 
     let live_listing = list();
     assert!(
-        live_listing
-            .trim_end()
-            .ends_with(&format!("{identity} Session title [live]")),
+        live_listing.trim_end().contains(&format!(
+            "{identity} [turns: 0, tools: 0, live] Session title"
+        )),
         "{live_listing}"
     );
     drop(lock);
     assert!(list()
         .trim_end()
-        .ends_with(&format!("{identity} Session title")));
+        .ends_with(&format!("{identity} [turns: 0, tools: 0] Session title")));
     assert!(lock_path.is_file());
 }
 
@@ -2339,7 +2339,10 @@ async fn listing_is_sorted_filtered_safe_and_diagnoses_bad_headers() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text.lines().count(), 1);
-    assert!(text.contains(&format!("{} Title", store.session_id())));
+    assert!(text.contains(&format!(
+        "{} [turns: 0, tools: 0, live] Title",
+        store.session_id()
+    )));
     assert!(!text.contains(&subagent.session_id().to_string()));
     assert!(String::from_utf8(output.stderr)
         .unwrap()
@@ -2578,7 +2581,7 @@ async fn listing_exact_output_uses_timestamp_instants_then_uuid_and_launch_scope
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "2026-01-01T00:00:00Z {} one safe line\n2026-01-01T00:00:00Z {} one safe line\n",
+            "2026-01-01T00:00:00Z {} [turns: 0, tools: 0] one safe line\n2026-01-01T00:00:00Z {} [turns: 0, tools: 0] one safe line\n",
             uuid::Uuid::from_u128(1),
             uuid::Uuid::from_u128(2)
         )

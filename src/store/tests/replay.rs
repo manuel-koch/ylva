@@ -755,3 +755,68 @@ async fn model_changes_are_placed_by_transcript_position_and_skip_repeated_start
         "Switched to openai/gpt."
     );
 }
+
+#[tokio::test]
+async fn user_turns_count_only_active_input() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let chats_root = temp.path().join("chats");
+    let store = Store::create(
+        &chats_root,
+        temp.path(),
+        Uuid::new_v4(),
+        "openrouter",
+        "gpt-4o",
+        None,
+    )
+    .expect("session");
+    let parent_reply = |summary: Vec<(String, String)>| Message::ToolResult {
+        value: crate::agent::ToolResult {
+            id: Uuid::new_v4(),
+            name: "message_parent".to_string(),
+            result: "answer".to_string(),
+            attachments: vec![],
+            result_section_id: None,
+            result_metadata: None,
+            result_metadata_schema: None,
+            summary,
+            content_sections: vec![],
+            duration: std::time::Duration::ZERO,
+            duration_measured: false,
+        },
+    };
+    let (reply_key, reply_value) = crate::subagent_messaging::PARENT_REPLY_SUMMARY;
+    store.record_message(&user_message("task"));
+    store.record_message(&Message::User {
+        content: "steer".to_string(),
+        kind: UserMessageKind::ParentMessage,
+    });
+    store.record_message(&Message::User {
+        content: "hidden notice".to_string(),
+        kind: UserMessageKind::ImplicitToolNote,
+    });
+    store.record_message(&parent_reply(vec![(
+        reply_key.to_string(),
+        reply_value.to_string(),
+    )]));
+    store.record_message(&parent_reply(vec![]));
+    store.flush().await;
+
+    let key = project_key(temp.path());
+    let summary = Store::list_sessions(&chats_root, &key).unwrap().remove(0);
+    assert_eq!(summary.user_turns, 3);
+
+    // Messages without a kind, or with one this build does not know, never count.
+    let mut transcript = std::fs::read_to_string(&summary.path).unwrap();
+    for message in [
+        serde_json::json!({"role": "user", "content": "legacy"}),
+        serde_json::json!({"role": "user", "content": "other", "kind": "future_kind"}),
+    ] {
+        transcript.push_str(&format!(
+            "{}\n",
+            serde_json::json!({"type": "message", "message": message})
+        ));
+    }
+    std::fs::write(&summary.path, transcript).unwrap();
+    let summary = Store::list_sessions(&chats_root, &key).unwrap().remove(0);
+    assert_eq!(summary.user_turns, 3);
+}

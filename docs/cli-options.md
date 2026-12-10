@@ -463,14 +463,22 @@ the renderer's layout; it is not a runtime configuration file.
 ### Listing and maintenance
 
 `ylva session list [--include-subagents] [--format <text|json>]` lists every session for the
-canonicalized launch directory as `<timestamp> <session-id> <title>`. The timestamp is last-use
+canonicalized launch directory as
+`<timestamp> <session-id> [turns: N, tools: M[, live]] <title>`. The timestamp is last-use
 time: the latest persisted event timestamp, with creation time as the baseline when no later
 timestamp exists. Resuming records a new startup event; committing messages and other timestamped
 activity advances last use. Listing, title rewrites, source cloning, and maintenance do not advance
 it. Titles are rendered on one safe line. By default only roots are shown, least recently used
 first.
 
-On Unix, a row ends with `[live]` if an exclusive session lock was held when
+`turns` is the session's active input (see `user_turns` in [JSON output](#json-output)) and `tools`
+the total number of tool calls; a session without activity prints `[turns: 0, tools: 0]`. Values
+equal the JSON `user_turns` and the sum of `tool_call_counts` (see [JSON output](#json-output)): a
+root row rolls up tool calls over itself and all its subagents, also without `--include-subagents`,
+while every non-root row reports only its own calls, so summing all rows double-counts subagent
+calls. The per-tool breakdown is available in JSON and the `/session` popup.
+
+On Unix, the stats field ends with `, live` if an exclusive session lock was held when
 checked. This means the session can be open and idle, not necessarily generating
 a response. The marker also applies to subagents shown with `--include-subagents`.
 
@@ -479,14 +487,14 @@ parent, with a `+` marker after the timestamp and two additional spaces per deep
 nesting level:
 
 ```text
-<last-used-at> <root-uuid> Root title
-<last-used-at> + <subagent-uuid> Subagent title
-<last-used-at>   + <nested-subagent-uuid> Nested title
+<last-used-at> <root-uuid> [turns: 3, tools: 9] Root title
+<last-used-at> + <subagent-uuid> [turns: 1, tools: 4] Subagent title
+<last-used-at>   + <nested-subagent-uuid> [turns: 1, tools: 2] Nested title
 ```
 
 Roots and siblings are ordered by last use, oldest first, with UUID tie-breakers. This is a
 parent-grouped listing, not a globally chronological timeline. Subagents with
-missing or unreadable parents remain visible with `[parent unavailable: <uuid>]`.
+missing or unreadable parents remain visible with `[parent unavailable: <uuid>]` after the title.
 Parent cycles produce warnings without hiding sessions. Grouping follows the
 stored parent identity; shared subagent transcripts are not duplicated under clones.
 
@@ -510,7 +518,7 @@ the exit code does not depend on the format (see
 | `depth` | integer | `0` for roots, `1` and deeper for subagents |
 | `live` | boolean or `null` | Writer lock held; `null` where the lock cannot be checked (non-Unix or check error, which also warns on stderr) |
 | `parent_unavailable` | boolean | `true` only when the parent session is missing or unreadable; parent cycles only warn on stderr |
-| `user_turns` | integer | The session's own committed user messages; `0` without messages |
+| `user_turns` | integer | The session's own active input: user messages, and for subagents also parent messages and replies to a waiting `message_parent`; hidden harness notices are not counted; `0` without messages |
 | `tool_call_counts` | object | Tool name to call count, alphabetical keys, `{}` when none |
 
 `tool_call_counts` of a root session (`parent_session_id` `null`) is rolled up

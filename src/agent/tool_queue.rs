@@ -605,6 +605,9 @@ pub(crate) enum PendingSteer {
     User(String),
     /// A message from another agent; injected as a hidden harness notice.
     HarnessNotice(String),
+    /// A message from the parent agent; injected like a harness notice but
+    /// recorded as active input for the session listing's turn count.
+    ParentMessage(String),
 }
 
 /// What [`inject_pending_steers`] put into the context.
@@ -636,6 +639,10 @@ pub(super) fn inject_pending_steers(
             }
             PendingSteer::HarnessNotice(notice) => {
                 context.push_async_harness_notice(notice);
+                injected.harness_notice = true;
+            }
+            PendingSteer::ParentMessage(notice) => {
+                context.push_parent_message(notice);
                 injected.harness_notice = true;
             }
         }

@@ -91,6 +91,10 @@ pub fn validate_message(text: &str, limit_bytes: usize) -> Result<(), MessageVal
     Ok(())
 }
 
+/// Summary entry on a `message_parent` result that carries the parent's
+/// reply; the session listing counts such a result as active parent input.
+pub const PARENT_REPLY_SUMMARY: (&str, &str) = ("reply", "received");
+
 /// Notice appended to a subagent's context for a parent message.
 pub fn parent_message_notice(text: &str) -> String {
     format!("[Message from your parent agent] {text}")

@@ -615,11 +615,7 @@ fn session_activity(
         if event.get("type").and_then(|kind| kind.as_str()) == Some("message") {
             has_messages = true;
             let message = event.get("message");
-            if message
-                .and_then(|message| message.get("role"))
-                .and_then(|role| role.as_str())
-                == Some("user")
-            {
+            if message.is_some_and(is_active_input) {
                 user_turns += 1;
             }
             for call in message
@@ -676,6 +672,32 @@ fn session_activity(
         user_turns,
         tool_call_counts,
     })
+}
+
+/// Active input: a user or parent-agent message, or a parent's reply to a
+/// blocking `message_parent` call. Hidden harness notices, and messages whose
+/// kind is missing or unknown (for example from other builds), are not counted.
+fn is_active_input(message: &serde_json::Value) -> bool {
+    let text = |key: &str| message.get(key).and_then(|value| value.as_str());
+    match text("role") {
+        Some("user") => matches!(text("kind"), Some("explicit" | "parent_message")),
+        Some("tool_result") => {
+            let (key, value) = crate::subagent_messaging::PARENT_REPLY_SUMMARY;
+            text("name") == Some(crate::agent::tools::message_parent::MessageParentTool::NAME)
+                && message
+                    .get("summary")
+                    .and_then(|summary| summary.as_array())
+                    .is_some_and(|entries| {
+                        entries.iter().any(|entry| {
+                            entry.as_array().is_some_and(|pair| {
+                                pair.first().and_then(|item| item.as_str()) == Some(key)
+                                    && pair.get(1).and_then(|item| item.as_str()) == Some(value)
+                            })
+                        })
+                    })
+        }
+        _ => false,
+    }
 }
 
 struct SessionActivity {
