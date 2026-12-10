@@ -233,16 +233,26 @@ struct SessionListRecord {
     depth: usize,
     live: Option<bool>,
     parent_unavailable: bool,
+    user_turns: usize,
+    tool_call_counts: BTreeMap<String, usize>,
 }
 
+/// `sessions` is the complete listing, so root rollups also cover hidden subagents.
 fn write_session_json(
+    sessions: &[SessionSummary],
     entries: &[ListEntry],
     output: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> std::io::Result<()> {
+    let mut root_totals = SessionSummary::root_tool_call_counts(sessions);
     let mut records = Vec::with_capacity(entries.len());
     for entry in entries {
         let session = entry.session;
+        let tool_call_counts = if session.parent_session.is_none() {
+            root_totals.remove(&session.session_id).unwrap_or_default()
+        } else {
+            session.tool_call_counts.clone()
+        };
         records.push(SessionListRecord {
             session_id: session.session_id,
             title: single_line_display(&session.title),
@@ -253,6 +263,8 @@ fn write_session_json(
             depth: entry.depth,
             live: session_liveness(session, diagnostics)?,
             parent_unavailable: matches!(entry.parent_state, ParentState::Unavailable(_)),
+            user_turns: session.user_turns,
+            tool_call_counts,
         });
     }
     serde_json::to_writer(&mut *output, &records)?;
@@ -296,7 +308,7 @@ fn run_for_project(
             let entries = list_entries(&sessions, *include_subagents, diagnostics)?;
             match format {
                 ListFormat::Text => write_session_text(&entries, output, diagnostics)?,
-                ListFormat::Json => write_session_json(&entries, output, diagnostics)?,
+                ListFormat::Json => write_session_json(&sessions, &entries, output, diagnostics)?,
             }
             Ok(0)
         }

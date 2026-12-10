@@ -110,7 +110,7 @@ fn json_listing(
     let mut output = Vec::new();
     let mut diagnostics = Vec::new();
     let entries = list_entries(sessions, include_subagents, &mut diagnostics).unwrap();
-    write_session_json(&entries, &mut output, &mut diagnostics).unwrap();
+    write_session_json(sessions, &entries, &mut output, &mut diagnostics).unwrap();
     let text = String::from_utf8(output).unwrap();
     assert!(text.ends_with('\n'));
     (
@@ -162,6 +162,53 @@ fn json_listing_reports_hierarchy_in_text_order_with_all_fields() {
     let orphan = &records[0];
     assert_eq!(orphan["parent_unavailable"], true);
     assert_eq!(orphan["depth"], 1);
+}
+
+#[test]
+fn json_listing_reports_turns_and_tool_calls_with_root_rollup() {
+    let mut root = session_summary(1, None, 1);
+    root.user_turns = 3;
+    root.tool_call_counts = [("bash".to_string(), 2), ("read".to_string(), 1)].into();
+    let mut subagent = session_summary(2, Some(1), 2);
+    subagent.user_turns = 1;
+    subagent.tool_call_counts = [("bash".to_string(), 4)].into();
+    let idle = session_summary(3, None, 3);
+    let sessions = [root, subagent, idle];
+
+    let (value, _) = json_listing(&sessions, true);
+    let by_identity = |identity: u128| {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["session_id"] == uuid::Uuid::from_u128(identity).to_string())
+            .unwrap()
+    };
+    assert_eq!(by_identity(1)["user_turns"], 3);
+    assert_eq!(
+        by_identity(1)["tool_call_counts"],
+        serde_json::json!({"bash": 6, "read": 1})
+    );
+    assert_eq!(by_identity(2)["user_turns"], 1);
+    assert_eq!(
+        by_identity(2)["tool_call_counts"],
+        serde_json::json!({"bash": 4})
+    );
+    assert_eq!(by_identity(3)["user_turns"], 0);
+    assert_eq!(by_identity(3)["tool_call_counts"], serde_json::json!({}));
+
+    let (value, _) = json_listing(&sessions, false);
+    assert_eq!(value.as_array().unwrap().len(), 2);
+    let rolled_up = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["session_id"] == uuid::Uuid::from_u128(1).to_string())
+        .unwrap();
+    assert_eq!(
+        rolled_up["tool_call_counts"],
+        serde_json::json!({"bash": 6, "read": 1})
+    );
 }
 
 #[test]

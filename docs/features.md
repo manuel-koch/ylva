@@ -179,8 +179,8 @@ intact.
   On Unix, sessions with a held writer lock are marked `[live]`.
   `--include-subagents` groups subagents beneath their parents with nested `+`
   markers; timestamps show the latest persisted activity, not creation time.
-  `--format json` prints the same sessions as a machine-readable JSON array
-  ([fields](cli-options.md#json-output)).
+  `--format json` prints the same sessions as a machine-readable JSON array,
+  including turn and tool-call counts ([fields](cli-options.md#json-output)).
   Manual `delete`, `compress`, and `decompress` commands accept UUIDs,
   `--before`, or `--all` and support read-only previews. `--before` compares last
   use, preserving recently resumed sessions regardless of their creation age.

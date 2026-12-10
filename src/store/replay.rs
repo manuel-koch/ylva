@@ -52,6 +52,37 @@ pub struct SessionSummary {
     pub path: PathBuf,
 }
 
+impl SessionSummary {
+    /// Tool call counts of every session rolled up into the root it descends from,
+    /// keyed by that root's identity. Parent cycles are cut by a hop guard.
+    pub fn root_tool_call_counts(
+        sessions: &[SessionSummary],
+    ) -> std::collections::HashMap<Uuid, BTreeMap<String, usize>> {
+        let parents: std::collections::HashMap<Uuid, Uuid> = sessions
+            .iter()
+            .filter_map(|session| Some((session.session_id, session.parent_session?)))
+            .collect();
+        let mut totals: std::collections::HashMap<Uuid, BTreeMap<String, usize>> =
+            std::collections::HashMap::new();
+        for session in sessions {
+            let mut root = session.session_id;
+            let mut hops = 0;
+            while let Some(parent) = parents.get(&root) {
+                root = *parent;
+                hops += 1;
+                if hops > parents.len() {
+                    break;
+                }
+            }
+            let root_totals = totals.entry(root).or_default();
+            for (name, count) in &session.tool_call_counts {
+                *root_totals.entry(name.clone()).or_insert(0) += count;
+            }
+        }
+        totals
+    }
+}
+
 /// One session's full persisted state, as [`Store::read_session_state`]
 /// returns it.
 /// A model switch that happened mid-conversation, placed in the transcript.

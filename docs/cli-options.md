@@ -510,6 +510,13 @@ the exit code does not depend on the format (see
 | `depth` | integer | `0` for roots, `1` and deeper for subagents |
 | `live` | boolean or `null` | Writer lock held; `null` where the lock cannot be checked (non-Unix or check error, which also warns on stderr) |
 | `parent_unavailable` | boolean | `true` only when the parent session is missing or unreadable; parent cycles only warn on stderr |
+| `user_turns` | integer | The session's own committed user messages; `0` without messages |
+| `tool_call_counts` | object | Tool name to call count, alphabetical keys, `{}` when none |
+
+`tool_call_counts` of a root session (`parent_session_id` `null`) is rolled up
+over itself and all its subagents, also without `--include-subagents`, matching
+the `/session` popup. Every non-root row reports only its own calls, so summing
+all rows double-counts subagent calls.
 
 Conventions: `snake_case` names, RFC 3339 timestamps, explicit `null` rather
 than omitted fields. Changes are additive only and there is no schema version
