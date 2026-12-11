@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0](https://github.com/manuel-koch/ylva/compare/v0.41.0...v0.42.0) - 2026-12-11
+
+### Added
+
+- *(session)* [**breaking**] show turns and tool calls in plain `ylva session list`
+- Include user-turns and tool-call counts in session list JSON
+
+### Fixed
+
+- *(agent)* pace rapid get_subagent_status calls per parent
+- Try to detect difference between context cutoff and exhausted
+
 ## [0.41.0](https://github.com/manuel-koch/ylva/compare/v0.40.0...v0.41.0) - 2026-12-09
 
 ### Added
