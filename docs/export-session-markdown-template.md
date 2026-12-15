@@ -97,6 +97,19 @@ Task: {{subagent_task}}
 > Content withheld.
 [[end]]
 
+[[if the session recorded board events]]
+## Board
+
+### `{{key}}`
+
+- Status: {{status}}
+- Author: {{author}}
+- Revision: {{revision}}
+- Claimant: {{claimant}}
+
+{{entry_text}}
+[[end]]
+
 [[if an incomplete trailing line is omitted]]
 > Incomplete trailing content omitted.
 [[end]]

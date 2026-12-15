@@ -221,3 +221,73 @@ async fn meta_records_the_root_agent_type_and_omits_it_when_unset() {
         "a header without the field reads back as unset"
     );
 }
+
+#[test]
+fn board_write_round_trips_with_the_contract_field_names() {
+    let claimant = Uuid::new_v4();
+    let event = StoreEvent::BoardWrite {
+        version: EVENT_VERSION,
+        timestamp: "2026-01-01T00:00:00.000Z".to_string(),
+        revision: 7,
+        key: "plan.api".to_string(),
+        text: "draft".to_string(),
+        author: "root".to_string(),
+        status: "in_progress".to_string(),
+        claimant: Some(claimant.to_string()),
+    };
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["type"], "board_write");
+    assert_eq!(value["revision"], 7);
+    assert_eq!(value["key"], "plan.api");
+    assert_eq!(value["status"], "in_progress");
+    assert_eq!(value["claimant"], claimant.to_string());
+    assert_eq!(serde_json::from_value::<StoreEvent>(value).unwrap(), event);
+}
+
+#[test]
+fn board_write_without_a_claimant_omits_the_field_and_tolerates_unknown_fields() {
+    let value = serde_json::json!({
+        "type": "board_write",
+        "version": 1,
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "revision": 1,
+        "key": "plan",
+        "text": "x",
+        "author": "harness",
+        "status": "open",
+        "added_later": true,
+    });
+    let event = serde_json::from_value::<StoreEvent>(value).unwrap();
+    assert!(matches!(
+        &event,
+        StoreEvent::BoardWrite { claimant: None, .. }
+    ));
+    assert!(serde_json::to_value(&event)
+        .unwrap()
+        .get("claimant")
+        .is_none());
+}
+
+#[test]
+fn board_delete_round_trips_and_defaults_a_missing_version() {
+    let event = StoreEvent::BoardDelete {
+        version: EVENT_VERSION,
+        timestamp: "2026-01-01T00:00:00.000Z".to_string(),
+        revision: 8,
+        key: "plan.api".to_string(),
+        author: "root".to_string(),
+    };
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["type"], "board_delete");
+    assert_eq!(
+        serde_json::from_value::<StoreEvent>(value.clone()).unwrap(),
+        event
+    );
+
+    let mut legacy = value;
+    legacy.as_object_mut().unwrap().remove("version");
+    assert!(matches!(
+        serde_json::from_value::<StoreEvent>(legacy).unwrap(),
+        StoreEvent::BoardDelete { version: 0, .. }
+    ));
+}

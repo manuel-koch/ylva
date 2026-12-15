@@ -32,7 +32,7 @@ struct RunState {
     system_prompt: Option<SystemPromptOrigins>,
     own_run_id: Option<Uuid>,
     subagent_manager: Option<crate::subagent_manager::SubagentManager>,
-    status_pacing: tool_queue::subagent_tools::StatusPacing,
+    poll_pacing: tool_queue::subagent_tools::PollPacing,
     max_tool_iterations: usize,
     batch_cap: usize,
     agent_type: Option<String>,
@@ -52,6 +52,10 @@ struct RunState {
     pending_steers: VecDeque<PendingSteer>,
     /// Present for a subagent that can message its parent.
     parent_link: Option<crate::subagent_messaging::ParentLink>,
+    /// Shared board; the root closes it when its run ends or is stopped.
+    board: Option<crate::agent::blackboard::Blackboard>,
+    /// Ends this agent's `board_wait` when a message is queued for it.
+    wait_interrupt: Option<crate::agent::blackboard::wake::WaitInterrupt>,
     /// Model switches recorded but not yet applied to a request; see
     /// [`RunState::apply_pending_model_changes`].
     pending_model_changes: VecDeque<PendingModelChange>,
@@ -105,7 +109,49 @@ enum LoopControl {
     Finished,
 }
 
+/// Closes the board when the root agent loop ends for any reason, so no
+/// subagent keeps waiting on a board nobody will write to; a new root prompt
+/// reopens it.
+struct RootBoardCloser(Option<crate::agent::blackboard::Blackboard>);
+
+impl RootBoardCloser {
+    fn new(board: Option<crate::agent::blackboard::Blackboard>, is_subagent: bool) -> Self {
+        Self(board.filter(|_| !is_subagent))
+    }
+}
+
+impl Drop for RootBoardCloser {
+    fn drop(&mut self) {
+        if let Some(board) = &self.0 {
+            board.close();
+        }
+    }
+}
+
 impl RunState {
+    fn interrupt_board_wait(&self) {
+        if let Some(interrupt) = &self.wait_interrupt {
+            interrupt.fire();
+        }
+    }
+
+    /// Wakes every board waiter with `root_cancelled`; only the root closes.
+    fn close_board_for_root_stop(&self) {
+        if !self.is_subagent {
+            if let Some(board) = &self.board {
+                board.close();
+            }
+        }
+    }
+
+    fn reopen_board_for_root_prompt(&self) {
+        if !self.is_subagent {
+            if let Some(board) = &self.board {
+                board.reopen();
+            }
+        }
+    }
+
     /// Consume the state at loop exit, publishing a subagent's final status
     /// snapshot first and returning its context.
     fn into_final_context(self) -> Context {
@@ -122,7 +168,7 @@ impl RunState {
             && self.pending_tools.is_empty()
             && self.current_cancel.is_none()
             && self.current_tool_cancel.is_none()
-            && !self.status_pacing.is_waiting()
+            && !self.poll_pacing.is_waiting()
             && self.cancelled_run_ids.is_empty()
             && self
                 .subagent_manager
@@ -194,7 +240,7 @@ impl RunState {
             &mut self.pending_steers,
             &mut self.pending_model_changes,
             &mut self.subagent_manager,
-            &mut self.status_pacing,
+            &mut self.poll_pacing,
             &mut self.spawn_content_sections,
             self.own_run_id,
             &mut self.pending_subagent_finish_reprompt,
@@ -204,6 +250,16 @@ impl RunState {
         )
         .instrument(session_span)
         .await;
+        // A message may have arrived before a later wait in the same batch.
+        // Preserve its wake until every queued notice is delivered; once the
+        // queue is drained, discard any unused permit before a future wait.
+        if self.pending_steers.is_empty() && self.current_tool_cancel.is_none() {
+            if let Some(interrupt) = &self.wait_interrupt {
+                interrupt.clear();
+            }
+        } else if !self.pending_steers.is_empty() && self.current_tool_cancel.is_some() {
+            self.interrupt_board_wait();
+        }
     }
 }
 
@@ -237,6 +293,8 @@ impl AgentLoop {
         let mut subagent_ui_rx = self.subagent_ui_rx.take();
         let mut subagent_message_rx = self.subagent_message_rx.take();
         let parent_link = self.parent_link.clone();
+        let board = self.board.clone();
+        let wait_interrupt = self.wait_interrupt.clone();
         let max_tool_iterations = self.max_tool_iterations;
         #[cfg(test)]
         let batch_cap = self.test_batch_cap;
@@ -293,6 +351,9 @@ impl AgentLoop {
                 compaction_timeout,
             );
             compaction.set_activity_sender(ui_tx.clone(), own_run_id);
+            if let Some(board) = &board {
+                compaction.set_board(board.clone());
+            }
             let root_capacity_warning = compaction.capacity_warning(engine.clone());
             let startup_ui_tx = ui_tx.clone();
             let startup_agent_label = agent_type
@@ -412,7 +473,7 @@ impl AgentLoop {
                 system_prompt,
                 own_run_id,
                 subagent_manager,
-                status_pacing: Default::default(),
+                poll_pacing: Default::default(),
                 max_tool_iterations,
                 batch_cap,
                 agent_type,
@@ -431,6 +492,8 @@ impl AgentLoop {
                 current_tool_cancel,
                 pending_steers,
                 parent_link,
+                board,
+                wait_interrupt,
                 pending_model_changes: VecDeque::new(),
                 pending_tools,
                 iterations,
@@ -445,6 +508,7 @@ impl AgentLoop {
                 execution_span: parent_span.clone(),
             };
 
+            let _root_board_closer = RootBoardCloser::new(state.board.clone(), state.is_subagent);
             let mut grant_changes = state
                 .registry
                 .grant_state()
@@ -600,12 +664,12 @@ impl AgentLoop {
                 }
                 }
                 _ = async {
-                    match state.status_pacing.deadline() {
+                    match state.poll_pacing.deadline() {
                         Some(deadline) => tokio::time::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
-                }, if state.status_pacing.is_waiting() => {
-                    state.status_pacing.finish(
+                }, if state.poll_pacing.is_waiting() => {
+                    state.poll_pacing.finish(
                         &mut state.subagent_manager,
                         &mut state.context,
                         &state.ui_tx,

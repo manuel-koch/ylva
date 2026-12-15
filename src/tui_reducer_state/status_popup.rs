@@ -31,7 +31,15 @@ pub struct StatusPopupState {
 
 impl AppState {
     /// Shows `snapshot` in the status popup, replacing any previous one.
-    pub fn open_status_popup(&mut self, snapshot: StatusSnapshot) {
+    pub fn open_status_popup(&mut self, mut snapshot: StatusSnapshot) {
+        snapshot.board_entries = self.board.as_ref().map(|board| {
+            let mut entries = board.snapshot();
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.revision));
+            entries
+                .into_iter()
+                .map(|entry| (entry.key.as_str().to_string(), entry.status))
+                .collect()
+        });
         self.focus = Focus::StatusPopup;
         self.clear_help_selection();
         self.status_popup = StatusPopupState {

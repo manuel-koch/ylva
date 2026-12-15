@@ -476,6 +476,46 @@ fn subagent_context_usage_update_projects_for_active_subagent_without_replacing_
 }
 
 #[tokio::test]
+async fn board_changes_show_a_bubble_only_for_non_root_authors() {
+    use crate::agent::blackboard::{BoardAuthor, BoardStatus};
+
+    let (mut state, mut textarea, cmd_tx, _cmd_rx) = setup();
+    let textarea_context = textarea_ctx_from(&textarea);
+    for author in [
+        BoardAuthor::Root,
+        BoardAuthor::Run(uuid::Uuid::from_u128(1)),
+    ] {
+        process_one_update(
+            &mut state,
+            &mut textarea,
+            &cmd_tx,
+            &textarea_context,
+            &UiUpdate::BoardChange {
+                author,
+                key: "plan".to_string(),
+                revision: 1,
+                status: BoardStatus::Open,
+                deleted: false,
+                text: "steps".to_string(),
+            },
+            &mut MouseDrag::default(),
+            &mut NoopClipboard,
+            &mut PendingRunIds::default(),
+        )
+        .await;
+    }
+    let bubbles = state
+        .chat_entries
+        .iter()
+        .filter(|entry| {
+            matches!(entry, ChatEntry::ToolBubble { name, .. }
+                if name == crate::tui_reducer_state::BOARD_UPDATE_BUBBLE_NAME)
+        })
+        .count();
+    assert_eq!(bubbles, 1);
+}
+
+#[tokio::test]
 async fn engine_notices_render_as_transcript_notices() {
     let (mut state, mut textarea, cmd_tx, _cmd_rx) = setup();
     let textarea_context = textarea_ctx_from(&textarea);

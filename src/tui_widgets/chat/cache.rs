@@ -35,8 +35,9 @@ use crate::tui_reducer_state::{BubbleExpansionTarget, ChatEntry, ToolCallState, 
 use crate::tui_render_state::TuiState;
 
 use super::super::bubbles::{
-    append_agent_message_lines, append_assistant_lines, append_streaming_lines,
-    append_streaming_thinking_lines, append_thinking_lines, append_user_lines, BubbleStyle,
+    append_agent_message_lines, append_assistant_lines, append_queued_agent_message_lines,
+    append_streaming_lines, append_streaming_thinking_lines, append_thinking_lines,
+    append_user_lines, BubbleStyle,
 };
 use super::super::footer::plural_noun;
 use super::super::tool_bubble::{append_tool_layout, ToolBubbleArgs};
@@ -45,6 +46,18 @@ use super::{
     append_logo, apply_selection_highlight_to_line, line_alignment_offset, render_chat_scrollbar,
     rendered_line_selection_data,
 };
+
+/// The argument folded into the bubble title as `Title (value)`: the tool's
+/// own, or the author of a synthetic board update bubble.
+pub(super) fn tool_subtype_argument(
+    name: &str,
+    tool: Option<&dyn crate::agent::tools::Tool>,
+) -> Option<&'static str> {
+    tool.and_then(|tool| tool.subtype_argument()).or_else(|| {
+        (name == crate::tui_reducer_state::BOARD_UPDATE_BUBBLE_NAME)
+            .then_some(crate::tui_reducer_state::BOARD_UPDATE_AUTHOR_ARGUMENT)
+    })
+}
 
 fn finish_layout(mut layout: EntryLayout, width: u16) -> EntryLayout {
     (layout.selection, layout.prefixes) = rendered_line_selection_data(&layout.rows, width);
@@ -141,7 +154,7 @@ pub(in crate::tui_widgets) fn prepare_cached_header(
         } else {
             tool.as_ref().map(|tool| tool.title())
         };
-        let subtype = tool.as_ref().and_then(|tool| tool.subtype_argument());
+        let subtype = tool_subtype_argument(name, tool.as_deref());
         let mut key = layout_key(
             EntrySlot::Header,
             conversation
@@ -299,10 +312,24 @@ pub(super) fn build_entry(
             }
         }
         ChatEntry::AgentMessage {
+            id,
             from,
             subject,
             text,
-        } => append_agent_message_lines(&mut layout.rows, from, subject, text, body_width),
+            ..
+        } => {
+            append_agent_message_lines(
+                &mut layout.rows,
+                from,
+                subject,
+                text,
+                collapsed,
+                body_width,
+            );
+            layout
+                .tools
+                .push((0, layout.rows.len().saturating_sub(1), *id));
+        }
         ChatEntry::Notice { text } | ChatEntry::WarningNotice { text } => {
             let (marker, color) = if matches!(entry, ChatEntry::WarningNotice { .. }) {
                 ("✗", warning_color())
@@ -387,9 +414,12 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
             } | ChatEntry::ThinkingMessage {
                 collapsed: true,
                 ..
+            } | ChatEntry::AgentMessage {
+                collapsed: true,
+                ..
             }
         ) || match entry {
-            ChatEntry::ToolBubble { id, .. } => {
+            ChatEntry::ToolBubble { id, .. } | ChatEntry::AgentMessage { id, .. } => {
                 source.expansion_feedback == Some(BubbleExpansionTarget::Tool(*id))
             }
             ChatEntry::ThinkingMessage { .. } => {
@@ -407,7 +437,7 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
         {
             let tool = registry.get(name);
             let title = tool.as_ref().map(|tool| tool.title());
-            let subtype = tool.as_ref().and_then(|tool| tool.subtype_argument());
+            let subtype = tool_subtype_argument(name, tool.as_deref());
             let mut key = key;
             key.title = Some(format!(
                 "{title:?}/{subtype:?}/{:?}/{}",
@@ -555,6 +585,26 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
             },
         ));
     }
+    for (index, message) in source.queued_agents.iter().enumerate() {
+        layouts.push(cache.get_or_build(
+            layout_key(
+                EntrySlot::QueuedAgent(index),
+                source.queued_revision,
+                width,
+                false,
+            ),
+            || {
+                let mut layout = EntryLayout::default();
+                append_queued_agent_message_lines(
+                    &mut layout.rows,
+                    &message.from,
+                    &message.subject,
+                );
+                layout.rows.push(Line::default());
+                finish_layout(layout, width)
+            },
+        ));
+    }
     layouts.extend(deferred);
     let changed = update_selection_index(
         &mut cache.conversation,
@@ -597,6 +647,7 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
         slots.extend([EntrySlot::Thinking, EntrySlot::ThinkingChrome]);
     }
     slots.extend((0..source.queued.len()).map(EntrySlot::Queued));
+    slots.extend((0..source.queued_agents.len()).map(EntrySlot::QueuedAgent));
     slots.extend((0..source.pending_notices.len()).map(EntrySlot::PendingNotice));
     cache.retain_slots(&slots);
     let total = cache.conversation.height;

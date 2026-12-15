@@ -268,6 +268,8 @@ pub(super) fn route_mouse(
                 state.agents_popup_scroll(if scroll_up { -1 } else { 1 });
             } else if matches!(state.focus, Focus::StatusPopup) {
                 state.status_popup_scroll(if scroll_up { -1 } else { 1 });
+            } else if matches!(state.focus, Focus::BoardPopup) {
+                state.board_popup_scroll(if scroll_up { -1 } else { 1 });
             } else if matches!(state.slash_overlay, SlashOverlay::ModelPicker { .. })
                 && is_in_overlay_detail_area(state, column, row)
                 && state.layout.slash_overlay.detail_total_rows
@@ -318,6 +320,23 @@ pub(super) fn route_mouse(
         MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
             if state.visible_grant_dialog().is_some() {
                 return click_grant_dialog(state, column, row);
+            }
+            if matches!(state.focus, Focus::BoardPopup) {
+                if !state.layout.board_popup.hit(column, row) {
+                    state.close_board_popup();
+                } else if let Some((line, column)) = state.board_popup_content_position(column, row)
+                {
+                    state.board_popup.selection = Some(ChatSelection {
+                        anchor_line: line,
+                        anchor_col: column,
+                        cursor_line: line,
+                        cursor_col: column,
+                    });
+                    state.board_popup.drag_active = true;
+                } else {
+                    state.board_popup.selection = None;
+                }
+                return vec![];
             }
             if matches!(state.focus, Focus::StatusPopup) {
                 if !state.layout.status_popup.hit(column, row) {
@@ -681,6 +700,15 @@ pub(super) fn route_mouse(
                     return vec![];
                 }
             }
+            if state.board_popup.drag_active {
+                if let Some((line, column)) = state.board_popup_drag_position(column, row) {
+                    if let Some(selection) = state.board_popup.selection.as_mut() {
+                        selection.cursor_line = line;
+                        selection.cursor_col = column;
+                    }
+                }
+                return vec![];
+            }
             if state.status_popup.drag_active {
                 if let Some((line, column)) = state.status_popup_drag_position(column, row) {
                     if let Some(selection) = state.status_popup.selection.as_mut() {
@@ -809,6 +837,15 @@ pub(super) fn route_mouse(
                 return vec![];
             }
 
+            if state.board_popup.drag_active {
+                state.board_popup.drag_active = false;
+                if let Some(text) = state.extract_board_selection_text() {
+                    if !text.is_empty() {
+                        return vec![Effect::CopyToClipboard(text)];
+                    }
+                }
+                return vec![];
+            }
             if state.status_popup.drag_active {
                 state.status_popup.drag_active = false;
                 if let Some(text) = state.extract_status_selection_text() {

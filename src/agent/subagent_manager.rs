@@ -523,6 +523,8 @@ pub struct SubagentManager {
     children: Vec<ChildRecord>,
     message_sender: mpsc::Sender<SubagentMessage>,
     message_receiver: Option<mpsc::Receiver<SubagentMessage>>,
+    /// The tree's board, told when a child run ends.
+    board: Option<crate::agent::blackboard::Blackboard>,
 }
 
 /// Capacity of the channel carrying subagent messages to the parent.
@@ -573,6 +575,23 @@ impl SubagentManager {
             spawn_fn,
             store: None,
             finished_status: crate::agent::FinishedStatusRegistry::default(),
+            board: None,
+        }
+    }
+
+    /// Reports every child run end to `board` (finish, failure, cancellation).
+    pub fn with_board(mut self, board: crate::agent::blackboard::Blackboard) -> Self {
+        self.board = Some(board);
+        self
+    }
+
+    fn record_run_end_on_board(
+        &self,
+        run_id: Uuid,
+        reason: crate::agent::blackboard::RunEndReason,
+    ) {
+        if let Some(board) = &self.board {
+            board.record_run_ended(run_id, reason);
         }
     }
 
@@ -664,6 +683,14 @@ impl SubagentManager {
                 STATUS_FAILURE => SubagentState::Failed,
                 _ => SubagentState::Finished,
             };
+            self.record_run_end_on_board(
+                finish_result.run_id,
+                match state {
+                    SubagentState::Cancelled => crate::agent::blackboard::RunEndReason::Cancelled,
+                    SubagentState::Failed => crate::agent::blackboard::RunEndReason::Failed,
+                    _ => crate::agent::blackboard::RunEndReason::Finished,
+                },
+            );
             let final_status = finish_result
                 .result
                 .clone()
@@ -906,6 +933,12 @@ impl SubagentManager {
                 .finish(SubagentState::Cancelled, Some(STATUS_CANCELLED.to_string()));
         }
         for running in self.running.drain(..) {
+            if let Some(board) = &self.board {
+                board.record_run_ended(
+                    running.run_id,
+                    crate::agent::blackboard::RunEndReason::Cancelled,
+                );
+            }
             running.run_timing.cancel(&running.cancel);
             handles.push((running.handle, running.run_timing.clone()));
             cancelled.push(CancelledSpawn {
@@ -983,6 +1016,62 @@ mod tests {
             "label".to_string(),
             Uuid::new_v4(),
         )
+    }
+
+    fn finish_result_with_status(run_id: Uuid, status: &str) -> FinishResult {
+        FinishResult {
+            run_duration: None,
+            run_id,
+            call_id: Uuid::new_v4(),
+            origin: FinishResultOrigin::Agent,
+            status: status.to_string(),
+            result: None,
+            error: None,
+            sources: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn finish_failure_and_cancel_results_are_reported_to_the_board_with_their_reason() {
+        use crate::agent::blackboard::{Blackboard, RunEndReason};
+        for (status, expected) in [
+            ("success", RunEndReason::Finished),
+            ("unstructured", RunEndReason::Finished),
+            (STATUS_FAILURE, RunEndReason::Failed),
+            (STATUS_CANCELLED, RunEndReason::Cancelled),
+        ] {
+            let board = Blackboard::default();
+            let (manager, _calls) = test_manager();
+            let mut manager = manager.with_board(board.clone());
+            let SpawnStatus::Started(run_id) = spawn_task(&mut manager, "work") else {
+                panic!("the subagent starts immediately");
+            };
+            assert_eq!(board.end_sequence(), 0);
+            manager.record_subagent_result(&finish_result_with_status(run_id, status));
+            manager.on_subagent_finished(run_id);
+            assert_eq!(board.run_end(run_id).unwrap().reason, expected, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_all_reports_every_running_subagent_as_cancelled() {
+        use crate::agent::blackboard::{Blackboard, RunEndReason};
+        let board = Blackboard::default();
+        let (manager, _calls) = test_manager_with_limit(Some(2));
+        let mut manager = manager.with_board(board.clone());
+        let SpawnStatus::Started(first) = spawn_task(&mut manager, "a") else {
+            panic!("starts");
+        };
+        let SpawnStatus::Started(second) = spawn_task(&mut manager, "b") else {
+            panic!("starts");
+        };
+        manager.cancel_all().await;
+        for run_id in [first, second] {
+            assert_eq!(
+                board.run_end(run_id).unwrap().reason,
+                RunEndReason::Cancelled
+            );
+        }
     }
 
     #[test]

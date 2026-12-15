@@ -117,3 +117,61 @@ fn export_diagnoses_uncertain_manifest_publication_without_changing_its_contents
     report::manifest_outcome(&mut diagnostics, &path, &result).unwrap();
     assert!(String::from_utf8_lossy(&diagnostics).contains("export manifest uncertain"));
 }
+
+#[test]
+fn markdown_export_ends_with_the_final_board_and_hides_board_events() {
+    let fixture = tempfile::tempdir().unwrap();
+    let chats = fixture.path().join("chats");
+    let identity = Uuid::new_v4();
+    let key = "test-project";
+    let source = crate::store::session_path(&chats, key, identity);
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let write = |revision: u64, key: &str, text: &str| {
+        serde_json::json!({
+            "type": "board_write", "v": 1, "timestamp": "2026-01-01T00:00:00.000Z",
+            "revision": revision, "key": key, "text": text, "author": "root", "status": "open"
+        })
+    };
+    let records = [
+        serde_json::json!({"type": "meta", "version": 1}),
+        write(1, "plan", "first draft"),
+        write(2, "plan", "**final** plan"),
+        write(3, "scratch", "temporary"),
+        serde_json::json!({
+            "type": "board_delete", "v": 1, "timestamp": "2026-01-01T00:00:01.000Z",
+            "revision": 4, "key": "scratch", "author": "root"
+        }),
+    ];
+    let lines: Vec<String> = records.iter().map(|record| record.to_string()).collect();
+    fs::write(source, lines.join("\n") + "\n").unwrap();
+    let options = SessionExport {
+        session_ids: vec![identity],
+        no_subagents: true,
+        format: ExportFormat::Md,
+        output: None,
+        manifest: None,
+        raw: true,
+        force: false,
+    };
+    let mut output = Vec::new();
+    let mut diagnostics = Vec::new();
+
+    run_export(
+        &options,
+        &chats,
+        key,
+        fixture.path(),
+        &mut output,
+        &mut diagnostics,
+        &|| false,
+    )
+    .unwrap();
+
+    let markdown = String::from_utf8(output).unwrap();
+    assert!(markdown.contains("## Board"), "{markdown}");
+    assert!(markdown.contains("### `plan`"), "{markdown}");
+    assert!(markdown.contains("**final** plan"), "{markdown}");
+    assert!(!markdown.contains("first draft"), "{markdown}");
+    assert!(!markdown.contains("scratch"), "{markdown}");
+    assert!(!markdown.contains("Other event"), "{markdown}");
+}

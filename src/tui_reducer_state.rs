@@ -31,6 +31,7 @@ pub use crate::agent::ContextUsageSource;
 
 mod agents_popup;
 mod app_state;
+mod board_popup;
 mod context_usage;
 mod conversation;
 mod double_click;
@@ -52,11 +53,15 @@ pub use agents_popup::{
     AgentRow, AgentRowKey, AgentRowStatus, AgentsPopupState, AGENTS_POPUP_ROOT_LABEL,
 };
 pub use app_state::AppState;
+pub use board_popup::BoardPopupState;
 pub use context_usage::{format_context_usage, format_context_usage_readout, ContextUsage};
+pub(crate) use conversation::label_subagent_recipient;
 pub use conversation::{
-    project_messages, result_section_ids, ActiveSubagentCounts, BubbleExpansionTarget, ChatEntry,
-    ConversationListState, ConversationView, ResultSection, SubagentConversation, SubagentOutcome,
-    SubagentRunInfo, SubagentViewState, ToolCallState, TurnBuffer, UserMessageState,
+    project_messages, result_section_ids, ActiveSubagentCounts, BoardChangeNote,
+    BubbleExpansionTarget, ChatEntry, ConversationListState, ConversationView, QueuedAgentMessage,
+    ResultSection, SubagentConversation, SubagentOutcome, SubagentRunInfo, SubagentViewState,
+    ToolCallState, TurnBuffer, UserMessageState, BOARD_UPDATE_AUTHOR_ARGUMENT,
+    BOARD_UPDATE_BUBBLE_NAME,
 };
 pub use double_click::DoubleClickTracker;
 pub use engine_save::{

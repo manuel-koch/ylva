@@ -33,7 +33,69 @@ fn snapshot(segments: Vec<ContextSegment>, context_length: usize) -> StatusSnaps
         breakdown: ContextBreakdown::new(segments, context_length),
         timeline: Vec::new(),
         finished_subagent: false,
+        board_entries: None,
     }
+}
+
+fn board_snapshot(entries: &[(&str, crate::agent::blackboard::BoardStatus)]) -> StatusSnapshot {
+    let mut snapshot = snapshot(vec![], 1000);
+    snapshot.board_entries = Some(
+        entries
+            .iter()
+            .map(|(key, status)| (key.to_string(), *status))
+            .collect(),
+    );
+    snapshot
+}
+
+#[test]
+fn board_row_follows_tools_with_keys_and_statuses_in_the_given_order() {
+    use crate::agent::blackboard::BoardStatus;
+    let rows = texts(
+        &board_snapshot(&[
+            ("b.plan", BoardStatus::Done),
+            ("a.task", BoardStatus::InProgress),
+        ]),
+        80,
+    );
+    let tools = rows
+        .iter()
+        .position(|row| row.starts_with("Tools (0)"))
+        .unwrap();
+    assert_eq!(
+        rows[tools + 1],
+        format!("{:<16}b.plan (done), a.task (in_progress)", "Board (2)")
+    );
+}
+
+#[test]
+fn board_row_wraps_under_the_value_column_and_none_shows_for_an_empty_board() {
+    use crate::agent::blackboard::BoardStatus;
+    let entries: Vec<(&str, BoardStatus)> = vec![
+        ("first.entry", BoardStatus::Open),
+        ("second.entry", BoardStatus::Failed),
+        ("third.entry", BoardStatus::Done),
+    ];
+    let rows = texts(&board_snapshot(&entries), 40);
+    let first = rows
+        .iter()
+        .position(|row| row.starts_with("Board (3)"))
+        .unwrap();
+    assert!(rows[first + 1].starts_with(&" ".repeat(16)), "{rows:?}");
+    assert!(rows[first + 1].trim_start().starts_with("third") || rows[first + 1].contains("entry"));
+    let empty = texts(&board_snapshot(&[]), 80);
+    assert!(
+        empty
+            .iter()
+            .any(|row| row == &format!("{:<16}none", "Board (0)")),
+        "{empty:?}"
+    );
+}
+
+#[test]
+fn board_row_is_absent_without_a_board() {
+    let rows = texts(&snapshot(vec![], 1000), 80);
+    assert!(!rows.iter().any(|row| row.starts_with("Board")), "{rows:?}");
 }
 
 fn segment(category: ContextCategory, tokens: usize) -> ContextSegment {

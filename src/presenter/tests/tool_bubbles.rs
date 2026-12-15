@@ -617,6 +617,66 @@ fn arrival_expansion_keeps_a_bottom_pinned_view_pinned_and_matches_names_exactly
 }
 
 #[test]
+fn inter_agent_message_setting_controls_live_tool_arrival_without_affecting_other_tools() {
+    for enabled in [false, true] {
+        let mut state = auto_expand_state(&[], false);
+        state.tui_config.auto_expand_inter_agent_messages = enabled;
+        let subagent = tracked_subagent(&mut state);
+        for (name, run_id) in [
+            ("steer_subagent", None),
+            ("message_parent", Some(subagent)),
+            ("read", None),
+        ] {
+            let id = Uuid::new_v4();
+            update(
+                &mut state,
+                tool_start_event(id, name, run_id),
+                &empty_textarea(),
+            );
+            assert_eq!(bubble_collapsed(&mut state, id), name == "read" || !enabled);
+        }
+        assert!(state.conversation.scroll_locked);
+        assert!(state.pending_bubble_expansion.is_none());
+    }
+}
+
+#[test]
+fn inter_agent_pending_approval_respects_auto_expansion_and_manual_changes() {
+    for initially_expanded in [false, true] {
+        let mut state = auto_expand_state(&[], true);
+        state.tui_config.auto_expand_inter_agent_messages = initially_expanded;
+        let id = Uuid::new_v4();
+        update(
+            &mut state,
+            tool_pending_event(id, "steer_subagent", None),
+            &empty_textarea(),
+        );
+        assert!(!bubble_collapsed(&mut state, id));
+        update(
+            &mut state,
+            tool_start_event(id, "steer_subagent", None),
+            &empty_textarea(),
+        );
+        assert_eq!(bubble_collapsed(&mut state, id), !initially_expanded);
+    }
+    let mut state = auto_expand_state(&[], true);
+    let id = Uuid::new_v4();
+    update(
+        &mut state,
+        tool_pending_event(id, "message_parent", None),
+        &empty_textarea(),
+    );
+    state.toggle_tool_bubble_collapsed(id);
+    state.toggle_tool_bubble_collapsed(id);
+    update(
+        &mut state,
+        tool_start_event(id, "message_parent", None),
+        &empty_textarea(),
+    );
+    assert!(!bubble_collapsed(&mut state, id));
+}
+
+#[test]
 fn defaults_keep_every_tool_bubble_collapsed() {
     let mut state = auto_expand_state(&[], false);
     let id = Uuid::new_v4();
@@ -1004,4 +1064,24 @@ fn restore_agents_popup_cleared_by_manual_open_and_dropped_when_other_popup_open
     );
     assert_eq!(state.focus, Focus::HelpPopup);
     assert!(state.agents_popup_restore.is_none());
+}
+
+#[test]
+fn board_wait_and_bash_start_a_live_timer_when_running_but_other_tools_do_not() {
+    let mut state = AppState::new();
+    state.mode = TuiMode::Streaming;
+    let wait_id = Uuid::new_v4();
+    let read_id = Uuid::new_v4();
+    update(
+        &mut state,
+        tool_start_event(wait_id, "board_wait", None),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        tool_start_event(read_id, "board_read", None),
+        &empty_textarea(),
+    );
+    assert!(state.bash_started_at.contains_key(&wait_id));
+    assert!(!state.bash_started_at.contains_key(&read_id));
 }

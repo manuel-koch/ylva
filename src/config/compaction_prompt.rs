@@ -38,6 +38,9 @@ Preserve:
 - relevant findings, tool results, errors, and verification outcomes
 - exact file paths, URLs, citations, and identifiers needed to continue
 - unresolved questions and uncertainty stated in the conversation
+- shared board keys this agent waits on, claimed, or delegated to a subagent
+  (with its run id), and the next step that depends on them; the board itself
+  holds the entry texts
 
 Put the current state first. Merge repeated information. Reduce earlier
 discussion to the decisions and outcomes that still matter. Keep details

@@ -164,6 +164,10 @@ const STATUS_POPUP_FOOTER_HINTS: &[FooterHint] = &[
     FooterHint::key("↑/↓", "scroll"),
     FooterHint::key("esc", "close"),
 ];
+const BOARD_POPUP_FOOTER_HINTS: &[FooterHint] = &[
+    FooterHint::key("↑/↓", "scroll"),
+    FooterHint::key("esc", "close"),
+];
 const CLARIFY_FOOTER_HINTS: &[FooterHint] = &[
     FooterHint::key("tab", "focus OK/Cancel"),
     FooterHint::key("enter", "activate"),
@@ -310,6 +314,10 @@ pub(super) fn agents_popup_footer_hints() -> &'static [FooterHint] {
 
 pub(super) fn status_popup_footer_hints() -> &'static [FooterHint] {
     STATUS_POPUP_FOOTER_HINTS
+}
+
+pub(super) fn board_popup_footer_hints() -> &'static [FooterHint] {
+    BOARD_POPUP_FOOTER_HINTS
 }
 
 pub(super) fn help_popup_footer_hints(state: &TuiState) -> &'static [FooterHint] {

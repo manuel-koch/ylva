@@ -119,6 +119,25 @@ An agent running a delegated task on behalf of a root agent. A subagent has its
 own agent type and task briefing while remaining part of the root agent's work.
 _Avoid_: child agent, child
 
+**Blackboard**:
+The bounded, keyed set of Markdown notes shared by a root agent and all its
+subagents for one run. It is working memory, not a delivery channel.
+_Avoid_: shared memory, scratchpad
+
+**Blackboard Entry**:
+One keyed note on the blackboard with text, a revision, an author and a status
+(`open`, `in_progress`, `done`, `failed`).
+_Avoid_: board note, blackboard item
+
+**Blackboard Claim**:
+Marking a board entry `in_progress` for one agent; the first writer wins and the
+claim is released when the claimant ends.
+
+**Blackboard Wait**:
+A `board_wait` call that blocks an agent until a board entry changes, the claimant
+or writer ends, a message arrives or a timeout elapses.
+_Avoid_: poll
+
 **Briefing**:
 Task-specific instructions and context supplied to a subagent by its parent.
 

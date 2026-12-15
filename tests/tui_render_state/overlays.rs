@@ -306,6 +306,7 @@ fn agents_popup_replayed_run_shows_recovered_tool_count_without_lazy_load() {
         recorded_duration: None,
         outcome: None,
         messages: vec![],
+        queued_agent_messages: vec![],
         turn_buffer: Default::default(),
         context_usage: None,
         needs_lazy_load: true,

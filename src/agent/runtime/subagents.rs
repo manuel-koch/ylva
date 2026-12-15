@@ -163,7 +163,7 @@ impl RunState {
         canonical_event["result_summarized"] = serde_json::Value::Bool(false);
         canonical_event["result_reduced"] = serde_json::Value::Bool(false);
         let canonical_notice = projected_notice.replace(&result_text, &canonical_event.to_string());
-        if self.status_pacing.is_waiting()
+        if self.poll_pacing.is_waiting()
             || self.current_tool_cancel.is_some()
             || !self.pending_tools.is_empty()
         {
@@ -321,8 +321,8 @@ impl RunState {
 }
 
 impl RunState {
-    /// A running child sent a message: wake an idle parent or queue the notice
-    /// for the next safe point, never interrupting a stream or running tool.
+    /// Wake an idle parent or queue a child's notice for the next safe point.
+    /// A board wait ends to deliver the notice; other running work is not cancelled.
     pub(super) async fn handle_subagent_message(
         &mut self,
         message: crate::subagent_messaging::SubagentMessage,
@@ -337,28 +337,19 @@ impl RunState {
             .and_then(|manager| manager.child_label(message.sender_run_id))
             .unwrap_or_default()
             .to_string();
-        let notice = crate::subagent_messaging::subagent_message_notice(
-            message.sender_run_id,
-            &label,
-            &message.text,
-        );
+        let sender = AgentMessageSender::Subagent {
+            run_id: message.sender_run_id,
+            label,
+        };
         tracing::info!(
             run_id = %message.sender_run_id,
             awaiting_reply = message.awaiting_reply,
             "subagent message received"
         );
         // The sender shows its own tool bubble; only the recipient gets a message entry.
-        let _ = self
-            .ui_tx
-            .send(UiUpdate::AgentMessage {
-                run_id: self.own_run_id,
-                from: "subagent".to_string(),
-                subject: format!("{label} ({})", &message.sender_run_id.to_string()[..8]),
-                text: message.text.clone(),
-            })
-            .await;
         if self.mode == AgentMode::Idle && self.pending_tools.is_empty() {
-            self.context.push_async_harness_notice(notice);
+            self.show_agent_message(&sender, &message.text).await;
+            self.context.push_agent_message(sender, message.text);
             if !bump_and_check_iteration_cap(
                 &mut self.iterations,
                 self.max_tool_iterations,
@@ -374,8 +365,56 @@ impl RunState {
                 self.start_request();
             }
         } else {
-            self.pending_steers
-                .push_back(PendingSteer::HarnessNotice(notice));
+            self.queue_agent_message(sender, message.text).await;
+            self.interrupt_board_wait();
+        }
+    }
+
+    /// Shows a received agent message in the transcript at once.
+    async fn show_agent_message(&mut self, sender: &AgentMessageSender, text: &str) {
+        let _ = self
+            .ui_tx
+            .send(UiUpdate::AgentMessage {
+                run_id: self.own_run_id,
+                from: sender.role().to_string(),
+                subject: sender.subject(),
+                text: text.to_string(),
+            })
+            .await;
+    }
+
+    /// Holds a received agent message for the next safe point and shows it as
+    /// queued until then, so it never appears before content the model produced
+    /// without having seen it.
+    async fn queue_agent_message(&mut self, sender: AgentMessageSender, text: String) {
+        let _ = self
+            .ui_tx
+            .send(UiUpdate::AgentMessageQueued {
+                run_id: self.own_run_id,
+                from: sender.role().to_string(),
+                subject: sender.subject(),
+                text: text.clone(),
+            })
+            .await;
+        self.pending_steers
+            .push_back(PendingSteer::AgentMessage { sender, text });
+    }
+
+    /// Drops every queued steer without sending it; queued agent messages leave
+    /// the TUI queue.
+    pub(super) async fn discard_pending_steers(&mut self) {
+        let had_agent_message = self
+            .pending_steers
+            .iter()
+            .any(|steer| matches!(steer, PendingSteer::AgentMessage { .. }));
+        self.pending_steers.clear();
+        if had_agent_message {
+            let _ = self
+                .ui_tx
+                .send(UiUpdate::AgentMessagesCommitted {
+                    run_id: self.own_run_id,
+                })
+                .await;
         }
     }
 
@@ -385,33 +424,29 @@ impl RunState {
             tracing::warn!("parent message received by an agent without a parent link");
             return;
         };
-        let _ = self
-            .ui_tx
-            .send(UiUpdate::AgentMessage {
-                run_id: Some(link.own_run_id),
-                from: "parent".to_string(),
-                subject: String::new(),
-                text: text.clone(),
-            })
-            .await;
+        let reply_text = text.clone();
         let waiting_reply = link
             .pending_reply
             .lock()
             .ok()
             .and_then(|mut slot| slot.take());
         match waiting_reply {
-            Some(sender) => {
-                if let Err(unsent) = sender.send(text) {
-                    // The waiting call went away; keep the message instead.
-                    self.pending_steers.push_back(PendingSteer::ParentMessage(
-                        crate::subagent_messaging::parent_message_notice(&unsent),
-                    ));
+            Some(sender) => match sender.send(text) {
+                Ok(()) => {
+                    self.show_agent_message(&AgentMessageSender::Parent, &reply_text)
+                        .await
                 }
-            }
+                Err(unsent) => {
+                    self.interrupt_board_wait();
+                    // The waiting call went away; keep the message instead.
+                    self.queue_agent_message(AgentMessageSender::Parent, unsent)
+                        .await;
+                }
+            },
             None => {
-                self.pending_steers.push_back(PendingSteer::ParentMessage(
-                    crate::subagent_messaging::parent_message_notice(&text),
-                ));
+                self.queue_agent_message(AgentMessageSender::Parent, text)
+                    .await;
+                self.interrupt_board_wait();
             }
         }
     }

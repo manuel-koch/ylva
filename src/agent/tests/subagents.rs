@@ -220,6 +220,7 @@ fn subagent_role_run_returns_immediately_after_finish_tool_is_called() {
 
         let (mut agent_loop, mut ui_rx) = AgentLoop::new(engine, registry);
         agent_loop = agent_loop.with_subagent_role(SubagentRoleConfig {
+            board: None,
             run_id,
             call_id,
             session_id: None,
@@ -398,6 +399,7 @@ fn subagent_role_iteration_cap_exceeded_returns_err_not_unstructured_ok() {
             agent_loop
                 .with_max_tool_iterations(3)
                 .with_subagent_role(SubagentRoleConfig {
+                    board: None,
                     run_id,
                     call_id,
                     session_id: None,

@@ -59,6 +59,151 @@ fn completed_render_fixture(content: String) -> ChatEntry {
     }
 }
 
+#[test]
+fn received_agent_message_toggles_with_warm_cache_and_tracks_title_rows() {
+    let mut state = AppState::new();
+    state.enable_render_cache();
+    state.push_agent_message_to(
+        None,
+        "subagent".into(),
+        "Reader (1234abcd)".into(),
+        "**hidden** message".into(),
+    );
+    let id = match &state.chat_entries[0] {
+        ChatEntry::AgentMessage { id, collapsed, .. } => {
+            assert!(*collapsed);
+            *id
+        }
+        _ => panic!("expected agent message"),
+    };
+    render_offline(&mut state, 80, 20);
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("▶ Message from subagent: Reader (1234abcd)")));
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("hidden")));
+    assert!(state
+        .conversation
+        .bubble_title_rows
+        .iter()
+        .any(|(_, _, bubble_id)| *bubble_id == id));
+    state.toggle_tool_bubble_collapsed(id);
+    render_offline(&mut state, 80, 20);
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("▼ Message from subagent:")));
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("hidden message")));
+    state.toggle_tool_bubble_collapsed(id);
+    render_offline(&mut state, 40, 20);
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("hidden")));
+}
+
+#[test]
+fn queued_agent_message_renders_dimmed_below_content_until_committed() {
+    let mut state = AppState::new();
+    state.enable_render_cache();
+    state.chat_entries.push(ChatEntry::Notice {
+        text: "earlier content".into(),
+    });
+    state.queue_agent_message_to(None, "parent".into(), String::new(), "narrow it".into());
+    render_offline(&mut state, 80, 20);
+    let rows = state.conversation.chat_rendered_lines.clone();
+    let row_of = |needle: &str| rows.iter().position(|line| line.contains(needle));
+    let content_row = row_of("earlier content").expect("content rendered");
+    let queued_row = row_of("Message from parent: · queued")
+        .or_else(|| row_of("Message from parent:"))
+        .expect("queued message rendered");
+    assert!(content_row < queued_row, "{rows:?}");
+    assert!(rows[queued_row].contains("queued"), "{rows:?}");
+    assert!(row_of("narrow it").is_none(), "queued body stays hidden");
+
+    state.chat_entries.push(ChatEntry::Notice {
+        text: "later content".into(),
+    });
+    state.commit_queued_agent_messages(None);
+    render_offline(&mut state, 80, 20);
+    let rows = state.conversation.chat_rendered_lines.clone();
+    let row_of = |needle: &str| rows.iter().position(|line| line.contains(needle));
+    assert!(row_of("queued").is_none(), "{rows:?}");
+    assert!(
+        row_of("later content").unwrap() < row_of("Message from parent:").unwrap(),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn sending_agent_message_collapses_and_expands_in_cached_chat() {
+    let mut state = AppState::new();
+    state.enable_render_cache();
+    let id = uuid::Uuid::new_v4();
+    state.chat_entries.push(ChatEntry::ToolBubble {
+        id,
+        name: "steer_subagent".into(),
+        collapsed: true,
+        state: Box::new(ToolCallState::Done {
+            arguments: serde_json::json!({}),
+            title_arguments: vec![("run_id".into(), serde_json::json!("Reader (1234abcd)"))],
+            content_sections: vec![crate::agent::tools::Section::Content(
+                crate::agent::tools::ContentSection {
+                    label: None,
+                    content: "**important** message".into(),
+                    file_extension: Some("md".into()),
+                    line_number_offset: None,
+                },
+            )],
+            result_section: crate::tui_reducer_state::ResultSection::plain("sent"),
+            summary: vec![],
+            duration: Duration::ZERO,
+            duration_available: false,
+        }),
+    });
+    render_offline(&mut state, 80, 20);
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("▶ Message to subagent: Reader (1234abcd)")));
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("important")));
+    state.toggle_tool_bubble_collapsed(id);
+    render_offline(&mut state, 80, 20);
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("▼ Message to subagent:")));
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("important message")));
+    state.toggle_tool_bubble_collapsed(id);
+    render_offline(&mut state, 80, 20);
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("important")));
+}
+
 fn empty_textarea_context() -> crate::TextareaContext {
     crate::TextareaContext {
         is_empty: true,

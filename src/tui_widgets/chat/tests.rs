@@ -130,6 +130,8 @@ fn agent_message_bubble_shows_direction_and_wrapped_text() {
         from: "subagent".to_string(),
         subject: "Count docs (1234abcd)".to_string(),
         text: "please also check the **configuration** file before continuing".to_string(),
+        id: uuid::Uuid::new_v4(),
+        collapsed: false,
     });
     let mut terminal = Terminal::new(TestBackend::new(30, 20)).expect("terminal");
     terminal
@@ -142,4 +144,116 @@ fn agent_message_bubble_shows_direction_and_wrapped_text() {
         "{lines:?}"
     );
     assert!(has("configuration file"), "{lines:?}");
+}
+
+#[test]
+fn expanded_agent_message_body_is_indented_past_the_title() {
+    let mut lines = vec![];
+    crate::tui_widgets::bubbles::append_agent_message_lines(
+        &mut lines, "parent", "", "go on", false, 40,
+    );
+    let rendered: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert_eq!(rendered[1], "▌    go on", "{rendered:?}");
+}
+
+fn board_note(key: &str, revision: u64, text: &str) -> crate::tui_reducer_state::BoardChangeNote {
+    crate::tui_reducer_state::BoardChangeNote {
+        key: key.to_string(),
+        revision,
+        status: crate::agent::blackboard::BoardStatus::Done,
+        deleted: false,
+        text: text.to_string(),
+    }
+}
+
+fn draw_board_updates(
+    notes: Vec<crate::tui_reducer_state::BoardChangeNote>,
+    expanded: bool,
+) -> Vec<String> {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut app = crate::tui_reducer_state::AppState::new();
+    for note in notes {
+        app.push_board_change("subagent a9bd70d7".to_string(), note);
+    }
+    let mut state = TuiState::new();
+    state.chat_entries = app.chat_entries.clone();
+    if expanded {
+        for entry in &mut state.chat_entries {
+            if let ChatEntry::ToolBubble { collapsed, .. } = entry {
+                *collapsed = false;
+            }
+        }
+    }
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("terminal");
+    terminal
+        .draw(|frame| draw_chat(frame, frame.area(), &mut state, &ToolRegistry::new()))
+        .expect("draw");
+    state.conversation.chat_rendered_lines.to_vec()
+}
+
+#[test]
+fn a_collapsed_board_update_is_one_tool_bubble_title_row() {
+    let lines = draw_board_updates(
+        vec![board_note("result.count_docs", 2, "# Done\nbody")],
+        false,
+    );
+    let has = |needle: &str| lines.iter().any(|line| line.contains(needle));
+    assert!(
+        has("▶ Board Update (subagent a9bd70d7) result.count_docs r2 · done"),
+        "{lines:?}"
+    );
+    assert!(!has("body"), "collapsed hides the text: {lines:?}");
+}
+
+#[test]
+fn an_expanded_board_update_shows_the_full_text_as_markdown_and_the_status() {
+    let long_text = format!("**bold** start {}", "word ".repeat(60));
+    let lines = draw_board_updates(vec![board_note("plan", 1, &long_text)], true);
+    let has = |needle: &str| lines.iter().any(|line| line.contains(needle));
+    assert!(has("▼ Board Update (subagent a9bd70d7)"), "{lines:?}");
+    assert!(
+        has("bold start"),
+        "markdown markers are rendered: {lines:?}"
+    );
+    assert!(!has("**bold**"), "{lines:?}");
+    let joined = lines.join(" ");
+    assert_eq!(
+        joined.matches("word").count(),
+        60,
+        "no excerpt cut: {lines:?}"
+    );
+    assert!(has("status=done"), "{lines:?}");
+}
+
+#[test]
+fn consecutive_board_updates_each_get_their_own_bubble() {
+    let lines = draw_board_updates(
+        vec![board_note("k1", 1, "x"), board_note("k2", 2, "y")],
+        false,
+    );
+    assert!(lines.iter().any(|line| line.contains("k1 r1")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("k2 r2")), "{lines:?}");
+}
+
+#[test]
+fn a_deleted_board_entry_shows_deleted_in_the_title() {
+    let mut deleted = board_note("old.key", 3, "");
+    deleted.deleted = true;
+    let lines = draw_board_updates(vec![deleted], false);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("old.key r3 · deleted")),
+        "{lines:?}"
+    );
 }

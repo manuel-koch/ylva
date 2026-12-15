@@ -184,6 +184,7 @@ fn subagent_with_over_context_task_compacts_and_finishes() {
         let run_id = Uuid::new_v4();
         let call_id = Uuid::new_v4();
         let subagent_role = Role::Subagent(SubagentRoleConfig {
+            board: None,
             run_id,
             call_id,
             session_id: None,
@@ -319,6 +320,7 @@ fn terminal_finish_is_received_only_after_the_subagent_finish_tool_done_is_forwa
         let run_id = Uuid::new_v4();
         let call_id = Uuid::new_v4();
         let subagent_role = Role::Subagent(SubagentRoleConfig {
+            board: None,
             run_id,
             call_id,
             session_id: None,
@@ -481,6 +483,7 @@ fn subagent_logs_and_transcripts_use_the_replacement_parent_session() {
                 current_store.clone(),
                 engine,
                 "main".into(),
+                None,
                 None,
                 None,
             );
@@ -822,6 +825,7 @@ fn run_subagent_sends_unstructured_finish_result_when_finish_never_called() {
         let cancel = CancellationToken::new();
 
         let subagent_role_config = SubagentRoleConfig {
+            board: None,
             run_id,
             call_id,
             session_id: None,
@@ -920,6 +924,7 @@ fn run_subagent_reports_stream_error_as_failure_instead_of_unstructured_result()
         let cancel = CancellationToken::new();
         let (subagent_finish_tx, subagent_finish_rx) = mpsc::channel::<FinishResult>(1);
         let subagent_role_config = SubagentRoleConfig {
+            board: None,
             run_id,
             call_id,
             session_id: None,

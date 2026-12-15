@@ -2304,6 +2304,30 @@ fn status_popup_escape_closes_it() {
 }
 
 #[test]
+fn the_board_command_opens_the_popup_and_escape_closes_it() {
+    let mut state = AppState::new();
+    let textarea = textarea_with("/board");
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::KeyInput(crossterm::event::KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))),
+        &textarea,
+    );
+    assert_eq!(state.focus, Focus::BoardPopup);
+    assert!(effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ClearTextarea)));
+    update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &empty_textarea(),
+    );
+    assert_eq!(state.focus, Focus::MainInput);
+}
+
+#[test]
 fn arrows_move_over_rows_only_and_tab_cycles_first_row_and_buttons() {
     use crate::tui_reducer_state::GrantDialogFocus;
     let (mut state, _) = state_with_grant_dialog(grant_preview);

@@ -108,14 +108,13 @@ impl Tool for SteerSubagentTool {
     }
 
     fn description(&self) -> &str {
-        "Send a message to one of your running subagents: new instructions, a correction, or \
-         the answer to a subagent that is waiting for a reply. The subagent sees it before \
-         its next decision; running work is never interrupted. The result only confirms \
-         delivery (`delivered`, or `reply_delivered` when it answered a waiting subagent). \
-         Use it to answer a question or give new direction, never to acknowledge a message \
-         (\"received\", \"thanks\"): a one-way update from a subagent needs no response. \
-         Write the message in Markdown, which is rendered for the recipient; it cannot change \
-         the subagent's tools or approvals."
+        "Use only to correct course, answer a waiting subagent, or unblock one stuck in \
+         `board_wait`; never to acknowledge a message (\"received\", \"thanks\"): a one-way \
+         update from a subagent needs no response. Sends a message to one of your running \
+         subagents; it sees it before its next decision and running work is never interrupted. \
+         The result only confirms delivery (`delivered`, or `reply_delivered` when it answered \
+         a waiting subagent). Write the message in Markdown, which is rendered for the \
+         recipient; it cannot change the subagent's tools or approvals."
     }
 
     fn input_schema(&self) -> schemars::Schema {

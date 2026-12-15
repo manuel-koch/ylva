@@ -35,6 +35,26 @@ rule = "~/.cargo/shared-target/**"
 
 [[grants]]
 tool = "bash"
+rule = "bd prime"
+
+[[grants]]
+tool = "bash"
+rule = "bd list *"
+
+[[grants]]
+tool = "bash"
+rule = "bd search *"
+
+[[grants]]
+tool = "bash"
+rule = "bd show *"
+
+[[grants]]
+tool = "bash"
+rule = "bd ready *"
+
+[[grants]]
+tool = "bash"
 rule = "make test-coverage"
 
 [[grants]]

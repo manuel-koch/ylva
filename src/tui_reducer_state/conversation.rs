@@ -27,6 +27,7 @@ mod tools;
 pub use replay::project_messages;
 #[cfg(test)]
 pub(super) use replay::project_messages_with_subagent_runs;
+pub(crate) use tools::label_subagent_recipient;
 
 /// State of a user message entry in the TUI chat history.
 /// `ChatEntry` is ephemeral view state only — never persisted.
@@ -183,6 +184,78 @@ impl ActiveSubagentCounts {
     }
 }
 
+/// Tool name of the synthetic tool bubble that shows a board change.
+pub const BOARD_UPDATE_BUBBLE_NAME: &str = "board_update";
+/// Title argument naming the author; rendered as the bubble's title subtype.
+pub const BOARD_UPDATE_AUTHOR_ARGUMENT: &str = "author";
+
+/// One accepted blackboard write or delete as shown in a board update bubble.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardChangeNote {
+    pub key: String,
+    pub revision: u64,
+    pub status: crate::agent::blackboard::BoardStatus,
+    pub deleted: bool,
+    /// The full entry text as raw markdown; empty for a delete.
+    pub text: String,
+}
+
+impl BoardChangeNote {
+    fn heading(&self) -> String {
+        crate::agent::blackboard::board_change_heading(
+            &self.key,
+            Some(self.revision),
+            self.status,
+            self.deleted,
+        )
+    }
+
+    /// A collapsed tool bubble: the title row carries author, key, revision
+    /// and status; expanding shows the entry text as markdown.
+    fn into_bubble(self, author: String) -> ChatEntry {
+        let content_sections = if self.deleted || self.text.is_empty() {
+            vec![]
+        } else {
+            vec![crate::agent::tools::Section::Content(
+                crate::agent::tools::ContentSection {
+                    label: Some("Text".to_string()),
+                    content: self.text.clone(),
+                    file_extension: Some("md".to_string()),
+                    line_number_offset: None,
+                },
+            )]
+        };
+        let summary = if self.deleted {
+            vec![]
+        } else {
+            vec![("status".to_string(), self.status.as_str().to_string())]
+        };
+        ChatEntry::ToolBubble {
+            id: Uuid::new_v4(),
+            name: BOARD_UPDATE_BUBBLE_NAME.to_string(),
+            state: Box::new(ToolCallState::Done {
+                arguments: serde_json::json!({}),
+                result_section: ResultSection::plain(String::new()),
+                content_sections,
+                summary,
+                duration: std::time::Duration::ZERO,
+                duration_available: false,
+                title_arguments: vec![
+                    (
+                        BOARD_UPDATE_AUTHOR_ARGUMENT.to_string(),
+                        serde_json::Value::String(author),
+                    ),
+                    (
+                        "change".to_string(),
+                        serde_json::Value::String(self.heading()),
+                    ),
+                ],
+            }),
+            collapsed: true,
+        }
+    }
+}
+
 /// One entry in the scrollable chat history area.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatEntry {
@@ -230,9 +303,11 @@ pub enum ChatEntry {
     /// A message received from another agent (`steer_subagent` /
     /// `message_parent`), rendered as Markdown at the recipient.
     AgentMessage {
+        id: Uuid,
         from: String,
         subject: String,
         text: String,
+        collapsed: bool,
     },
     /// Warning counterpart of [`Self::Notice`] for a TUI-side warning, such as
     /// an engine configuration the provider catalog does not advertise.
@@ -415,10 +490,21 @@ pub struct SubagentConversation {
     /// into this subagent, even after it finishes.
     pub context_usage: Option<ContextUsage>,
     pub needs_lazy_load: bool,
+    /// Agent messages received but not yet seen by the model; shown as queued
+    /// below the live content until committed.
+    pub queued_agent_messages: Vec<QueuedAgentMessage>,
     /// Tool-call count recovered from the persisted subagent session at
     /// replay time, shown while the transcript has not been lazily loaded
     /// yet. `None` when nothing was recorded (live runs, legacy sessions).
     pub recovered_tool_call_count: Option<usize>,
+}
+
+/// An agent message waiting for the recipient's next safe point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedAgentMessage {
+    pub from: String,
+    pub subject: String,
+    pub text: String,
 }
 
 /// Terminal result of a subagent run, derived from the `status` of
@@ -462,6 +548,7 @@ impl SubagentConversation {
             turn_buffer: TurnBuffer::default(),
             context_usage: None,
             needs_lazy_load: false,
+            queued_agent_messages: Vec::new(),
             recovered_tool_call_count: None,
         }
     }
@@ -477,6 +564,7 @@ impl SubagentConversation {
             turn_buffer: TurnBuffer::default(),
             context_usage: None,
             needs_lazy_load: true,
+            queued_agent_messages: Vec::new(),
             recovered_tool_call_count: None,
         }
     }
@@ -747,6 +835,112 @@ impl AppState {
             .push(ChatEntry::Notice { text });
     }
 
+    /// Show an accepted board change in the root transcript as a collapsed
+    /// tool bubble. Root-authored changes are not passed here: their
+    /// `board_write` tool bubble in the same transcript already shows them.
+    pub fn push_board_change(&mut self, author: String, change: BoardChangeNote) {
+        self.target_messages_mut(None)
+            .push(change.into_bubble(author));
+    }
+
+    /// Show persisted board changes after a resume. The events carry no
+    /// position among the messages, so the bubbles follow the replayed
+    /// transcript.
+    pub fn replay_board_events(&mut self, events: &[crate::store::StoreEvent]) {
+        use crate::agent::blackboard::{author_label, BoardAuthor, BoardStatus};
+        use crate::store::StoreEvent;
+
+        for event in events {
+            let (author, note) = match event {
+                StoreEvent::BoardWrite {
+                    revision,
+                    key,
+                    text,
+                    author,
+                    status,
+                    ..
+                } => (
+                    author,
+                    BoardChangeNote {
+                        key: key.clone(),
+                        revision: *revision,
+                        status: BoardStatus::parse(status).unwrap_or(BoardStatus::Open),
+                        deleted: false,
+                        text: text.clone(),
+                    },
+                ),
+                StoreEvent::BoardDelete {
+                    revision,
+                    key,
+                    author,
+                    ..
+                } => (
+                    author,
+                    BoardChangeNote {
+                        key: key.clone(),
+                        revision: *revision,
+                        status: BoardStatus::Open,
+                        deleted: true,
+                        text: String::new(),
+                    },
+                ),
+                _ => continue,
+            };
+            let Some(author) = BoardAuthor::parse(author) else {
+                continue;
+            };
+            if author == BoardAuthor::Root {
+                continue;
+            }
+            self.push_board_change(author_label(author), note);
+        }
+    }
+
+    /// The queued agent messages of `run_id` (`None` is the root).
+    pub fn queued_agent_messages_of(&self, run_id: Option<Uuid>) -> &[QueuedAgentMessage] {
+        run_id
+            .and_then(|run_id| self.subagent_conversations.get(&run_id))
+            .map_or(self.queued_agent_messages.as_slice(), |conversation| {
+                conversation.queued_agent_messages.as_slice()
+            })
+    }
+
+    fn queued_agent_messages_mut(&mut self, run_id: Option<Uuid>) -> &mut Vec<QueuedAgentMessage> {
+        if let Some(run_id) = run_id {
+            if let Some(conversation) = self.subagent_conversations.get_mut(&run_id) {
+                return &mut conversation.queued_agent_messages;
+            }
+        }
+        &mut self.queued_agent_messages
+    }
+
+    /// Stage an agent message the model has not seen yet. Committing it now
+    /// would place it before in-flight content the model produced without it.
+    pub fn queue_agent_message_to(
+        &mut self,
+        run_id: Option<Uuid>,
+        from: String,
+        subject: String,
+        text: String,
+    ) {
+        self.queued_render_revision += 1;
+        self.queued_agent_messages_mut(run_id)
+            .push(QueuedAgentMessage {
+                from,
+                subject,
+                text,
+            });
+    }
+
+    /// Move the staged agent messages of `run_id` to the transcript tail.
+    pub fn commit_queued_agent_messages(&mut self, run_id: Option<Uuid>) {
+        self.queued_render_revision += 1;
+        let queued = std::mem::take(self.queued_agent_messages_mut(run_id));
+        for message in queued {
+            self.push_agent_message_to(run_id, message.from, message.subject, message.text);
+        }
+    }
+
     /// Push a received agent message into the transcript of `run_id` (`None`
     /// is the root).
     pub fn push_agent_message_to(
@@ -756,11 +950,14 @@ impl AppState {
         subject: String,
         text: String,
     ) {
+        let collapsed = !self.tui_config.auto_expand_inter_agent_messages;
         self.target_messages_mut(run_id)
             .push(ChatEntry::AgentMessage {
+                id: Uuid::new_v4(),
                 from,
                 subject,
                 text,
+                collapsed,
             });
     }
 

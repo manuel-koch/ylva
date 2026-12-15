@@ -616,14 +616,31 @@ fn session_info_lines_show_identity_turns_and_wrapped_tool_usage() {
     let wide = text(super::session_info_lines(&choice, 80, 3));
     assert_eq!(wide[0], format!("Session: {}", choice.session_id));
     assert_eq!(wide[1], "Turns: 3");
-    assert_eq!(wide[2], "Tools (57): read (40), bash (12), grep (5)");
+    assert_eq!(wide[2], "Board: none");
+    assert_eq!(wide[3], "Tools (57): read (40), bash (12), grep (5)");
     let wrapped = text(super::session_info_lines(&choice, 34, 3));
     assert_eq!(
-        &wrapped[2..],
+        &wrapped[3..],
         ["Tools (57): read (40), bash (12),", "            grep (5)"]
     );
     let capped = text(super::session_info_lines(&choice, 34, 1));
-    assert_eq!(&capped[2..], ["Tools (57): read (40), bash (12) …"]);
+    assert_eq!(&capped[3..], ["Tools (57): read (40), bash (12) …"]);
     let none = text(super::session_info_lines(&SessionChoice::default(), 80, 3));
-    assert_eq!(none[2], "Tools: none");
+    assert_eq!(none[3], "Tools: none");
+}
+
+#[test]
+fn session_info_board_line_counts_entries_and_unfinished_ones() {
+    use crate::tui_reducer_state::SessionChoice;
+    let board_line = |entries, unfinished| {
+        let choice = SessionChoice {
+            board_entry_count: entries,
+            board_unfinished_count: unfinished,
+            ..Default::default()
+        };
+        super::line_plain_text(&super::session_info_lines(&choice, 80, 3)[2])
+    };
+    assert_eq!(board_line(7, 3), "Board: 7 entries, 3 unfinished");
+    assert_eq!(board_line(1, 0), "Board: 1 entry, 0 unfinished");
+    assert_eq!(board_line(0, 0), "Board: none");
 }

@@ -1305,6 +1305,129 @@ fn status_popup_drag_selects_text_and_copies_it_on_release() {
 }
 
 #[test]
+fn board_popup_drag_selects_text_and_copies_it_on_release() {
+    let mut state = AppState::new();
+    state.focus = Focus::BoardPopup;
+    state.layout.board_popup.rect = ratatui::layout::Rect::new(8, 3, 24, 6);
+    state.layout.board_popup.content_area = ratatui::layout::Rect::new(10, 5, 20, 3);
+    state.board_popup.rendered_lines = vec!["first".to_string(), "hello world".to_string()];
+    state.board_popup.scroll_offset = 1;
+    let mouse = |kind, column, row| crossterm::event::MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let left = crossterm::event::MouseButton::Left;
+    update(
+        &mut state,
+        TuiEvent::Mouse(mouse(MouseEventKind::Down(left), 10, 5)),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        TuiEvent::Mouse(mouse(MouseEventKind::Drag(left), 15, 5)),
+        &empty_textarea(),
+    );
+    let effects = update(
+        &mut state,
+        TuiEvent::Mouse(mouse(MouseEventKind::Up(left), 15, 5)),
+        &empty_textarea(),
+    );
+
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CopyToClipboard(text) if text == "hello")),
+        "expected CopyToClipboard(\"hello\"), got {effects:?}"
+    );
+    assert!(!state.board_popup.drag_active);
+    assert!(matches!(state.focus, Focus::BoardPopup), "popup stays open");
+
+    // A click on the popup border clears the selection; one outside closes.
+    update(
+        &mut state,
+        TuiEvent::Mouse(mouse(MouseEventKind::Down(left), 8, 3)),
+        &empty_textarea(),
+    );
+    assert!(state.board_popup.selection.is_none());
+    update(
+        &mut state,
+        TuiEvent::Mouse(mouse(MouseEventKind::Down(left), 0, 0)),
+        &empty_textarea(),
+    );
+    assert!(!matches!(state.focus, Focus::BoardPopup));
+}
+
+#[test]
+fn received_agent_message_title_and_border_click_toggle_the_body() {
+    let mut state = AppState::new();
+    state.push_agent_message_to(None, "parent".into(), String::new(), "message".into());
+    let id = match &state.chat_entries[0] {
+        ChatEntry::AgentMessage { id, .. } => *id,
+        _ => panic!("expected agent message"),
+    };
+    state.conversation.bubble_title_rows = vec![(0, 2, id)];
+    state.conversation.chat_rendered_lines = vec!["title".into(), "body".into(), String::new()];
+    for (line, column, expected) in [(0, 3, false), (1, 0, true)] {
+        state.conversation.chat_drag_active = true;
+        state.conversation.chat_selection = Some(ChatSelection {
+            anchor_line: line,
+            anchor_col: column,
+            cursor_line: line,
+            cursor_col: column,
+        });
+        let event = crossterm::event::MouseEvent {
+            kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: column as u16,
+            row: line as u16,
+            modifiers: KeyModifiers::NONE,
+        };
+        update(&mut state, TuiEvent::Mouse(event), &empty_textarea());
+        assert!(
+            matches!(&state.chat_entries[0], ChatEntry::AgentMessage { collapsed, .. } if *collapsed == expected)
+        );
+    }
+}
+
+#[test]
+fn selecting_received_agent_message_copies_without_toggling() {
+    let mut state = AppState::new();
+    state.tui_config.auto_expand_inter_agent_messages = true;
+    state.push_agent_message_to(None, "parent".into(), String::new(), "message".into());
+    let id = match &state.chat_entries[0] {
+        ChatEntry::AgentMessage { id, .. } => *id,
+        _ => panic!("expected agent message"),
+    };
+    state.conversation.bubble_title_rows = vec![(0, 1, id)];
+    state.conversation.chat_rendered_lines = vec!["title".into(), "message".into()];
+    state.conversation.chat_drag_active = true;
+    state.conversation.chat_selection = Some(ChatSelection {
+        anchor_line: 1,
+        anchor_col: 0,
+        cursor_line: 1,
+        cursor_col: 7,
+    });
+    let event = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+        column: 7,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    let effects = update(&mut state, TuiEvent::Mouse(event), &empty_textarea());
+    assert!(effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::CopyToClipboard(text) if text == "message")));
+    assert!(matches!(
+        &state.chat_entries[0],
+        ChatEntry::AgentMessage {
+            collapsed: false,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn click_on_thinking_bubble_title_row_toggles_collapsed() {
     let mut state = AppState::new();
     state.chat_entries.push(ChatEntry::ThinkingMessage {

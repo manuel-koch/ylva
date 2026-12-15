@@ -115,27 +115,41 @@ impl SpawnSubagentTool {
     }
 
     fn base_description() -> &'static str {
-        "Delegate a self-contained task to a background subagent. The immediate tool result \
-         is admission only, not the subagent's answer: it has the JSON shape \
+        "Delegate a self-contained task to a background subagent. Rules: \
+         (1) Independent work only: delegate a task only when you have other work to do meanwhile \
+         or several tasks can run in parallel; otherwise do it yourself. \
+         (2) File ownership: name a disjoint set of files each subagent owns, so each subagent \
+         owns the files it edits and no two agents edit the same file. \
+         (3) Shared notes: write board entries first and name their keys in the task prompt, \
+         so subagents read them with `board_read`. \
+         (4) Never poll. Continue only genuinely independent work; if no independent work \
+         remains, end this response immediately, without waiting narration or timing \
+         speculation, instead of polling (no sleep, status-only command or file polling). To \
+         wait for a specific result mid-turn use `board_wait` instead of status or file polling. \
+         To follow several subagents, have them write under a shared key prefix (e.g. \
+         `result.a`, `result.b`) and wait on that prefix, or list the keys with `keys`; read \
+         the board first, then wait with its `revision` as `since_revision`. After each wake, \
+         use the returned revision as the next cursor to avoid missed or repeated changes. \
+         Also pass the subagent's `run_id` (from the result below) as `board_wait`'s \
+         `until_run_ended`, so the wait ends if it finishes without writing the key. \
+         Do not keep thinking while waiting for results. Ending this response does not cancel \
+         the subagents or complete the user's task: the harness will resume you after all \
+         outstanding subagents finish. \
+         (5) Ask each subagent to report its changed paths and the checks it ran with outcomes. \
+         Do not acknowledge an intermediate completion or tell the user to wait. \
+         Result format: the immediate tool result is admission only, not the answer: \
          {\"event\":\"subagent_accepted\",\"status\":\"running\"|\"queued\",\"run_id\":\"...\", \
-         \"outstanding_count\":N,\"all_done\":false}. Never invent a tool call merely to wait \
-         (no sleep, status-only command, or polling). A terminal completion is delivered later \
-         as a hidden harness notice, not as a second tool result; it contains the subagent's \
-         run_id, tool_call_id, label, status, result/error/sources, outstanding_count, and \
-         all_done. Its optional run_duration_ms is the elapsed monotonic AgentLoop time, \
-         excluding queue and construction and ending at loop return or an earlier parent \
-         cancellation request immediately before the signal; unknown durations are omitted. Completion order is not a reliable ordering signal. Do not acknowledge an \
-         intermediate completion or tell the user to wait. Continue only genuinely independent \
-         work. If no independent work remains, end this response immediately, without waiting \
-         narration or timing speculation. Do not keep thinking while waiting for results. \
-         Ending this response does not cancel the subagents or complete the user's task: the \
-         harness will resume you after all outstanding subagents finish. Use a result only \
-         when it helps with genuinely useful work; when all_done is true, combine the terminal \
-         results into a self-contained answer with the relevant findings, sources, and limitations. \
-         Preserve the user's requested format, including tables. Do not assume tool results or \
-         subagent responses are visible to the user; present the findings instead of merely announcing \
-         completion or referring to results 'above'. Report failures or missing findings explicitly \
-         without inventing details. Never claim a subagent completed from the admission result alone."
+         \"outstanding_count\":N,\"all_done\":false}. Never claim a subagent completed from it. \
+         A terminal completion arrives later as a hidden harness notice, not a second tool \
+         result, with run_id, tool_call_id, label, status, result/error/sources, \
+         outstanding_count, all_done and an optional run_duration_ms (elapsed monotonic AgentLoop time, \
+         excluding queue and construction, ending at loop return or an earlier parent \
+         cancellation request; omitted when unknown). Completion order is not a \
+         reliable ordering signal. When all_done is true, combine the terminal results into a \
+         self-contained answer with the relevant findings, sources and limitations, Preserve \
+         the user's requested format, including tables. Do not assume tool results or subagent responses are \
+         visible to the user: present the findings instead of referring to results 'above'. \
+         Report failures or missing findings explicitly without inventing details."
     }
 }
 

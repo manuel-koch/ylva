@@ -129,13 +129,8 @@ simply show no cached part.
   Explicit effort uses top-level `reasoning_effort` on Chat Completions; omission
   uses the provider default and sends no effort field. `disable` and `none` are distinct.
 - EdenAI gateway-valid values come from its public OpenAPI schema, not a model-family
-  compatibility table. An advertised member is distinguished from an unverified override.
-  When capability or enumeration is unavailable, an explicit gateway-valid choice is allowed
-  but labelled unverified. Explicit unsupported, contradictory, or malformed evidence rejects
-  explicit effort. Invalid values fail before chat dispatch, without default fallback.
-- Unverified selections warn before dispatch, including failed requests, once per current
-  live engine/model/effort selection. Selecting default resets the warning. Independent
-  runtime handles do not share warning state; agents sharing a live engine do.
+  compatibility table. For advertised choices, unverified overrides, validation and warning
+  behavior, see [reasoning validation](./configuration.md#reasoning-validation).
 - Gateway validation does not prove upstream acceptance or that a model honors the effort.
   Parameter rejections keep backend details and the selected model/effort; Ylva does not retry
   with a different effort. Higher effort does not guarantee readable thinking. EdenAI's Chat

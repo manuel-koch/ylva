@@ -20,7 +20,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::saturating_cast::saturating_u16;
 use crate::theme::{
     active_model_color, chat_scrollbar_color, content_color, error_color, list_text_color,
     muted_text_color, overlay_selection_color, popup_border_color,
@@ -30,7 +29,7 @@ use crate::tui_render_state::TuiState;
 
 use super::chat::render_chat_scrollbar;
 use super::elapsed::format_elapsed;
-use super::{maximum_panel_content_height, QUEUED_GLYPH, SPINNER_FRAMES};
+use super::{QUEUED_GLYPH, SPINNER_FRAMES};
 
 const MARKER_COLUMN_WIDTH: usize = 3;
 const STATUS_DURATION_GAP: &str = "   ";
@@ -39,14 +38,6 @@ const FOCUS_MARKER: &str = "▸";
 const CURRENT_MARKER: &str = "●";
 const TOOL_COUNT_SUFFIX: &str = " tools";
 const MINIMUM_LABEL_WIDTH: usize = 4;
-/// Border rows of the panel, above and below the list.
-const PANEL_BORDER_HEIGHT: u16 = 2;
-/// Narrowest input box the panel still renders in; below this it is skipped,
-/// like the slash overlay.
-const MINIMUM_PANEL_WIDTH: u16 = 4;
-/// Rows the terminal must leave above the input for the panel to render: the
-/// border plus one content row.
-const MINIMUM_PANEL_TOP: u16 = 3;
 
 /// Shortens `text` to at most `max_width` columns, ending in `…` when cut.
 fn elide(text: &str, max_width: usize) -> String {
@@ -215,21 +206,12 @@ fn row_line(
 /// cannot hide the conversation entirely.
 pub(super) fn draw_agents_popup(frame: &mut Frame, state: &mut TuiState, input_area: Rect) {
     let row_count = state.agents_popup.rows.len();
-    if input_area.width < MINIMUM_PANEL_WIDTH || input_area.y < MINIMUM_PANEL_TOP {
+    let Some(popup) = super::floating_panel_rect(input_area, row_count) else {
         state.agents_popup.popup_rect = Rect::default();
         state.agents_popup.row_hitboxes.clear();
         state.agents_popup.visible_rows = 0;
         return;
-    }
-    let content_height =
-        saturating_u16(row_count).min(maximum_panel_content_height(input_area).max(1));
-    let popup_height = content_height.saturating_add(PANEL_BORDER_HEIGHT);
-    let popup = Rect::new(
-        input_area.x,
-        input_area.y.saturating_sub(popup_height),
-        input_area.width,
-        popup_height,
-    );
+    };
 
     frame.render_widget(Clear, popup);
     let block = Block::default()

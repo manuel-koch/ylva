@@ -302,6 +302,7 @@ pub(super) fn render(
     }
     let mut events = RecordReader::open(processed)?;
     let mut results = RecordReader::open(processed)?;
+    let mut final_board: std::collections::BTreeMap<String, Value> = Default::default();
     while let Some((_, record)) = events.next()? {
         check_interruption(interrupted)?;
         let line = record.source.line;
@@ -316,6 +317,12 @@ pub(super) fn render(
             Some(
                 "meta" | "model_changed" | "agent_type_changed" | "compaction" | "model_projection",
             ) => {}
+            Some("board_write") => {
+                final_board.insert(string(&event["key"]).to_owned(), event.clone());
+            }
+            Some("board_delete") => {
+                final_board.remove(string(&event["key"]));
+            }
             Some("subagent_start" | "subagent_result") => {
                 let edge = edge_at(snapshot, line)
                     .ok_or_else(|| io::Error::other("missing subagent edge for Markdown"))?;
@@ -327,6 +334,7 @@ pub(super) fn render(
             _ => markdown.unknown(event)?,
         }
     }
+    markdown.board(&final_board)?;
     if snapshot
         .issues
         .last()
@@ -358,6 +366,30 @@ impl Markdown<'_> {
         self.output.write_all(block.as_bytes())?;
         if !block.ends_with('\n') {
             self.output.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    /// The board as it stood at the end of the session; nothing when it was
+    /// never written or ended empty.
+    fn board(&mut self, entries: &std::collections::BTreeMap<String, Value>) -> io::Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.block("## Board")?;
+        for (key, event) in entries {
+            self.block(&format!("### {}", inline_code(key)))?;
+            let mut detail = format!(
+                "- Status: {}\n- Author: {}\n- Revision: {}",
+                inline_code(string(&event["status"])),
+                inline_code(string(&event["author"])),
+                event["revision"]
+            );
+            if let Some(claimant) = event["claimant"].as_str() {
+                detail.push_str(&format!("\n- Claimant: {}", inline_code(claimant)));
+            }
+            self.block(&detail)?;
+            self.block(&authored(string(&event["text"])))?;
         }
         Ok(())
     }

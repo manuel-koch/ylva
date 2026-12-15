@@ -107,7 +107,11 @@ pub struct ToolResult {
 /// they exist solely to give the model richer context (e.g. a denial reason).
 /// `ParentMessage` is a hidden message a parent agent sent to a subagent; it
 /// reaches the model like an implicit note but counts as active input in the
-/// session listing's turn count.
+/// session listing's turn count. `ParentMessage` is only read from sessions
+/// written by earlier builds; `AgentMessage` replaces it and also covers a
+/// subagent's message to its parent. It keeps the sender and the raw message
+/// text beside the model-facing notice in `content`, so a resumed transcript
+/// can rebuild the message bubble without parsing the notice.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserMessageKind {
@@ -115,6 +119,42 @@ pub enum UserMessageKind {
     Explicit,
     ImplicitToolNote,
     ParentMessage,
+    AgentMessage {
+        sender: AgentMessageSender,
+        text: String,
+    },
+}
+
+/// Who sent an inter-agent message to the recipient.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMessageSender {
+    Parent,
+    Subagent { run_id: Uuid, label: String },
+}
+
+/// `<label> (<short run id>)`: how the UI names a subagent, using the first
+/// eight characters of its run id.
+pub fn subagent_display_name(run_id: Uuid, label: &str) -> String {
+    format!("{label} ({})", &run_id.to_string()[..8])
+}
+
+impl AgentMessageSender {
+    /// Role shown in the message bubble title.
+    pub fn role(&self) -> &'static str {
+        match self {
+            AgentMessageSender::Parent => "parent",
+            AgentMessageSender::Subagent { .. } => "subagent",
+        }
+    }
+
+    /// Identification shown after the role; empty for the parent.
+    pub fn subject(&self) -> String {
+        match self {
+            AgentMessageSender::Parent => String::new(),
+            AgentMessageSender::Subagent { run_id, label } => subagent_display_name(*run_id, label),
+        }
+    }
 }
 
 /// Persisted as one JSONL line by `crate::store` — hence the `serde`

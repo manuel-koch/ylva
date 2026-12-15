@@ -87,17 +87,7 @@ command rather than being sent to the model.
 Tool approval is host-driven: `read`/`glob` are auto-approved when the
 sandbox abstains; `write` and `edit` require explicit user approval by
 default; `bash` requires user approval by default but is subject to
-structural sandbox rules (backgrounded commands, variable-assignment
-prefixes, unquoted glob/brace expansion) and configurable `[tools.bash]`
-rules — see "`bash` command rules" in
-[configuration](./configuration.md#bash-command-rules). Command rules can use
-argument allow-lists or presence filters backed by conservative built-in
-grammars; unknown/ambiguous syntax prevents complete allow-list matches.
-First-argument legacy numeric `head`/`tail` options such as `-20` match
-the same filters as `-n`/`--lines`; `git log -N` matches `-n`/`--max-count`
-filters before the `--` terminator.
-`git check-ignore` supports explicit path operands and `-v`/`--verbose`,
-including `--` termination; other reporting/input modes remain unsupported.
+[Bash command rules](./configuration.md#bash-command-rules).
 Every `bash` call runs with `YLVA_SESSION_ID` set to the session ID of the calling
 conversation (a subagent's own session ID in subagents) so
 scripts can correlate their work with the session
@@ -112,16 +102,13 @@ when no workspace marker exists) — or a dot-prefixed
 component anywhere in the resolved absolute path, except for `glob` enumeration,
 which only lists paths — requires
 user approval instead of being auto-approved or rejected outright. The
-resolved path is the physical location that is opened: symlinks are followed
-and `..` is applied after them, so `link/..` is judged relative to the
-symlink's target. Path tools can instead use configurable rule lists,
+resolved path is the physical location that is opened; see
+[path resolution](./configuration.md#sandbox-tool-approval-rules). Path tools can instead use
+configurable rule lists,
 including the opt-in `cross_filesystem` rule that matches paths on a
 different filesystem (device) than the sandbox root.
-Custom glob rules keep wildcards within one path component and never match
-dot-prefixed components unless the pattern spells the dot; only the bare `**`
-catch-all matches everything, and `auto_denied` globs with other wildcards are
-config errors — see
-[custom glob matching](./configuration.md#sandbox-tool-approval-rules).
+Custom glob rules have important limitations for hidden paths; wildcard deny rules can miss paths.
+See [custom glob matching](./configuration.md#sandbox-tool-approval-rules) before relying on them.
 A profile-level `[tools.<name>]` or higher-precedence
 `[agents.<type>.tools.<name>]` explicit `rules` list fully replaces, rather
 than supplements, the lower-tier rules. Omitting `rules` inherits them, even
@@ -166,78 +153,38 @@ variables](./cli-options.md#environment-variables).
 
 ## Session Persistence
 
-Every conversation is appended to a JSON Lines file under
-`${YLVA_HOME:-${HOME}/.ylva}/chats/<project_key>/<session_id>.jsonl` as it happens
-for TUI and CLI alike. A killed `ylva` process leaves everything already committed
-intact.
+CLI and TUI conversations are appended as they happen, so a killed process leaves committed
+messages intact. Sessions are grouped by the canonical launch directory; linked Git worktrees map
+to the equivalent path of the main checkout and share sessions.
 
-- Sessions are grouped per project by a hash of the canonicalized launch
-  directory, so the same checkout always lands in the same folder. Linked git
-  worktrees map to the equivalent path of the main checkout and share its
-  sessions.
-- `ylva session list` discovers raw and archived sessions, least recently used first.
-  Each row shows `[turns: N, tools: M]` (same values as the JSON listing); on Unix, sessions
-  with a held writer lock add `, live` inside it.
-  `--include-subagents` groups subagents beneath their parents with nested `+`
-  markers; timestamps show the latest persisted activity, not creation time.
-  `--format json` prints the same sessions as a machine-readable JSON array,
-  including turn and tool-call counts ([fields](cli-options.md#json-output)).
-  Manual `delete`, `compress`, and `decompress` commands accept UUIDs,
-  `--before`, or `--all` and support read-only previews. `--before` compares last
-  use, preserving recently resumed sessions regardless of their creation age.
-  `delete --untitled` selects root sessions with no nonblank title. There is no
-  automatic maintenance. See [Session commands](cli-options.md#session-commands).
-- Every start begins a **fresh** session: Ylva never auto-resumes and shows no
-  startup picker.
-- `--conversation-id <uuid> --clone` starts a **new** session that replays
-  an existing one: the source file is left byte-for-byte unchanged, the clone
-  gets its own session id with a `cloned_from` link in its header, and all new
-  writes go to the clone. Only root sessions can be cloned, and a source
-  another Ylva process holds open fails cleanly without creating anything.
-  See the [clone contract](persistence.md#clone-contract).
-- `--conversation-id <uuid>` re-attaches an existing session, replays its
-  prior transcript into the next headless request and the TUI chat view, and
-  appends the new turn; an unknown id is an error rather than a silent fresh
-  session. Tool bubbles retain their persisted metadata, and completed or
-  interrupted subagent runs remain drillable; a subagent's own transcript is
-  loaded lazily on first drill-in. See the [resume contract](persistence.md#resume-contract)
-  for compatibility and orphan-recovery details.
-- A session is exclusively locked while open, so a second Ylva cannot
-  interleave writes or maintain the same identity, even across title replacement
-  and archive restoration.
-- Lossless gzip archives remain discoverable, readable and cloneable. Explicit
-  resume restores raw JSONL under lock. Deletion preserves descendants shared
-  with surviving roots/clones. See
-  [archive recovery](persistence.md#manual-maintenance-and-archive-recovery).
-- [`ylva session export`](cli-options.md#exporting-sessions) reads plain or
-  archived sessions without restoring them or starting a model. Export linked
-  subagents as portable bundles, with readable Markdown or source-referenced
-  JSONL. Sanitization uses a local scanner and is best effort; `--raw -f jsonl`
-  preserves every captured byte. Use an optional metadata manifest to verify
-  sources and check for partial results.
-- Subagent runs record a start/result pair in the parent session and write
-  their own transcript alongside it.
-- Session titles are concise summaries generated by the configured utility
-  engine (without `utility_engine`, the TUI uses the conversation's current
-  engine, including after `/models`). Roots use the first explicit user
-  message and first non-empty completed assistant reply; tool-call envelopes
-  alone do not count as the reply.
-  Subagents can instead use their original task and completed `agent_finish`
-  result or error, so tool-only runs can receive generated titles.
-  The utility exchange is isolated from the visible conversation and is retried
-  on resume if it fails or is interrupted. Existing titles remain unchanged;
-  there is no task-label fallback or automatic backfilling.
-- On exit, Ylva prints the final active session id, its persisted title when
-  available, and a ready-to-paste
-  `ylva --conversation-id <uuid>` command to stderr, so resuming never
-  requires hunting through the chats directory.
-- The root agent type is part of the session's metadata: a resume continues
-  with the type the session last stored unless `--agent <type>` says
-  otherwise, and an explicit override is persisted as the session's latest
-  selection so the next resume keeps it.
+Every start begins a fresh session, without a startup picker. `--conversation-id <uuid>` resumes
+and appends to an existing session; an unknown ID is an error. Adding `--clone` instead creates a
+new identity, replaying the root source without changing it; only roots can be cloned and an open
+source is refused. The TUI offers a [session picker](#slash-commands) during a run. Tool metadata
+and completed or interrupted subagent runs remain visible after resume; subagent transcripts load
+on first drill-in. An exclusive session lock prevents simultaneous writers. Archives can be read
+and cloned; resuming restores the raw session. See [resume](./persistence.md#resume-contract),
+[clone](./persistence.md#clone-contract), [locking](./persistence.md#locking) and
+[archive recovery](./persistence.md#manual-maintenance-and-archive-recovery).
 
-See [persistence](./persistence.md) for the on-disk format and the full resume
-contract.
+`ylva session list` and explicit maintenance commands operate on saved sessions; there is no
+automatic maintenance. See [session commands](./cli-options.md#session-commands). Export reads plain
+or archived sessions without starting a model or restoring archives and can include linked subagents
+in portable Markdown or source-referenced JSONL bundles. **Sanitization is best effort**: review
+output before sharing; `--raw -f jsonl` preserves captured bytes. An optional manifest helps verify
+sources and identify partial results. See [exporting sessions](./cli-options.md#exporting-sessions)
+and [export snapshots](./persistence.md#session-export-snapshots).
+
+Subagent runs record start/result pairs in the parent and have their own transcripts. Titles are
+concise utility-engine summaries: roots use the first explicit user message and first non-empty
+completed assistant reply, while subagents can use their original task and completed `agent_finish`
+result or error. Tool-call envelopes alone do not count as a reply. Without `utility_engine`, the
+TUI uses the conversation's current engine, including after `/models`. The isolated title exchange
+is retried on resume after failure or interruption; existing titles are unchanged, with no
+task-label fallback or automatic backfill. On exit, Ylva prints the active ID, available title and a
+ready-to-paste resume command to stderr. Resume retains the stored root agent type unless `--agent`
+overrides it; the override becomes the stored selection. See
+[session metadata](./persistence.md#meta).
 
 ## Context management and compaction
 
@@ -276,7 +223,7 @@ without losing anything the user can still read.
   not reproduce provider-side request processing or the selected model's
   tokenizer, so it is not the serving model's actual input-token usage.
   The footer can also show a model-view estimate; see the
-  [context-usage readout lifecycle](#tui-architecture) for request, startup,
+  [context-usage readout lifecycle](#tui-interaction-and-behavior) for request, startup,
   model-selection, compaction, and clear updates. The footer shows the
   token estimate and percentage without an estimate-source label. With
   `YLVA_TOKEN_USAGE_DUMP_PATH` set, Ylva appends a metadata-only JSONL record
@@ -300,7 +247,8 @@ without losing anything the user can still read.
   repeatedly schedule futile summaries. Generation/request IDs reject late
   outcomes. The root/subagent-scoped `· Compacting…` indicator remains active
   until application on success and clears on failure, timeout, stop, or clear.
-  Failure notices include the provider's error and underlying causes when available.
+  Failure notices include the provider's error and underlying causes when available. Thresholds,
+  precedence and engine settings are in [configuration](./configuration.md#engine-configuration).
 - **Bounded continuation.** Every request is checked against the local safe
   ceiling: window minus 10% reply reserve, 5% safety margin, and 512 estimated
   tokens of overhead. At hard pressure (default `0.9`) or above that ceiling,
@@ -316,6 +264,9 @@ without losing anything the user can still read.
   turn stops with an actionable error. A recognized provider context rejection
   can retry once with 25% extra request-local margin, only before any response
   text/tool-call deltas; completed or partial operations are never replayed.
+- **Response backstop.** A response exceeding 12 distinct tool calls is rejected as a whole
+  before any call runs; a hidden notice asks the model to continue and the rejection consumes a
+  tool-use iteration. This is separate from the six-position execution cap below.
 - **Tool batches and results.** Only the first six requested positions are
   eligible, in their original order, across all tools and root/subagent runs.
   Unknown, invalid, denied, or budget-skipped positions are not backfilled.
@@ -354,13 +305,29 @@ without losing anything the user can still read.
   restore the model view across rebuilt system blocks without duplicating
   synthetic transcript messages. See the
   [persistence format](./persistence.md#compaction).
-- **In the TUI.** The transcript keeps every message and shows a
-  `── compaction · N messages summarized ──` divider at the boundary (both
-  on replay and when a summary is applied live), and the footer's
-  key-hints row right-aligns the latest usage readout (`64.2K (45%)`).
-  Compaction refreshes it immediately from the compacted
-  model view; the next request replaces it with that serialized request's
-  estimate.
+- **In the TUI.** A view-only divider marks the summarized boundary, both live and on replay;
+  it is never sent to the model or added to input history. The marker belongs to the compacted
+  root or subagent transcript, even when another view is open. A resumed subagent's marker loads
+  on first drill-in and is cached with its transcript. Compaction refreshes the footer estimate
+  immediately; the next request replaces it with its serialized request estimate.
+
+### Manual compaction
+
+`/compact` is not offered in the slash suggestions of a subagent view; typing
+it there still refuses explicitly, with the notice shown in that subagent view. It immediately
+snapshots an eligible completed prefix, even while the root is busy, retaining
+the latest explicit task and every subsequent message verbatim. Queued steers
+are not yet part of that snapshot. An unchanged/one-task/empty context produces
+a no-op notice; an already-pending summary produces `Already compacting` without
+queueing another pass or restarting its deadline.
+The agent type's resolved compaction engine, prompt, capacity warnings, and
+timeout still apply. At a safe boundary, application requires strictly lower
+model-view token estimates and intact task/tool-pair boundaries. Failure,
+timeout, empty summaries, and `No reduction` leave the view unchanged and
+do not themselves trigger lossy fallback. Independent request-pressure recovery
+and automatic subagent compaction are unchanged. Original messages and tool
+bubbles remain browsable, including after resume, with the persisted marker
+and refreshed footer estimate.
 
 ## Model usage costs
 
@@ -368,23 +335,17 @@ Ylva totals the cost that the provider itself reports for completed model
 requests during one run.
 
 - **What counts.** Only provider-reported costs; there are no price tables and no token-based
-  estimates. Currently OpenRouter reports a cost (USD, `usage.cost`), EdenAI one (USD, top-level
-  `cost`) and Copilot one in `AIC` (`usage.copilot_usage.total_nano_aiu`); Ollama (local
-  and Cloud) and plain OpenAI-compatible providers report none and contribute nothing; see
-  [provider notes](./provider-notes.md#usage-and-cost-reporting). Root, subagent, session-title and
+  estimates. See [provider notes](./provider-notes.md#usage-and-cost-reporting) for provider
+  fields, currencies, evidence and omissions. Root, subagent, session-title and
   compaction requests all count, including requests that failed or were cancelled after the provider
   reported a cost.
 - **Scope.** The total spans the whole process, is kept separately per
   currency, and is not reset by `/clear` or a session switch. It is never
   persisted or stored in session data. Tracking is best-effort; the
   provider's own billing is authoritative.
-- **Footer.** The TUI footer shows the total left of the context usage
-  readout (`0.12 USD · 64.2K (45%)`) in every view, including subagent views.
-  In the three-row layout the readout has its own row below the status row.
-  Amounts use two decimals, currencies are joined with ` + `, a non-zero
-  total below 0.01 shows as `<0.01 USD`, and nothing is shown until a request
-  reported a cost. On narrow widths the cost is dropped before the context
-  usage readout.
+- **Footer.** The live TUI total appears alongside context usage in every view, including
+  subagent views, once a cost has been reported. See the
+  [footer specification](./styleguide.md#toasts-footer-and-selection).
 - **Exit.** When at least one cost was recorded, the exit output (TUI and
   headless CLI) adds a `Costs:   <value> <currency>` line between `Title:` and
   `Resume with:`.
@@ -401,16 +362,9 @@ provider's prompt cache.
   undercount; see [provider notes](./provider-notes.md#usage-and-cost-reporting).
 - **Scope.** Process-wide, not reset by `/clear` or a session switch, never
   persisted.
-- **Footer.** The TUI footer shows the totals as a live counter left of the cost:
-  `↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)`. `↑` is input and `↓` output tokens; the percentage
-  after `↑` is the share of input tokens the provider served from its cache. Each part appears only
-  once a provider reported it. When the row is too narrow the percentage is dropped first, then the
-  tokens, then the cost; the context usage stays. The same order applies to the readout row of the
-  three-row footer layout. At least three blank columns separate the key hints from the readout. The
-  footer has two rows (status with the engine label right-aligned; hints and readout). It grows to
-  three rows (status with the engine label right-aligned; readout right-aligned; hints) below 70
-  columns, or when the full readout would not fit beside the shortest idle hints (`enter`, `ctrl-c`,
-  `F1`); the choice ignores the current hints so typing never changes the height.
+- **Footer.** The live counter shows input and output totals and, when reported, cached input as a
+  share of input tokens. See the
+  [footer specification](./styleguide.md#toasts-footer-and-selection).
 - **Exit.** When any value was reported, the exit output (TUI and headless
   CLI) adds a line after `Costs:` (or after `Title:` when there is none) and
   before `Resume with:`: `Tokens:  12.3K in (8.1K cached, 66%) · 2.4K out`.
@@ -420,7 +374,7 @@ provider's prompt cache.
 ## TUI mode
 
 Interactive terminal UI launched automatically when stdout is a terminal
-(see [TUI Architecture](#tui-architecture)). When stdout is not a terminal
+(see [TUI interaction and behavior](#tui-interaction-and-behavior)). When stdout is not a terminal
 (piped or redirected), Ylva falls back to the CLI driver.
 
 The TUI window title is `<session title> - Ylva Agent Harness` once the
@@ -458,6 +412,35 @@ selection is rejected before any model, reasoning, window, modality or active
 engine state changes, and a chat request with a disallowed (or, under a
 restriction, unbound) model fails before anything is sent.
 
+**CLI engine selection and model listing.**
+
+`--engine <name>` selects an explicit engine for one chat run; see
+[engine selection](cli-options.md#engine-selection).
+
+The `ylva models` command lists provider catalogs without starting a session; see the
+[listing contract](cli-options.md#models-command).
+
+### Model picker workflow
+
+Submitting `/models [filter]` fetches each connection's catalog once and keeps the draft as
+`/models <filter>`. Typing filters the fetched engine names and `provider_connection/model`
+identities without another request. Every case-insensitive filter word may appear anywhere in the
+engine name, connection or model ID, in any order; engine names match only named-engine shortcuts,
+not raw rows. Display metadata is not searched. A filter with no matches leaves the picker open so
+you can keep editing. The information area shows the full highlighted choice and compaction preview.
+See [picker presentation](./styleguide.md#model-and-session-pickers) and
+[controls](./keybindings.md#slash-command-overlay).
+
+Opening a highlighted model previews parameters rather than switching. Context length and output
+limit use the same base-10 token ladder: 1K, 2K, 4K, 8K, 16K, 32K, then 32K steps to 256K and
+64K steps above that. An off-ladder value first moves to the next step in that direction. Catalog
+limits cap either parameter; without one the output limit stops at 256K. Moving output below 1K
+returns to unlimited. Reasoning effort cycles through advertised values or separately labelled
+EdenAI overrides and the provider default without wrapping. An advertised default slot selects the
+provider default rather than an explicit override; a named engine whose model is absent from the
+catalog offers only default. Cancelling parameters discards the edits, and cancelling the list
+clears the draft without switching.
+
 Named provider connections are constructed independently, so multiple connections can use the same
 implementation (for example, local Ollama and Ollama-Cloud). The conversation footer shows the
 active named engine and model while the live configuration equals the engine's configured baseline
@@ -473,26 +456,26 @@ boundary; nothing when the catalog advertises none; display-only, never part of 
 shows an optional user-supplied `score:` segment from `model-scores.toml` (see
 [model scores](./configuration.md#model-scores)), and lists configured named engine shortcuts before
 favorite models and the remaining raw `provider_connection/model` catalog entries. Favorite
-membership is an exact, case-sensitive provider-connection preference saved with ctrl-f from the
-highlighted row in either the list or parameter popup; it does not switch the model or alter
-parameter drafts. Favorites not currently returned by discovery remain configured but are hidden.
-Groups are introduced by non-selectable `Engines`, `Favorites` and `Models` headings (bold, in the
-popup heading color); favorites are marked with `⚑`, and model names stay aligned with or without
-it. Favorites keep their configured order within each connection. Partial catalog outages retain
-available choices and add a notice naming failed connections; total outages continue to show
-available named-engine shortcuts. Selecting a shortcut activates that exact engine's current Engine
-runtime settings, even when another engine uses the same connection and model. A raw catalog entry
-keeps provider-based routing: it changes the active engine for its connection, or the deterministic
-representative engine for another connection. Engine rows whose settings the connection's catalog
-does not advertise get extra detail segments and render in the theme's orange warning colour; they
-stay selectable. The picker title shows the number of rows, as `(visible/total)` while the filter
-hides some. `model not in catalog` replaces all other warnings when the catalog lacks the model;
-otherwise `context not advertised` and `max output not advertised` mean the configured value exceeds
-the catalog's limit, and `reasoning not advertised` means the configured effort is rejected by the
-provider's reasoning policy; the catalog's advertised efforts follow as
-`(available: low, high, max)` (efforts accepted as unverified keep their `(unverified)` label
-instead). Nothing is flagged for a limit the catalog does not state. The same warnings appear as an
-orange `✗` transcript notice
+membership is an exact, case-sensitive provider-connection preference toggled from the highlighted
+row in either the list or parameter popup; it does not switch the model or alter parameter drafts.
+See [picker controls](./keybindings.md#slash-command-overlay). Favorites not currently returned by
+discovery remain configured but are hidden. Groups are introduced by non-selectable `Engines`,
+`Favorites` and `Models` headings (bold, in the popup heading color); favorites are marked with `⚑`,
+and model names stay aligned with or without it. Favorites keep their configured order within each
+connection. Partial catalog outages retain available choices and add a notice naming failed
+connections; total outages continue to show available named-engine shortcuts. Selecting a shortcut
+activates that exact engine's current Engine runtime settings, even when another engine uses the
+same connection and model. A raw catalog entry keeps provider-based routing: it changes the active
+engine for its connection, or the deterministic representative engine for another connection. Engine
+rows whose settings the connection's catalog does not advertise get extra detail segments and render
+in the theme's orange warning colour; they stay selectable. The picker title shows the number of
+rows, as `(visible/total)` while the filter hides some. `model not in catalog` replaces all other
+warnings when the catalog lacks the model; otherwise `context not advertised` and
+`max output not advertised` mean the configured value exceeds the catalog's limit, and
+`reasoning not advertised` means the configured effort is rejected by the provider's reasoning
+policy; the catalog's advertised efforts follow as `(available: low, high, max)` (efforts accepted
+as unverified keep their `(unverified)` label instead). Nothing is flagged for a limit the catalog
+does not state. The same warnings appear as an orange `✗` transcript notice
 (`Engine '<name>' has settings the provider catalog does not advertise: …`) after applying a named
 engine and once shortly after startup when a named engine is active; an unreachable catalog produces
 no warning. The startup check also covers an explicit `utility_engine`, an explicit compaction
@@ -517,60 +500,33 @@ which effort choices are available. Some reasoning-capable models expose no adju
 effort. Ollama models with selectable thinking levels offer those levels in the picker;
 models without them use their own default behavior.
 
-For EdenAI, model-advertised choices are separate from unverified overrides. When model
-information is incomplete or unavailable, `/models` offers gateway-valid choices labelled
-`unverified`, plus a provider-default reset. These choices do not prove that the upstream
-model accepts or honors the effort. Explicitly unsupported or invalid model information
-prevents applying an explicit effort. Named-engine shortcuts remain available during a
-catalog outage. See [provider notes](./provider-notes.md#edenai) for provider limitations.
+For EdenAI, incomplete model information can offer separately labelled unverified gateway-valid
+reasoning choices; they do not guarantee upstream acceptance or effect. Explicitly unsupported or
+invalid evidence prevents an explicit effort. Named-engine shortcuts remain available during a
+catalog outage. See [EdenAI provider limitations](./provider-notes.md#edenai) and
+[reasoning validation](./configuration.md#reasoning-validation).
 
-**CLI engine selection and model listing.**
+Applying a named-engine shortcut uses exactly its displayed runtime settings (model, effort and
+overrides), restoring its configured model if a raw pick moved the engine away. Modified named rows
+are labelled `(modified)`. Named rows can reset the draft to the configured baseline; raw rows
+cannot. Previewing or cancelling changes no settings. Applying effort edits is session-only and
+resume does not restore them. See [picker controls](./keybindings.md#slash-command-overlay).
 
-`--engine <name>` selects an explicit engine for one chat run; see
-[engine selection](cli-options.md#engine-selection).
-
-The `ylva models` command lists provider catalogs without starting a session; see the
-[listing contract](cli-options.md#models-command).
-
-When the provider identifies a default among its choices, the picker marks that choice,
-for example `medium (default)`. Selecting it uses the provider default rather than an
-explicit override. Otherwise the picker has a separate `default` entry, with the known
-default shown when available.
-
-The `/models` parameter popup steps through the default and available efforts using
-`←`/`→`, stopping at both ends. Ordinary advertised choices appear from weaker to stronger;
-EdenAI's unverified choices remain separately labelled. Each picker row shows the current
-effort or default, independently of reasoning capability. `◂`/`▸` mark the directions that
-can still move. The footer shows the controls for the open overlay.
-
-The popup ends with an `[ ✓ Apply ]` button; `enter` on it applies the selected model and parameter
-edits, while `enter` on a value row does nothing. A named-engine shortcut applies exactly the
-settings shown in its row: model, effort and overrides; it restores the configured model if a raw
-pick moved the engine away. Named rows of an engine that deviates from its configuration are
-labelled `(modified)`. The popup of a named row has an additional `[ Reset ]` button after
-`[ Save… ]`: `enter` on it reloads the draft from the engine's configured baseline (without
-confirming); `esc` discards the edits. `tab` / `shift-tab` cycle value rows → `[ ✓ Apply ]` →
-`[ Save… ]` → `[ Reset ]`; `↑`/`↓` move only between the value rows (`↑` from a button returns to
-them). `[ Reset ]` is shown disabled and skipped while the draft already equals the configured
-baseline. Raw catalog rows have no `[ Reset ]` button. Previewing or cancelling does not change
-settings. Effort edits applied with `[ ✓ Apply ]` are session-only and are not restored when
-resuming a session.
-
-After `[ ✓ Apply ]`, `[ Save… ]` opens the *save page*, which persists the draft as a named engine
-(`[engines.<name>]`) in the profile file Ylva loaded at startup; there is no destination choice.
-Rows of an explicit engine offer *Create new engine* (copies the origin's table without credentials)
-or *Update engine* through a `◂ value ▸` mode selector; raw catalog rows offer creation only, with
-the model as the suggested name. New names must be slugs (letters, digits, `-`, `_`, `.`, `/`) and
-may not collide with any engine in use, explicit or implicit. The page previews the engine table
-that will be written (an update shows the changed lines with their old values), the destination
-file, and any re-trust guidance, as read-only text in the info area below the controls (next to the
-compaction and model details). The controls always get their rows first; the info area takes the
-remaining height (at least three rows) and scrolls with the mouse wheel (with a scrollbar) when it
-is longer. In the model list the info area scrolls the same way. Only parameters you changed are
-written: untouched context/output limits stay unset and a provider-default effort stays default. The
-engine refers to a `[provider_connections.*]` table of the same file and never copies endpoints or
-credentials; without such a table, or without a profile file, the page shows setup guidance instead
-of saving. Focus starts on the name; `enter` only commits on a focused `[ Save ]` or
+From the parameters page, `[ Save… ]` opens the *save page*, which persists the draft as a named
+engine (`[engines.<name>]`) in the profile file Ylva loaded at startup; there is no destination
+choice. Rows of an explicit engine offer *Create new engine* (copies the origin's table without
+credentials) or *Update engine* through a `◂ value ▸` mode selector; raw catalog rows offer creation
+only, with the model as the suggested name. New names must be slugs (letters, digits, `-`, `_`, `.`,
+`/`) and may not collide with any engine in use, explicit or implicit. The page previews the engine
+table that will be written (an update shows the changed lines with their old values), the
+destination file, and any re-trust guidance, as read-only text in the info area below the controls
+(next to the compaction and model details). The controls always get their rows first; the info area
+takes the remaining height (at least three rows) and scrolls with the mouse wheel (with a scrollbar)
+when it is longer. In the model list the info area scrolls the same way. Only parameters you changed
+are written: untouched context/output limits stay unset and a provider-default effort stays default.
+The engine refers to a `[provider_connections.*]` table of the same file and never copies endpoints
+or credentials; without such a table, or without a profile file, the page shows setup guidance
+instead of saving. Focus starts on the name; `enter` only commits on a focused `[ Save ]` or
 `[ Save & apply ]` button, `←`/`→` switch the mode (on the name field they move the caret). The save
 buttons are disabled, skipped by tab and explained by a `✗` line while the new name is empty,
 invalid, reserved (`default`) or already in use. `esc` returns to the parameters page with the draft
@@ -586,17 +542,6 @@ row while they fit the popup width and wrap onto further rows when they do not.
 A "Switched to…" notice for a `/models` switch made while a turn is running waits below the live
 response and joins the transcript when the next request starts, where the switch took effect. A
 resumed session shows the same notices in the same order.
-
-An explicit EdenAI profile effort or a deliberately selected unverified override is enough
-to opt in. No extra switch or confirmation dialog is required. Invalid choices fail without
-silently falling back to default. Other providers retain their existing validation behavior;
-see [reasoning validation](./configuration.md#reasoning-validation).
-
-Unverified warnings appear before requests in CLI and TUI, even if the request fails,
-without repeating for tool continuations. Selecting default clears the explicit effort;
-returning to an unverified effort warns again. Agents sharing the same live engine share
-this warning behavior; independently configured engines do not. Higher effort does not
-guarantee readable thinking.
 
 - Every outbound HTTP request (model listing, chat/SSE, Ollama metadata
   calls, and the opt-out [GitHub release check](#new-release-hint)) carries a
@@ -632,406 +577,72 @@ available.
 
 ## Tools to be used by models
 
-The following tools can be used by AI models during a conversation turn.
-
-Each tool call succeeds or fails with a structured result (`ok`/`result`/
-`error`, plus optional metadata) reported back to the model. When available,
-`duration_ms` is the elapsed monotonic time, truncated to whole milliseconds
-and separate from tool-specific metadata. Measured zero is retained; unknown
-measurements are omitted. Ordinary calls measure execution after approval,
-including returned errors and timeouts, but excluding queue and approval wait.
-`clarify` measures the interaction from prompt dispatch to answer or
-cancellation. `spawn_subagent` measures synchronous admission; its later
-completion notice reports the distinct subagent run duration as optional
-`run_duration_ms`. For a parent stop, the run measurement ends at loop return
-or the earlier cancellation request immediately before signalling. Queued-only
-cancellations have no run duration. Tool descriptions sent to the model include
-their argument schema. See
-[implementation notes](./implementation-notes.md#tool-result-wire-protocol)
-for the wire format.
-
-The initial tool protocol prompt and every model-facing tool description state
-that Ylva accepts at most `MAX_TOOL_CALLS_PER_RESPONSE` (12) distinct tool calls
-across all tools in one assistant response. If a response exceeds that limit,
-Ylva discards the whole batch before any call executes, adds a concise hidden
-harness notice to the next model request, and counts the rejection against the
-per-turn `max_tool_iterations` budget. This bounds stream-side accumulation and
-the UI work caused by a pathological tool-call batch. The iteration budget is
-separate: it limits tool-use rounds over a turn, not calls within one response.
-The 12-call accumulation backstop tolerates modest overshoot of the six-position
-execution cap without accumulating dozens of skipped outcomes.
-
-Independently, Ylva executes at most `MAX_EXECUTED_TOOL_CALLS_PER_BATCH` (6)
-calls of one response, for root and subagent runs alike. Calls at later
-requested positions — unknown or invalid calls count too — are not executed;
-each gets one explicit not-executed error asking the model to resubmit only
-those calls in smaller batches. A skipped round still consumes an iteration.
-All tools except `agent_finish` share the remaining request allowance: a call whose share
-falls below 256 estimated tokens is skipped with the same kind of error
-instead of being started. Its committed output stays intact; a bounded textual
-model projection uses its share, and whole binary descriptors/payloads can be
-omitted together. Running tools are not cancelled for context pressure.
-
-Path arguments given as absolute paths inside the current working directory
-are displayed/executed in cwd-relative form for consistency; this does not
-affect sandbox approval checks. A `~`/`~/` prefix or any
-`$ENVVAR`/`${ENVVAR}` token in a path argument is expanded before use —
-plain string substitution in Rust, never a shell — so a sentinel source such
-as `$YLVA_HOME/AGENTS.md` can
-be passed verbatim. Only path-like arguments (`path`, and `glob`'s
-`pattern`) are expanded; free-form values such as `bash`'s `command` or
-`write`'s `content` are passed through verbatim. Expansion happens before
-sandbox evaluation and never
-bypasses an approval check. See
-[implementation notes](./implementation-notes.md#path-like-argument-normalization).
-
-When a supplied path argument resolves elsewhere in the filesystem
-(typically because the supplied path is a symlink), the policy and grants
-judge the resolved location. The path tools `read`, `write`, `edit`,
-`search` (its `path`) and `glob` (the pattern's root directory) then append
-a `canonical_path=…` entry to the rendered invocation, so the approval
-bubble names the location the call actually touches; for `glob` the value is
-the pattern's root, not an expanded pattern. Entries are omitted when the
-resolved location matches the supplied spelling (including redundant `./`
-or `..` segments and macOS `/private` ancestor aliases).
+Models can use tools for files, shell commands, web access, questions and delegation. See the
+[tool reference](./tool-reference.md) for arguments, defaults, result and media contracts, approval
+details, and board cursor and race rules. The index covers file and shell tools (`read`, `write`,
+`edit`, `glob`, `bash`, `search`), web tools (`web_search`, `web_fetch`), interaction (`clarify`)
+and delegation/shared notes (`spawn_subagent`, `agent_finish`, board tools). The reference also
+covers [`load_skill`](./tool-reference.md#load_skill);
+[direct messaging and status tools](#inter-agent-communication) are described separately from the
+shared board. Tool calls return structured success or error results; unknown tool names do not
+interrupt other calls in a batch. The next model request waits for all known calls in the batch,
+including approval. See [context management](#context-management-and-compaction) for execution and
+result-budget safeguards.
 
 ### `read`
 
-Read file content from `path` using `mode`/`offset`/`limit` and the
-per-call `encoding` argument. When `mode` is omitted, the read autodetects:
-valid UTF-8 text is read by lines (so `offset`/`limit` keep their 0-based
-line meaning), a whole binary file recognized as PNG/JPEG/WebP/GIF/PDF is
-returned as Base64 with a typed attachment, and any other binary content —
-or a ranged read of binary content — fails with a retry hint to use an
-explicit `mode: "bytes"`. Set `mode` to `lines`/`chars`/`bytes` to force a
-unit; explicit modes are honored as requested and fail when they cannot
-apply. In `lines` mode, `offset` is a 0-based line index and `limit` is a
-line count. Text-oriented `lines` and `chars` reads require valid UTF-8 and
-fail with an error that suggests retrying with `mode: "bytes"` (and
-`encoding: "base64"` for binary data) instead of inserting replacement
-characters. `bytes` reads with the default `utf8` encoding retain the
-existing lossy decoding behavior. `encoding` defaults to `utf8`; set
-`encoding: "base64"` together with an explicit `mode: "bytes"` to return
-the selected raw bytes exactly as standard padded Base64 with no line
-breaks. Byte `offset`/`limit` slicing happens before Base64 encoding.
-Base64 output remains available in the model-facing result text. Memory use
-follows the selected window rather than the file size: `bytes` seeks to
-`offset` and reads at most `limit` bytes, and the `lines`/`chars`/autodetect
-paths stream fixed-size chunks while validating UTF-8 to EOF — whole-file
-buffering remains only for results returned whole (a `bytes` selection
-within the cap and the complete recognized media read that bypasses it).
-When the selected decoded bytes are valid UTF-8, the user-facing tool bubble
-uses the normal text metadata (`read_bytes` and `read_lines`) and a decoded
-content preview; opaque or invalid UTF-8 bytes show only `read_bytes`
-metadata and no content section. Output is capped at 262144 raw selected
-bytes (256 KiB) (`truncated` field present in result metadata when capped):
-content past the cap is discarded silently with no in-text marker and the
-content section is labeled `Partial output`, the same vocabulary capped
-`bash` and `search` output uses. The cap wins over a larger explicit
-`limit`; complete recognized media reads (PNG/JPEG/WebP/GIF/PDF Base64
-attachments) are exempt, because a truncated image or PDF is unusable and
-`media_type` is only recognized for complete files. An exempt whole file is
-still limited to 8388608 bytes (8 MiB): a larger complete media file fails
-with an explicit size error instead of being truncated or loaded unbounded.
-Per-call `limit` and byte caps bound the returned source output. The common
-agent path separately bounds its model-only projection using advisory
-`cl100k_base` accounting; canonical media stays complete even when its payload
-and descriptors are omitted from the model view together.
-The `read file` debug event records full-source `source_size_bytes` and
-`source_lines` alongside `raw_selected_bytes`/`raw_selected_lines` after the
-tool's byte cap. The later `read result size` event records
-`returned_bytes`/`returned_lines` after tool-local caps, plus the
-truncation flag. Source line counts are unavailable for binary reads and
-partial byte ranges.
-Continue a capped read with `offset`/`limit`. Reads auto-approve when the sandbox abstains; a path
-outside the workspace root (the launch directory when no workspace marker exists)
-or with a dot-prefixed component anywhere in its resolved absolute path requires user
-approval instead. Any explicit verdict from a configured `[tools.read]`
-rule list — including the opt-in `cross_filesystem` rule (a path on a
-different filesystem than the sandbox root) — is honored as-is.
+[Read files](./tool-reference.md#read).
 
 ### `write`
 
-Write `content` to `path`, with the per-call `encoding` defaulting
-to `utf8`. Set `encoding: "base64"` to decode standard padded Base64 and
-write the resulting arbitrary bytes; invalid input fails before any parent
-directory or target-file change. Requires user approval before execution
-(approval-gated). UTF-8 writes retain their content previews, shown under a
-`Content:` section. Base64 writes
-whose decoded bytes are valid UTF-8 also show the decoded text preview;
-opaque or invalid UTF-8 bytes show only the byte-count confirmation and
-metadata. Content payloads are redacted from logs and argument spans. There
-is no CLI/profile configuration setting or size limit added by this feature.
+[Write files](./tool-reference.md#write).
 
 ### Binary attachments for `read`
 
-Binary `read`/`write` support remains an exact transport and UI-safety layer,
-with provider-aware input for explicit Base64 `read` results added on top:
-
-- Complete Base64 byte reads are inspected after slicing with magic-number
-  detection. Only PNG, JPEG, WebP, GIF, and PDF signatures become typed
-  attachments; partial ranges and unrecognized bytes remain ordinary Base64.
-- `ToolResult` stores a provider-neutral image or PDF/file descriptor that
-  references the existing Base64 result. It does not own a second payload.
-- Model discovery supplies conservative input capabilities. OpenRouter reads
-  `architecture.input_modalities`, EdenAI `capabilities.input_modalities`;
-  plain OpenAI-compatible backends advertise none; Ollama maps `/api/show`'s `vision`
-  capability to image support only. The active model's capabilities are
-  discovered automatically before the first chat request, so recognized
-  attachments are projected without requiring a `/models` re-selection.
-  Unknown and known text-only models retain text-only behavior.
-- Capable Chat Completions requests keep tool responses contiguous, replace a
-  supported result's long text with an `[image attached]` or `[file attached]`
-  marker, then add a hidden wire-only user message with text before the media
-  part. Images use `image_url`; PDFs use a `file` part and are never sent as
-  `image_url`.
-- Unsupported or unknown modalities keep the complete Base64 result in the
-  tool message. Synthetic user messages are not persisted or rendered in the
-  TUI/CLI. Request dumps redact Base64 and inline media payloads while retaining
-  safe roles, IDs, media types, and filenames.
+[Binary attachments](./tool-reference.md#binary-attachments-for-read).
 
 ### `edit`
 
-Patch an existing file in-place. The file must already exist (use `write`
-to create new files). Two modes:
-
-- **SearchReplace** — supply `old_string` and `new_string`; replaces the **first**
-  occurrence by default. Set `replace_all: true` to replace every occurrence in one
-  call (useful when renaming a symbol throughout a file). Returns an error if
-  `old_string` is not found.
-- **LineRange** — supply `start_line`, `end_line` (1-based, inclusive) and
-  `new_string`; replaces those lines. Returns an error if the range is out of
-  bounds or `start_line > end_line`.
-
-A unified diff preview is shown before the user approves the call, with a
-two-column line-number gutter (old file | new file) so each added, removed, and
-context line is annotated with its position in the old and/or new file.
-Requires user approval by default.
+[Edit files](./tool-reference.md#edit).
 
 ### `glob`
 
-Search for paths using a glob `pattern`, including wildcards like `*`, `?`, `**`, `[...]`.
-Patterns are resolved relative to cwd unless absolute; to search beneath a sub-directory, include
-that directory in the pattern (for example, `docs/**/*.md`). There is no separate `path`
-argument. Bare `**` matches directories; use `**/*` to match files and directories recursively.
-The search root is never a match and is always excluded from returned paths and all
-counts, regardless of the pattern or option flags; only descendants are eligible. Hidden files
-(dot-prefixed names) are **included by default**, matching `find . -type f` behaviour. Optional
-`dot_ignore` (default `false`); set to `true` to exclude any path component that starts with `.`.
-Optional `git_ignore` (default `true`) skips paths matched by `.gitignore` rules; it does not
-exclude the `.git` directory or other dot-prefixed paths. Set `dot_ignore` to `true` to exclude
-them. Set `git_ignore` to `false` to use plain glob matching without gitignore rules. Optional
-`only_files` / `only_dirs` filters restrict results to files or directories only (mutually
-exclusive; both `true` returns an error). A symlink counts as its **target's** type: a symlinked
-file is counted and filtered as a file, and a symlinked directory as a directory — yet traversal
-never follows symlinks, so a symlinked directory is listed but its target's children never appear
-(except beneath an explicitly pattern-rooted symlink, whose spelling the caller supplied). A
-dangling symlink (missing or unreadable target) is counted as a file in unfiltered results but
-passes no type filter. Every result line whose match is a symlink is annotated `path -> target`
-with its canonical target, or the raw `read_link` spelling when the link is dangling; non-symlink
-lines stay bare. Optional `limit` caps the result count; omit it for
-no result-count limit rather than using an arbitrary large value.
-Result metadata contains flat `files`, `directories`, and `total` counts, where `total` is the
-sum of the other two fields, plus a boolean `truncated`. `truncated` is `false` when all
-matching paths are returned and `true` when `limit` omits additional paths; it does not report
-an omission count. Optional `only_count` returns no paths and exposes the same counts; the result
-text retains the matching total.
-Returned paths obey the call's `limit`; source truncation is reported in metadata.
-The common agent path separately bounds the model-only body without reducing
-canonical paths or structured counts, using advisory `cl100k_base` estimates; the
-token budget truncates whole result lines, so the tail of an annotated
-`path -> target` line may be cut.
-CLI/TUI summaries use a tool-provided display projection: `glob` omits zero-valued `files` and
-`directories` and `truncated=false`. It omits `total` when either type count is zero, because
-the total is then inferable, except that an empty result displays `total=0`; the complete
-metadata remains available to the LLM/API.
-Paths inside the workspace root (the launch directory when no workspace marker exists)
-are auto-approved; paths outside require user
-approval. A configured `cross_filesystem` rule is evaluated against the
-pattern's root directory, not against each match.
+[Find paths](./tool-reference.md#glob).
 
 ### `bash`
 
-Execute a shell command or multi-line script via `bash -c` from the
-launch directory, which anchors tool execution even when the discovered
-configuration workspace root is above it. Use relative paths directly; change
-directories only when the command needs a different working directory. See
-[sandbox roots and nested launches](configuration.md#sandbox-tool-approval-rules).
-Requires explicit human approval before execution. An
-optional `label` (3–8 word purpose of the command) describes what the
-command will do. The tool description and schema encourage models to include a
-meaningful label on every call to help users understand it when reviewing approval.
-The collapsed bubble shows it below the command title in the same color as
-expanded label content; the CLI status line shows it as a `label=…` prop,
-including while the call is pending approval —
-and the expanded bubble body leads with a `Label` section followed by a
-`Command` section in every state (then an `Output` section with the
-command output once completed — or `Partial output` when the output cap
-truncated the capture). A successful result (`ok: true`) means the final shell
-exit status was zero. A non-zero exit fails the call with the one-line header
-`command exited with code N` and the captured output as an `Output` section
-(`Partial output` when truncated); a timeout fails it with
-`command timed out after Ns` and any output captured before the kill, under
-the same section rules. A timeout does not report an exit code. The error header
-remains visible when the bubble is collapsed, after the optional label; the output
-appears only when expanded, in the neutral content color rather than the error
-color. The model receives the header followed by `Output:` or
-`Output (truncated):` and the output. Output truncation does not prevent exit
-status reporting when the command completes. There is no structured `exit_code`
-field. When those sections carry both arguments the expanded args line is hidden.
-
-The tool description explains that appending `echo EXIT=$?` to inspect the
-status is unnecessary and can mask a failure: the shell's final status becomes
-the echo's status. By default a pipeline reports the last command's status, so
-an earlier failure can be hidden; `set -o pipefail` makes an earlier failure
-count. With `pipefail`, a consumer such as `head` can close the pipe early and
-cause an upstream command to fail with `SIGPIPE`, even when the requested output
-was obtained.
-An absent or blank `label` is omitted everywhere, and approval behavior
-does not depend on it. stdout and stderr are merged in true arrival order.
-Output is capped at 1000 whole output lines or 65536 bytes, whichever is
-hit first (`truncated` field present in result metadata when capped).
-Excess lines are discarded; a line that alone exceeds the remaining byte budget
-is kept as a UTF-8-safe prefix up to the byte cap so oversized first lines
-still yield non-empty output.
-Default timeout: 300 s, configurable via `[tools.bash].timeout_secs` or
-`[agents.<type>.tools.bash].timeout_secs`; see
-[Bash configuration](./configuration.md#bash-configuration). On timeout or cancellation the entire
-process (including any child processes it spawned) is killed. See
-[implementation notes](./implementation-notes.md#bash-tool-process-group-cleanup).
-The tool description explicitly tells the model never to use it to sleep,
-poll, or otherwise wait for a spawned subagent — the harness delivers each
-subagent's completion automatically.
+[Run shell commands](./tool-reference.md#bash).
 
 ### `search`
 
-Search file contents using a regular-expression `pattern` within a
-directory tree (defaults to cwd when `path` is omitted). Respects `.gitignore`.
-Binary files are skipped. Results formatted in grep style: `filepath:lineno: content` for matches
-and `filepath-lineno- content` for context lines. One structured result section per
-matching file. Optional `glob` (e.g. `**/*.rs`, `*.txt`) restricts which files are searched,
-matched against each file's path relative to the search root. Optional
-`case_sensitive` (default `false`) and `context_lines` (default `0`). Optional
-`files_with_matches: true` returns only matched file paths (no line content), like
-`grep -l`. Optional `only_matches: true` returns only the matched substrings — one
-entry per occurrence, ignoring context lines, like `grep -o`. `files_with_matches` and
-`only_matches` are mutually exclusive. Result paths mirror the form of the input: a
-relative `path` argument produces relative result paths; an absolute argument produces
-absolute result paths. Output is capped at 1000 whole output lines (`truncated` field
-present in result metadata when capped). Existing line/byte caps bound source
-output; context pressure separately reduces its model-only body without changing
-canonical output or metadata, using advisory `cl100k_base` estimates.
-Paths inside the workspace root (the launch directory when no workspace marker exists)
-are auto-approved unless another rule requires approval, such as `dot_path`
-for a dot-prefixed component anywhere in the resolved absolute path; paths outside require
-user approval.
+[Search file contents](./tool-reference.md#search).
 
 ### `web_search`
 
-Search the web for `terms` and return ranked results from the configured backend; see
-[web-search configuration](./configuration.md#web-search-configuration). `text` lists numbered
-titles and URLs, with structured snippets normalized and truncated to 300 characters. The `limit`
-argument supports at most 20 results; when omitted, the configured result limit applies. Results
-that are blocked or cannot be parsed produce an error rather than a silently empty response. See
-[tool-approval rules](./configuration.md#sandbox-tool-approval-rules).
+[Search the web](./tool-reference.md#web_search).
 
 ### `web_fetch`
 
-Fetch a URL using HTTP `GET`; only absolute `http://` and `https://` URLs are
-accepted. HTML is converted to readable Markdown; supported text content is
-returned as text. Recognized PNG, JPEG, WebP, GIF, and PDF responses are returned
-as Base64 attachments up to 8 MiB; larger media responses fail. Returned text is
-capped at 64 KiB and marked as truncated when necessary. See
-[web-fetch configuration](./configuration.md#web-fetch-configuration) and
-[tool-approval rules](./configuration.md#sandbox-tool-approval-rules).
-
-Redirects are followed by the backend under a non-interactive hop policy:
-at most 10 hops, `http`/`https` only, and no loopback, private, link-local
-or otherwise reserved destination address unless a `network_private_address`
-rule permits it (checked on every hop, including
-the first; the connection is pinned to the checked addresses). Approval and
-host-scoped `network_request` `target` rules apply to the requested URL;
-a hop to a different host is refused only by an explicit `deny` rule (see
-`docs/configuration.md`). Requires user approval
-before execution unless a `[tools.web_fetch]` `network_request` rule or
-`--auto-approve-web-fetch` states a verdict.
+[Fetch web content](./tool-reference.md#web_fetch).
 
 ### `clarify`
 
-Ask the user a question in the TUI and wait for their answer.
-Optional `context` adds supporting detail. Optional `choices` supplies up to
-5 numbered answers; choices wrap to the banner width and clicking any visible
-text row copies the complete choice into the input box. The banner scrolls when
-its content exceeds the available height. Use the Answer button to submit; see
-[keybindings](keybindings.md) for controls. The TUI renders the question in a
-banner above the footer. This tool is not registered in headless CLI mode, so it
-never appears in the headless `tools` array.
+[Ask the user](./tool-reference.md#clarify) (TUI only).
+
+### `board_write`, `board_read` and `board_wait`
+
+[Shared board tools](./tool-reference.md#board_write-board_read-and-board_wait) provide shared
+working notes for the agent tree. They differ from
+[direct inter-agent messages](#inter-agent-communication).
 
 ### `spawn_subagent`
 
-Delegate a self-contained `task` (plus a required `label`
-summarising the delegated task for display, and optional `briefing` and
-`agent_type`) to a subagent that runs concurrently with the parent. `label`
-is shown as the tool-call bubble's primary title text — including while
-collapsed. An explicitly chosen `agent_type` qualifies the title instead of
-appearing as a bracketed prop — `Spawn Subagent (local-discovery) …` in the
-root conversation, `Subagent (local-discovery) …` in the drill-in header —
-while the default type is omitted entirely. Only available to agents allowed
-to spawn subagents (no nesting —
-delegation is one level deep). Requires user approval unless
-`--auto-approve-spawn` is set. The call resolves immediately with an
-admission event containing the `run_id`, `tool_call_id`, `label`, and
-outstanding-run count; this is not the subagent's outcome. A terminal
-completion event later carries the same correlation fields plus
-`status`, `result`/`error`, `sources`, `outstanding_count`, and `all_done`.
-Completion order is not a reliable ordering signal. The profile-level
-`max_concurrent_subagents` setting defaults to `4`; a positive value caps
-simultaneous subagent runs, while `0` or a negative value means unlimited. Spawns
-beyond the cap wait in FIFO order. The cap applies across the delegation tree
-(delegation is currently one level deep; subagents cannot spawn further
-subagents). Provider request concurrency is a separate limit: each provider
-connection allows at most `MAX_CONCURRENT_PROVIDER_REQUESTS` (4) concurrently
-open requests, held for the whole streamed response, so root, subagents, title
-generation and compaction share it regardless of `max_concurrent_subagents`;
-excess agents wait for a free permit. Its description
-lists every configured agent type and its optional
-model-facing `description`, so the parent can choose a suitable type instead
-of guessing names.
-`--max-concurrent-subagents <N>` overrides the profile value for the current
-run; `N <= 0` means unlimited.
-The description tells the parent to continue only genuinely independent work;
-when none remains, it must end its response immediately without waiting
-narration, timing speculation, or continued thinking about pending results.
-Ending the response neither cancels subagents nor completes the user's task:
-the harness resumes the parent after all outstanding subagents finish.
-See
-[Subagent delegation](#subagent-delegation).
+[Spawn a subagent](./tool-reference.md#spawn_subagent); see also
+[subagent delegation](#subagent-delegation).
 
 ### `agent_finish`
 
-Only available to subagents (a root agent never sees
-it). Reports `status` (`"success"` or `"failure"`), an optional `result` /
-`error`, and optional `sources`, then ends the subagent's turn. `status` is
-requested as mandatory but tolerated as missing: if a model omits it, it is
-inferred as `"failure"` when `error` is set and `"success"` otherwise,
-rather than the call being auto-denied for a schema violation. The parent
-receives this through the `spawn_subagent` lifecycle event — it never sees
-the subagent's own conversation, only the `result`/`error` string, so a subagent
-should make its `result` self-contained rather than referencing
-"earlier"/"above" content the parent cannot see. The handoff should be
-concise and non-redundant, proportional to the task. It must not include
-meta-commentary or self-review narration about the subagent's process (e.g.
-"Self-Correction/Review:") — only the finished deliverable belongs there.
-In the TUI the bubble title shows only the `status`; `result` (Markdown),
-`error` and `sources` render in the expanded body under `Error:`, `Sources:` and
-`Result:` (result last, matching the subagent header bubble). If a subagent goes idle
-without calling `agent_finish`, the parent instead receives a synthesized
-result built from the subagent's last assistant message; if the subagent hits
-its max-tool-iterations cap first, the parent receives a clear failure
-instead, so it isn't mistaken for the subagent's own conclusion. A subagent is
-told its tool-use iteration budget up front so it can pace itself. Provider
-and stream failures are also reported as clear failures rather than being
-synthesized as empty or unstructured results.
+[Report a subagent outcome](./tool-reference.md#agent_finish).
 
 ## Subagent delegation
 
@@ -1092,13 +703,17 @@ cover it; each message travels in-process and never cancels running work.
   state (`queued`, `running`, `waiting_for_reply`, `finished`, `failed`,
   `cancelled`), turn and tool-call counts, runtime in seconds and last activity.
   Pass `run_id` for one subagent. It is approved like `spawn_subagent`. A parent's first
-  schema-valid, approved call runs immediately; subsequent approved calls are paced at least
-  five seconds apart. Targeted and list calls share this interval, including calls with a
-  malformed or unknown ID and calls returning an empty list. Denied and schema-invalid calls
-  do not consume the interval. When necessary, a call waits asynchronously and takes a
-  fresh snapshot after the delay; the wait is cancellable and subagent completion remains
-  responsive. Stopping cancels a pending call without resetting the interval; clearing the
-  conversation resets it. Pacing reduces polling rather than eliminating it; completion
+  schema-valid, approved call runs immediately. Later approved calls of the parent share one
+  poll pacer with `board_read`: the delay before the next call grows 5, 10, 20, 40, then 60
+  seconds per call that returned nothing new, and restarts at 5 seconds after a call whose
+  result differs from the previous one of its kind. A status snapshot is compared without
+  elapsed runtime; a board read is compared by selector and board revision. Targeted and list
+  calls share the pacer, including calls with a malformed or unknown ID and calls returning an
+  empty list. `board_wait` is not paced. Denied and schema-invalid calls do not consume the
+  interval. When necessary, a call waits asynchronously and reads fresh data after the
+  delay; the wait is cancellable and subagent completion remains responsive. Stopping
+  cancels a pending call without resetting the ladder; clearing the conversation resets it.
+  Pacing reduces polling rather than eliminating it; completion
   notices still arrive automatically.
 - `steer_subagent` (parent): sends `message` to the running direct subagent `run_id`. The
   subagent receives it at its next safe point, as a labelled notice after the
@@ -1120,13 +735,20 @@ counts against `max_tool_iterations`, so two agents cannot message each other fo
 is busy the notice is queued. Messages longer than `max_agent_message_bytes` are rejected. The
 sending tool shows the same layout in the tool border color (`Message to parent:` plus
 `waiting up to Ns for a reply` when it waits, or `Message to subagent: <label> (<short run id>)`;
-the full Markdown message below, always expanded; a failure or the no-reply outcome follows, a reply
-is not repeated because it arrives as the recipient notice); the recipient shows the message as a
-bubble with the notice-colored left border: a bold title (`Message from parent:` in the subagent's
-conversation, `Message from subagent: <label> (<short run id>)` in the parent's) above the Markdown
-body; the tool descriptions ask the model to write messages in Markdown. Messages persist as the
-notices and tool results already in the transcript. `allowed_tools` can remove the three tools from
-an agent.
+the full Markdown message below when expanded; a failure or the no-reply outcome remains visible
+when collapsed, and a reply is not repeated because it arrives as the recipient notice); the
+recipient shows the message as a bubble with the notice-colored left border: a bold title
+(`Message from parent:` in the subagent's conversation,
+`Message from subagent: <label> (<short run id>)` in the parent's) above the Markdown body. A
+message that the recipient has not yet processed (it is busy with a model request or tools) first
+shows as a dimmed `· queued` line and becomes the bubble when it is delivered to the model, so the
+transcript order matches what the model saw. Click the title or left border to expand (`▼`) or
+collapse (`▶`) either kind of message bubble. They start collapsed by default, including sent and
+received bubbles on replay; set `[tui] auto_expand_inter_agent_messages` to `true` to start them
+expanded. Sending bubbles also follow `auto_expand_tool` and `auto_expand_approval`. The tool
+descriptions ask the model to write messages in Markdown. Messages persist as hidden transcript
+messages that record the sender and raw text, and as tool results, so a resumed session shows the
+same bubbles. `allowed_tools` can remove the three tools from an agent.
 
 ### Drill-in TUI conversation view
 
@@ -1182,34 +804,13 @@ for the full mechanics.
 
 ## TUI Architecture
 
-- **Layout:** a scrollable chat-history area, a variable-height input box
-  (capped at 1/3 of the terminal height), a `─` separator line, and a dynamic
-  footer whose layout adapts to the available width. Key names in the key-hints row are
-  bold, action text is normal, and multiple hints use a ` · ` separator. The
-  mode/hint row also shows the
-  active `named-engine → selected model-id` engine label for the transcript on
-  screen, including an explicit reasoning effort in parentheses when it fits
-  and the selected subagent while drilled in. When the full provider/model
-  label does not fit, the provider is omitted; the model is elided from its
-  beginning only if it does not fit by itself. In the main conversation
-  it also shows separate counts for running and queued subagents in a compact
-  `Subagents: <running> running,
-  <queued> queued` label; finished subagents are excluded, zero-valued
-  categories are omitted, and the counts are hidden while viewing a subagent
-  transcript. No sidebar.
-- **Compaction marker:** when a conversation compacts, the transcript keeps
-  every message and a non-message divider (`── compaction · N messages
-  summarized ──`) marks where the verbatim tail begins. It is inserted from
-  the persisted snapshot on replay — so it survives resume in the same
-  position — and added live when a summary is applied mid-session. It is a
-  view-only entry: it is never sent to the model and never seeds input
-  history. Live markers belong only to the compacted root or subagent
-  transcript, regardless of which conversation is currently displayed;
-  subagent compaction never adds a marker to the root transcript.
-  After resume, a subagent's persisted marker is restored with its transcript
-  on first drill-in and cached for subsequent drill-ins.
-  See the [resume contract](persistence.md#resume-contract) for how
-  the model view and the transcript stay separate.
+See [TUI interaction and behavior](#tui-interaction-and-behavior).
+
+## TUI interaction and behavior
+
+- **Layout:** The conversation, input and footer adapt to the terminal size. The footer identifies
+  the active engine/model for the viewed transcript and shows root running/queued subagent counts.
+  See the [footer specification](./styleguide.md#toasts-footer-and-selection).
 - **Context-usage readout:** the key-hints row (or tool-approval button row)
   right-aligns the latest available local estimate against the active context window —
   e.g. `64.2K (45%)`. It updates as each request starts, before the provider
@@ -1238,23 +839,11 @@ for the full mechanics.
   and `ctrl-c`/`esc` interrupt the current round. Interrupting marks any
   staged steers as cancelled (not sent), retaining the text in input history
   so it can be recovered with `↑`.
-- **Tool approval sub-mode:** when a tool awaits approval a two-row prompt
-  (title and `[ ✓ Approve ]  [ ✗ Deny ]`, mouse-clickable) appears above the
-  input field, so the denial reason is typed directly below the buttons. The
-  regular footer stays below the input with approval-specific key hints. A
-  bare `enter` or `esc`
-  never resolves an approval: `tab`/`shift-tab` focus a button (idle
-  buttons are outlined in their colour; only the focused or hovered one is
-  drawn filled, so a freshly shown prompt has no apparent selection; focus
-  always wins over hover: moving the mouse never drops keyboard focus, and
-  `tab` clears the mouse hover highlight) and
-  `enter` activates only the focused one. Approve
-  leaves the input text alone (it is dimmed while Approve is focused, as a
-  hint it is not used); Deny sends the input text as the reason and clears
-  the field. `ctrl-c` denies immediately without a reason; it uses no
-  double-press confirmation and does not interrupt the whole conversation.
-  The input field keeps the user's draft throughout; only a parked slash
-  overlay is restored after all outstanding approvals resolve.
+- **Tool approval sub-mode:** Approve leaves input text untouched; Deny submits it as the reason
+  and clears it. A bare `enter` or `esc` never resolves approval; `ctrl-c` denies immediately
+  without a reason or interrupting the conversation. The original draft stays parked until all
+  outstanding approvals resolve. See [approval controls](./keybindings.md#tui-keybindings) and
+  [grant workflow](#tool-approval-grants).
 - **Prompts wait while you type:** an approval or clarify prompt that arrives
   while you are typing is queued instead of shown, so a keystroke cannot answer
   it. It appears after 1.5 s without keystrokes, or at the latest 10 s after
@@ -1274,37 +863,15 @@ for the full mechanics.
   behavior. An external
   SIGINT or SIGTERM skips the double-press: an idle TUI quits at once, and a
   running turn is stopped before the TUI quits with exit code `130`.
-- **Agents popup (`ctrl-x a` or `/agents`):** a modal tree of the root conversation and the
-  session's subagent runs, one level deep (`├─`/`└─`). Order: root, running (oldest first), queued,
-  finished (newest first; replayed runs last). Each agent is one line: the focus marker `▸` on the
-  selected row, the marker `●` on the viewed conversation, the elided label, then the status glyph,
-  the tool-call count and the elapsed time flush right, three spaces apart.
-  - **Label:** the root row shows the session title once generated, else
-    `Root (main conversation)`. A subagent row shows its label followed by
-    the short run id, e.g. `Count docs (1234abcd)`.
-  - **Prompts:** a tool approval or clarify question that arrives while the popup is open closes
-    it; once the last outstanding prompt is resolved, denied or cancelled, the popup returns with
-    the same row selected and scroll position (the root row if that agent is gone). It stays
-    closed if you closed it yourself, if another popup is open by then, or after an abort.
-  - **Status:** a single glyph that leaves the width to the label: the animated spinner
-    (running), `≡` (queued, as in the tool bubble title), `✓` (success), `✗` (error), `⊘`
-    (cancelled), or a highlighted `?` (waiting for user input; replaces the spinner while a tool
-    approval or clarify answer is pending). Replayed runs show their stored status; the root row
-    has none.
-  - **Tool-call count:** how many tool bubbles the row's transcript has
-    triggered (e.g. `12 tools`), in any state — a call counts the moment it is
-    pending, not only once it has finished. The root row counts the root
-    transcript (its own `spawn_subagent` calls included), each subagent row its
-    own transcript; queued rows show `0 tools`. On a resumed session the
-    counts are recovered from the persisted transcripts without lazily loading
-    each one; rows without a recorded count show `0 tools`.
-  - **Elapsed time:** live while running, frozen when finished, recovered from
-    the stored run on replay, `–` when unknown.
-  - **Actions:** `enter` or a double-click switches to the row's conversation
-    (replayed transcripts load on demand); queued rows are not selectable.
-  - **Side effects:** none on the draft or a pending approval/clarify, whose
-    prompt stays drawn beneath the popup. The footer shows `ctrl-x a agents`
-    (before `F1`) once the session has a subagent run.
+- **Agents popup (`ctrl-x a` or `/agents`):** Shows the root and its subagent runs; queued runs
+  cannot be selected. Opening a row changes the view, not the draft or pending approval. Prompt
+  arrival temporarily closes the popup and restores its selection and scroll after the last prompt
+  resolves, unless it was closed, replaced or aborted. Counts include each transcript's tool bubbles
+  from the moment they are pending; root counts include its spawn calls, subagent counts only their
+  own, and queued rows show zero. Resume recovers counts without loading each transcript; absent
+  counts show zero. Elapsed time is live while running, frozen on completion, and recovered on
+  replay when available. See the [Agents popup specification](./styleguide.md#agents-popup) and
+  [controls](./keybindings.md#tui-keybindings).
 - **Help popup (`F1`):** toggles a centered popup with the full keybinding
   table, the selected profile and its config path, the resolved Ylva
   home, the discovered workspace root, and build-info values. An unavailable
@@ -1363,10 +930,6 @@ for the full mechanics.
   the bubble title in both the root and subagent conversation views, and live
   `running`/`queued` state is communicated by the indicator and footer rather
   than a `status=...` title property.
-- **Input as a message:** the input box renders like a sent user message — a
-  colored left border, no full frame and no `"Input"` title. Long text
-  word-wraps inside the box, and the box grows with its content up to the
-  1/3 height cap.
 - **Mouse editing:** a left-click in the input box places the cursor at the
   clicked character; a left-drag selects text. The same drag gesture selects
   visible text in the chat bubbles, subagent-view header bubble, and
@@ -1401,28 +964,13 @@ for the full mechanics.
   `spawn_subagent`'s `agent_type`) is folded into that label as
   `({value})` — `Spawn Subagent (local-discovery)` — and dropped from the
   bracketed props, so the variant is rendered once.
-- **Tool bubble collapse/expand:** clicking a tool bubble's title line or its
-  left-border bar toggles whether the bubble's arguments and result are shown
-  (expanded, `▼`) or hidden (collapsed, `▶`). A collapsed bubble shows the tool
-  title, its main argument and optional label, with the running or final duration
-  right-aligned (the left part is truncated with `…` before the duration is).
-  Bash labels appear on a second row and wrap at word boundaries; error details
-  follow the label. Remaining arguments render only when expanded. This
-  also applies to the subagent drill-in header bubble. The profile's
-  `[tui] auto_expand_tool` makes listed tools' bubbles arrive expanded and
-  `[tui] auto_expand_approval` expands the bubble awaiting approval until the
-  approval resolves (see [TUI configuration](./configuration.md#tui-configuration)).
-  An expanded bubble is
-  laid out as title, the main argument, an underlined `Arguments:` section
-  listing the remaining arguments one `key=value` per line (e.g. `read`'s
-  `mode=lines`, `offset=926`), an underlined `Result:` section listing the
-  call's `key=value` summary pairs (e.g. `status=failure`), the sections
-  describing the call (`Label:`, `Command:`, `Task:`, …) and, last, the tool
-  output under `Output:` (`Partial output:` when truncated). Tools label their
-  output section `Output`/`Partial output` (older sessions saved with
-  `Result`/`Partial result` were migrated).
-- **Home-relative tool paths:** TUI path labels use `~` for the home directory,
-  without changing execution or saved data.
+- **Tool bubble collapse/expand:** Click the title or border to toggle arguments and results,
+  including in a subagent header. `[tui] auto_expand_tool` expands listed tools by default;
+  `[tui] auto_expand_approval` expands the bubble awaiting approval until resolved. Older sessions'
+  `Result`/`Partial result` output labels are migrated to `Output`/`Partial output`. Home-relative
+  path labels do not change execution or saved data. See
+  [conversation rendering](./styleguide.md#conversation-layout-and-rendering) and
+  [TUI configuration](./configuration.md#tui-configuration).
 - **Expansion feedback:** expanding a tool or thinking bubble first shows
   `Expanding…` on its collapsed title, before rendering the body. This also
   applies to subagent transcripts and their header bubble. The static indicator
@@ -1442,8 +990,8 @@ for the full mechanics.
   omit unavailable durations, including never-started runs, but show measured
   zero. Old lifecycle records can use a timestamp-derived display-only fallback;
   it is never reported to the model as a measurement.
-- **Toast notifications:** transient messages appear in the bottom-right
-  corner (e.g., `"✓ Copied to clipboard"`) and auto-dismiss after ~1.5 seconds.
+- **Toast notifications:** transient messages auto-dismiss after ~1.5 seconds; see the
+  [styleguide](./styleguide.md#toasts-footer-and-selection).
 - **Scrollbar:** the chat scrollbar's thumb reaches the very bottom of the
   track at the end of the list (and the top at the start). Left-clicking its
   top/bottom arrow jumps to the start/end; clicking the track jumps to the
@@ -1461,34 +1009,19 @@ for the full mechanics.
   is required.
   Selection/copy uses terminal columns and keeps wide Unicode and combining
   graphemes intact.
-- **Markdown rendering:** assistant messages, user messages, the clarify
-  banner's question/context text, and a user's clarify answer render Markdown
-  instead of plain wrapped text. Supported: **bold**/*italic*, `inline code`
-  (distinct color), fenced code blocks (dim, no word reflow, syntax-highlighted
-  when a language tag is given), bullet/numbered lists (nested lists are
-  indented under their parent item), headings, blockquotes,
-  horizontal rules, and tables. Tables fit the bubble width,
-  including by character-wrapping unbroken cell content when necessary.
-  Code block tabs expand to four-column stops for display and selection
-  without changing the message text.
-  Styled Markdown rows use terminal display widths, including for wide
-  Unicode glyphs, so content stays inside the bubble. Plain text with no
-  Markdown syntax wraps as plain text. Unsupported syntax (links, images,
-  HTML) degrades to plain text rather than crashing or dropping content.
-  Markdown and syntax highlighting are applied live while a response streams.
+- **Markdown rendering:** User, assistant and clarify text render Markdown and syntax highlighting
+  live while streaming. Supported syntax includes bold, italic, inline and fenced code, lists,
+  headings, blockquotes, horizontal rules and tables; plain text wraps normally. Code-tab expansion
+  is display-only. Unsupported links, images and HTML degrade to plain text. See
+  [conversation rendering](./styleguide.md#conversation-layout-and-rendering).
 - **Selectable colour theme:** the `theme` key of the selected profile (see
   [configuration](./configuration.md#profile-file)) picks `dark` (default,
   for dark terminal backgrounds) or `light` (for light ones). It switches the
   syntax-highlighting palette and the UI palette.
-- **Thinking bubble:** extended-thinking/reasoning output gets its own
-  bubble: dim-blue border, Markdown rendering, shown before the assistant's
-  reply. Starts expanded; title shows a live elapsed timer while streaming,
-  truncated to whole seconds, then the total duration with millisecond
-  precision once done. Click the title or left border to
-  expand/collapse, same as tool bubbles. Depends on the model having
-  extended-thinking/reasoning enabled, not on the provider. Interleaved
-  thinking, replies, and tool calls each flush into their own bubble in
-  order.
+- **Thinking bubble:** Extended thinking depends on the model's reasoning setting, not its provider.
+  The bubble can be expanded or collapsed, and its live timer uses whole seconds before the final
+  millisecond-precision duration. See
+  [conversation rendering](./styleguide.md#conversation-layout-and-rendering).
 
 ## Engine & Profile Configuration
 
@@ -1537,98 +1070,40 @@ revision require reapproval. Trust validates grants before recording approval. S
 
 ### Tool-approval grants
 
-The grant dialog follows the [styleguide](./styleguide.md).
+The TUI approval prompt offers *Grant…* alongside one-time Approve and Deny. Its second page
+proposes editable rules for the pending call: resolved paths, skill name and source, web origin,
+tool-wide grants, or one row per simple Bash command. Commands already allowed are counted, while
+ungrantable parts such as subshells and destructive wildcards can only be approved once. The dialog
+explains selected scopes and consequences, including file modifications, wildcard breadth, Bash
+launch-directory/environment semantics, saved-file location and workspace trust. See
+[grant policy](./configuration.md#tool-approval-grants) and
+[dialog controls](./keybindings.md#tui-keybindings).
 
-When a tool call needs approval, the TUI footer offers a *Grant…* button next to *Approve* and
-*Deny*. It is always shown; on a terminal too narrow for the decorated labels the three buttons use
-compact labels. *Grant…* opens a second page with one row per proposed grant. Each row shows a value
-selector like the model parameters (`◂ temporary ▸`; `←`/`→` cycle `one-time`, `temporary`,
-`persistent`; default `temporary`), the tool and an editable rule (`enter` or a double-click edits
-it), separated by blank lines: the exact resolved path (`read`, `write`, `edit`, `search`, `glob`),
-the skill name and source (`load_skill`), the canonical origin (`web_fetch`), the tool itself
-(`web_search`, `spawn_subagent`), or one rule per simple command of a `bash` call. A `web_fetch`
-origin omits default ports and retains non-default ports; explicit defaults remain accepted and
-match their omitted equivalents (see [grant rules](./configuration.md#tool-approval-grants)). For
-`bash`, commands already allowed by policy or an existing grant get no row and are counted as "N
-more commands are already allowed"; parts that can only be approved once (subshells, heredocs,
-`python -c`, destructive wildcards, …) get no row and are explained by the footnote "Other parts of
-this call can only be approved once.". Below the rows, notes name the consequences of the selected
-rows (file-modifying tools, trailing `*`, wider rules, Bash launch-directory and environment
-semantics — with a concrete `./tools/run.sh`/`tools/run.sh`/absolute-path example — the `.ylva`
-directory a save would create, the need for `ylva trust`). An absolute Bash program under the
-launch directory is proposed as `./<relative-path>`; the dialog
-reserves the room of the persistent notes so changing a selection never resizes it. The page scrolls
-(mouse wheel, `pgup`/`pgdn`/`home`/`end`) when it does not fit, with a scrollbar and pinned buttons.
-On a terminal under 7 rows the dialog is not drawn and the footer shows a bold red hint (`esc` still
-goes back).
+Each row defaults to *temporary* and can be changed to *one-time* or *persistent*. At least one
+selected row must be reusable. *Grant* approves the call and creates the selected grants; one-time
+rows and ungrantable parts are not covered beyond that call. A notice describes the result. Grants
+cannot override denials, schema errors or `clarify`. See
+[grant scopes and precedence](./configuration.md#tool-approval-grants) for persistence, trust and
+pending-call behavior.
 
-Editing a rule validates it live with the same parsers the agent uses: it must be a valid rule and
-match a part of the pending call that policy does not already approve (a `bash` rule keeps the
-program of the command and `make test` cannot become `make test *`, widen it as `make *`). An
-invalid row shows its error and keeps *Grant* disabled while it is selected; *Esc* restores the
-previous rule. *Grant* needs at least one row that is not `one-time`. It approves the pending call
-and creates the selected grants (persistent ones are saved first, so a failed save adds nothing
-temporary). A notice shows what was granted. A call without any grantable part shows the reason on
-the second page and can only be approved once. Rows left `one-time` and ungrantable parts of the
-call are not covered; the call itself still runs once as approved.
+Rules are validated live and must match a pending part not already allowed by policy. For Bash a
+rule keeps the command's program, and `make test` cannot become `make test *` (widen it as
+`make *`). An invalid or non-covering selected rule disables *Grant* with a visible explanation; in
+particular, a wildcard that does not spell a hidden component can miss a hidden target. The disabled
+reason is always visible, including for an open edit, a pending answer, an all-one-time selection or
+a refusal. A call with no grantable part explains why and can only be approved once.
 
-When *Grant* is disabled the reason is always visible (including while the body is scrolled) in
-the pinned notes area or on the row itself: the call's refusal, an open rule edit, a pending
-answer, an all-`one-time` selection, or the selected row's validation error. For a hidden target
-this identifies a valid glob that does not cover the call's hidden file.
-
-If creating the grants fails (a rejected rule, a save refused, `grants.toml` changed behind Ylva's
-back), the dialog stays open and shows the reason — this is the only place it is reported, no
-transcript notice is added. When the save was refused because `grants.toml` changed on disk, a
-*Reload* button appears beside *Grant* and takes the focus: `enter` on it accepts the file as it
-is now (the reviewed content is kept and the grants found in it stay inactive in this run), with a
-`✓` toast as confirmation; nothing is saved and the approval stays pending, so *Grant* then saves
-with the reloaded base. The used *Reload* button turns muted — a later refusal re-offers it.
-*Grant* retries without reloading (after changing the rows if wanted), and
-*Back* returns to the prompt to approve once. The approval stays pending throughout.
-
-- *Temporary* grants are in memory: in memory, shared by the root conversation
-  and its subagents until `/clear` or a session switch.
-- *Persistent* grants are appended to `<workspace-root>/.ylva/profiles/<profile>/grants.toml`,
-  or — when an entry already holds the same rule — added to that entry, whose `tool` then
-  becomes a list. They are loaded at the next start (disable with
-  `--no-workspace-grants`). Saving
-  changes a trusted file, so run `ylva trust` before the next start. The notice says
-  whether a new entry was written or the tool was added to the existing entry.
-- Grants only satisfy ordinary approval requests. Denials, schema errors and
-  `clarify` are never covered. Headless mode runs covered calls and still denies
-  the rest.
-- A grant added while an approval is pending releases every pending call it
-  covers, also in other conversations.
-
-See [grant configuration](configuration.md#tool-approval-grants) for the file format and
-matching rules.
-
-When the proposed rule still covers nothing even though the tree looks
-right, the resolved target is often a hidden file. Path
-wildcards do not match dot-prefixed components unless the pattern spells
-them, so `/Users/johndoe/.cargo/registry/src/**` covers ordinary descendants
-but never that a dotted basename; `/Users/johndoe/.cargo/registry/src/**/.*`
-spells it without broadly matching other hidden files.
-
-When *Grant* stays disabled after such a rule, the dialog names what blocks it (refusal, open edit,
-pending answer, all-`one-time` selection, or the selected row's validation error); for a hidden
-target this identifies a valid glob that does not cover the call's hidden file. The reason stays
-pinned in the notes area above the buttons so it remains visible while the body is scrolled.
+If a rule is rejected or saving fails, the dialog stays open and shows the reason there, not in a
+transcript notice. If `grants.toml` changed on disk, *Reload* allows retrying without resolving the
+pending approval; *Back* returns to the one-time prompt. A later refused save re-offers *Reload*.
+See [grant configuration](./configuration.md#tool-approval-grants) for save and reload guarantees.
 
 ### Editing a proposed rule
 
-`enter` (or a double-click on the rule) starts editing; while editing a muted
-note stays pinned in the notes area above the buttons so the keys remain visible
-with the body scrolled: `enter` keeps the edited rule and `esc` restores the
-previous one. *Grant* stays disabled while the edit is open and names this as
-the reason next to the button; a kept edit ends the edit so *Grant* can be
-used again. During the edit *Back* is shown muted and, like keyboard `esc`,
-its click ends the edit restoring the rule without leaving the dialog (only a
-second click after the edit ends goes back), and *Reload* is inert. A kept
-rule revalidates live: a valid glob that misses the pending call (typically a hidden basename the
-rule does not spell) reports that the rule does not cover the call's hidden
-file rather than implying the glob is malformed.
+Edit a rule in the dialog; keeping it revalidates it, while cancelling restores its previous value.
+*Grant* remains disabled while an edit is open. *Back* or `esc` first cancels the edit without
+leaving the dialog, and *Reload* is inert until editing ends. See
+[grant controls](./keybindings.md#tui-keybindings).
 
 ### Layered global persona and initialization
 
@@ -1661,60 +1136,42 @@ it (e.g. `/foo`) remains ordinary chat text when no suggestion is selected
 and is sent to the model unchanged, as is any `/` that is not the first
 character of the input.
 
-The `/models` picker displays provider-reported context lengths as `context: <count>` labels using
-compact decimal formatting: `K` is 1,000 and `M` is 1,000,000, rounded to one decimal without a
-trailing `.0` (`128000` appears as `context: 128K`; `131072` as `context: 131.1K`; `1000000` as
-`context: 1M`). These are provider-reported context lengths, not byte sizes.
-Rows of models that advertise a non-text input modality append a bracketed marker with one
-upper-case letter per modality — `[I]` for image, `[F]` for file, `[IF]` for both; known text-only
-models and models whose modalities the provider did not advertise get no marker. Submitting
-`/models` (with or without an initial argument, e.g. `/models deepseek`) fetches the full catalog
-once and does *not* clear the input — the draft stays as `/models <filter>` so the picker can be
-narrowed by continuing to type. Every keystroke re-derives the filter from the draft and re-applies
-it to the already-fetched engine names and `provider_connection/model` identities without another
-provider round-trip. A multi-word filter (e.g. `/models deepseek v3`) matches when every word
-appears somewhere in the engine name, provider connection, or model ID, case-insensitively and in
-any order — not the joined phrase as one substring. Engine names match only their named-engine
-shortcuts, not raw catalog rows for the same model. Display metadata such as reasoning effort and
-context length is not searched. A filter that matches nothing keeps the panel open with a "Nothing
-matched your model filter." message rather than vanishing, so the user can keep editing it. The info
-area below the list shows the highlighted choice in full (engine, provider connection, model and all
-its parameters), so it stays identifiable even when the list row is cut off on a narrow terminal. It
-also previews the compaction engine used by the highlighted choice. The picker uses the full space
-above the input; longer lists scroll. The picker chooses its row layout from the visible models.
-While every visible single-line label fits the panel, each model takes one row. As soon as one does
-not fit, every visible model takes two rows: an identity row (`engine → provider/model`, elided to
-fit) and an indented details row carrying the context, reasoning and modality markers. Clicking
-either row highlights that model. The model currently serving the conversation is shown by its
-identity text in bold green instead of a text suffix. `enter` on a highlighted model opens its
-parameter popup instead of switching. The popup lists one row per parameter, each a label followed
-by its value: the effective context length and, when selectable efforts or EdenAI unverified
-overrides are available, the reasoning effort. `↑`/`↓` move between the rows; `←`/`→` adjust the
-highlighted value. The context length and the output limit move along one base-10 token ladder: 1K,
-2K, 4K, 8K, 16K, 32K, then 32K steps up to 256K (64K, 96K, 128K, …) and 64K steps above that. An
-off-ladder value first lands on the next ladder value in that direction. Neither exceeds the
-catalog's limit when one is reported (that limit becomes the last step); without a catalog limit the
-output limit stops at 256K. Moving the output limit smaller from 1K returns to unlimited. A `◂`
-before a value means it can move smaller and a `▸` after it means it can move greater; a missing
-arrow marks a bound (for example the 1K floor or the advertised window). With the mouse, a click
-selects a row, a click on `◂`/`▸` steps the value, and the buttons can be clicked; the item under
-the pointer is highlighted. Reasoning effort moves through the advertised efforts in order, or
-separately labelled EdenAI gateway overrides, with a provider-default slot and without wrapping.
-When the advertised default is `medium`, that effort cannot be chosen on its own; its slot selects
-the provider default. Its edit is session-only and is not written to the profile. When a named
-engine keeps a profile effort but the provider catalog does not list its model, the popup offers
-only the provider default. In the popup, `enter` on the focused `[ ✓ Apply ]` button confirms the
-model and parameters and switches; `esc` returns to the model list and discards the parameter edits.
-`esc` in the list cancels and clears the input.
+See the [model picker workflow](#model-picker-workflow) for filtering, parameter limits, preview,
+save and apply behavior; [keybindings](./keybindings.md#slash-command-overlay) lists controls.
 
 | Command | Effect | Result bubble |
 | --- | --- | --- |
-| `/models [filter]` | Queries every configured provider connection once, lists named-engine shortcuts before raw `provider_connection/model` catalog entries, and previews compaction effects. A shortcut activates that exact engine's existing Engine runtime settings; a raw catalog row retains provider-based routing. `filter` narrows choices live without re-querying. `↑`/`↓`, the mouse wheel, and left-click select (left-click only highlights; a double-click acts like `enter`); page keys move by a page; `enter` opens the parameter popup (context length and reasoning effort) for the highlighted model; `esc` cancels. | Persisted — the provider connection/model is recorded; engine identity and reasoning effort remain live-only |
+| `/models [filter]` | Open the [model picker](#model-picker-workflow). | Persisted — provider connection/model recorded; engine identity and reasoning effort remain live-only |
 | `/clear` (alias `/reset`) | Drops the conversation and continues in a brand-new session file; earlier prompts stay recallable with `↑`. | Transient |
 | `/session` | Opens the recent-session picker in either conversation view. Focus Resume, Clone, or Delete, then activate it on a root session. | Transient; activation and subsequent work use the selected persisted identity |
 | `/agents` | Opens the Agents popup (same as `ctrl-x a`); available while busy and in either conversation view. | Transient |
-| `/status` | Opens a modal Status popup (also `ctrl-x s`, from any focus) for the viewed agent (root or drilled-in subagent): a "Current setup" section (agent type, engine, provider connection, model with configured parameters, and allowed tools. The Tools label shows the total number of tool calls requested by the viewed agent across its whole transcript, including calls that are denied, fail, are skipped or are not currently allowed; it does not include calls made by delegated agents. Allowed tools are sorted by call count, then name, each used tool followed by its requested call count in parentheses; calls to tools that are not allowed contribute to the total but are not listed), and estimated context usage as percentages of the effective context window (the title shows the used and free share of the window; two stacked bars, one relative to the window and one relative to the used context, plus a titled table by origin with `% window`, `% used` and `Tokens` columns (the `% window` column is dropped first on narrow terminals) and the free remainder). A History section lists model changes (with the parameters that changed) and compactions (estimated tokens before, after and reduction) in order as text lines with their UTC date and time, plus the average reduction. A finished subagent can be inspected too: its live completion outcome is retained, and after resume it is rebuilt from the persisted transcript (see [Run outcome](../CONTEXT.md#run-outcome)) (without system prompt and tool schemas, which are not recorded; allowed tools come from the subagent transcript header, so transcripts written before that was recorded list none). Left-drag selects text; releasing copies it to the clipboard. Available while busy. Context groups: system prompt (soul layer, trusted instruction files by sentinel source, persona, skills), tool schemas, compaction summary, user messages, assistant messages, tool calls and results. Token figures are advisory estimates. The popup is the terminal width minus six columns wide and uses the full height of the conversation list and scrolls with a scrollbar, separated from the text by one column, when the content overflows. | Transient |
+| `/board` | Opens a modal, scrollable popup listing the shared board (revision, entry and byte usage against the 64-entry / 128 KiB caps, and each entry's key, status, claimant, author, revision and Markdown text). Available while busy; `esc` closes it. | Transient |
+| `/status` | Inspect the viewed agent’s [setup, history and context usage](#status-popup). | Transient |
 | `/compact` | Requests a useful completed-prefix summary in the root conversation, regardless of automatic thresholds. | Transient outcomes; an applied summary is persisted |
+
+### Status popup
+
+The Status popup covers the viewed root or subagent, including a finished subagent. Current setup
+shows its agent type, engine, provider connection, model and configured parameters, and allowed
+tools. The Tools total counts every tool call requested by that agent, including denied, failed,
+skipped or no-longer-allowed calls, but excludes delegated agents' calls. Allowed tools are ordered
+by call count then name; a disallowed tool's calls count in the total but do not appear in the list.
+The Board line lists shared entries newest revision first, or `none` when empty, and is absent
+without a board.
+
+Context usage is an advisory estimate, grouped by system prompt (soul layer, trusted instruction
+files by sentinel source, persona and skills), tool schemas, compaction summary, user messages,
+assistant messages, tool calls and results. Percentages show each origin's share of the effective
+window and of used context, with the free remainder. History lists model changes and changed
+parameters and compactions with UTC timestamps, before/after token estimates, reductions and an
+average reduction. A finished subagent's live outcome is retained; on resume it is rebuilt from the
+persisted transcript ([Run outcome](../CONTEXT.md#run-outcome)). On resume the system prompt and
+tool schemas are unavailable because they were not recorded; allowed tools come from the transcript
+header, so older transcripts without that field list none. The popup is available while busy. See
+the [Status UI specification](./styleguide.md#status-popup) and
+[controls](./keybindings.md#status-popup).
+
+### Session picker
 
 `/session` and `/compact` are TUI-only; they do not change headless CLI parsing
 or session maintenance commands. The session picker is available only within
@@ -1727,12 +1184,13 @@ activity comes first, with descending UUID as the tie-breaker. Rows show local d
 offset before the sanitized title; empty titles display `Untitled`. Below the buttons, a muted
 footer describes the highlighted session when the list is loaded and the terminal is tall enough:
 `Session:` (full UUID), `Turns:` (typed user messages of the root session, without hidden harness
-notices) and `Tools (total):` call counts per tool, most used first (`Tools: none` without calls).
-Tool calls of the root session and all its subagents are counted. The tools line wraps between
-entries with indented follow-up lines and, when the dialog has no room for all of them, ends with
-`…`. Dragging over the list rows or the footer text selects it and copies it to the clipboard on
-release. Browsing is allowed while busy, but activation requires root work, queued steers,
-queued/running subagents, and running/pending compaction to be quiescent.
+notices), `Board:` (`<n> entries, <m> unfinished` — open or in progress — or `none`) and
+`Tools (total):` call counts per tool, most used first (`Tools: none` without calls). Tool calls of
+the root session and all its subagents are counted. The tools line wraps between entries with
+indented follow-up lines and, when the dialog has no room for all of them, ends with `…`. Dragging
+over the list rows or the footer text selects it and copies it to the clipboard on release. Browsing
+is allowed while busy, but activation requires root work, queued steers, queued/running subagents,
+and running/pending compaction to be quiescent.
 
 The popup title is `Sessions`; the *Resume* and *Clone* buttons are green (`[ ✓ Resume ]`,
 `[ ✓ Clone ]`) and the *Delete* button is red (`[ ✗ Delete ]`); see the
@@ -1762,19 +1220,3 @@ duplicating messages; Clone uses the existing [clone contract](persistence.md#cl
 A clone durably created before cancellation or activation failure is retained
 and reported as `warning: Clone created but not activated: <id>` on stderr, including after
 terminal restoration on quit.
-
-`/compact` is not offered in the slash suggestions of a subagent view; typing
-it there still refuses explicitly, with the notice shown in that subagent view. It immediately
-snapshots an eligible completed prefix, even while the root is busy, retaining
-the latest explicit task and every subsequent message verbatim. Queued steers
-are not yet part of that snapshot. An unchanged/one-task/empty context produces
-a no-op notice; an already-pending summary produces `Already compacting` without
-queueing another pass or restarting its deadline.
-The agent type's resolved compaction engine, prompt, capacity warnings, and
-timeout still apply. At a safe boundary, application requires strictly lower
-model-view token estimates and intact task/tool-pair boundaries. Failure,
-timeout, empty summaries, and `No reduction` leave the view unchanged and
-do not themselves trigger lossy fallback. Independent request-pressure recovery
-and automatic subagent compaction are unchanged. Original messages and tool
-bubbles remain browsable, including after resume, with the persisted marker
-and refreshed footer estimate.

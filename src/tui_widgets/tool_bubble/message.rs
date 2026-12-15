@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Message-sending tool bubbles (`steer_subagent`, `message_parent`): the same
-//! layout as a received message — a bold title line above the full Markdown
+//! layout as a received message — a bold title and collapsible Markdown
 //! message — in the tool border color, instead of the generic tool chrome.
 
 use ratatui::style::{Color, Modifier, Style};
@@ -23,11 +23,10 @@ use crate::agent::tools::message_parent::MessageParentTool;
 use crate::agent::tools::steer_subagent::SteerSubagentTool;
 use crate::agent::tools::Section;
 use crate::markdown::render_markdown;
-use crate::theme::{error_color, markdown_dim_fg, tool_bubble_border_color};
+use crate::theme::{error_color, tool_bubble_border_color};
 use crate::tui_reducer_state::ToolCallState;
 
 use super::super::bubbles::BubbleStyle;
-use super::super::elapsed::format_duration;
 use super::ToolBubbleArgs;
 
 /// Whether `name` renders with the message layout.
@@ -40,8 +39,9 @@ pub(super) fn append_message_bubble(
     bubble: ToolBubbleArgs<'_>,
     style: &BubbleStyle,
     wrap_width: usize,
+    chrome_only: bool,
 ) {
-    let (arguments, title_arguments, sections, duration, failure) = match bubble.state {
+    let (arguments, title_arguments, sections, failure) = match bubble.state {
         ToolCallState::Pending {
             arguments,
             title_arguments,
@@ -52,27 +52,13 @@ pub(super) fn append_message_bubble(
             title_arguments,
             content_sections,
             ..
-        } => (
-            Some(arguments),
-            title_arguments,
-            content_sections,
-            None,
-            None,
-        ),
+        } => (Some(arguments), title_arguments, content_sections, None),
         ToolCallState::Done {
             arguments,
             title_arguments,
             content_sections,
-            duration,
-            duration_available,
             ..
-        } => (
-            Some(arguments),
-            title_arguments,
-            content_sections,
-            duration_available.then_some(*duration),
-            None,
-        ),
+        } => (Some(arguments), title_arguments, content_sections, None),
         ToolCallState::Denied {
             arguments,
             title_arguments,
@@ -82,23 +68,20 @@ pub(super) fn append_message_bubble(
             Some(arguments),
             title_arguments,
             content_sections,
-            None,
             Some(error.as_str()),
         ),
         ToolCallState::Error {
             title_arguments,
             content_sections,
-            duration,
-            duration_available,
             error,
+            ..
         } => (
             None,
             title_arguments,
             content_sections,
-            duration_available.then_some(*duration),
             Some(error.as_str()),
         ),
-        ToolCallState::Killed => (None, &Vec::new(), &Vec::new(), None, Some("killed")),
+        ToolCallState::Killed => (None, &Vec::new(), &Vec::new(), Some("killed")),
     };
 
     let bold = Style::default().add_modifier(Modifier::BOLD);
@@ -121,31 +104,30 @@ pub(super) fn append_message_bubble(
                 .unwrap_or_default(),
         )
     };
-    let mut title = vec![Span::styled(heading, bold.fg(tool_bubble_border_color()))];
+    let indicator = if bubble.collapsed { "▶ " } else { "▼ " };
+    let mut title = vec![
+        Span::styled(indicator, Style::default().fg(tool_bubble_border_color())),
+        Span::styled(heading, bold.fg(tool_bubble_border_color())),
+    ];
     if !subject.is_empty() {
         title.push(Span::styled(format!(" {subject}"), bold.fg(Color::White)));
     }
-    if let Some(duration) = duration {
-        let time_text = format_duration(duration);
-        let used_chars: usize = title.iter().map(|span| span.content.chars().count()).sum();
-        let padding = wrap_width
-            .saturating_sub(used_chars + time_text.chars().count())
-            .max(1);
-        title.push(Span::raw(" ".repeat(padding)));
-        title.push(Span::styled(
-            time_text,
-            Style::default().fg(markdown_dim_fg()),
-        ));
-    }
     lines.push(style.content_line(title, Style::default()));
+    if chrome_only {
+        return;
+    }
 
     let message = sections.iter().find_map(|section| match section {
         Section::Content(content) => Some(content.content.as_str()),
         _ => None,
     });
-    if let Some(message) = message {
-        for line in render_markdown(message, wrap_width.saturating_sub(2).max(1)) {
-            lines.push(style.content_line(line.spans, Style::default()));
+    if !bubble.collapsed {
+        if let Some(message) = message {
+            for line in render_markdown(message, wrap_width.saturating_sub(2).max(1)) {
+                let mut spans = vec![Span::raw("  ")];
+                spans.extend(line.spans);
+                lines.push(style.content_line(spans, Style::default()));
+            }
         }
     }
 
@@ -157,10 +139,10 @@ pub(super) fn append_message_bubble(
     if let Some(failure) = failure {
         for line in textwrap::wrap(&failure, wrap_width.saturating_sub(2).max(1)) {
             lines.push(style.content_line(
-                vec![Span::styled(
-                    line.into_owned(),
-                    Style::default().fg(error_color()),
-                )],
+                vec![
+                    Span::raw("  "),
+                    Span::styled(line.into_owned(), Style::default().fg(error_color())),
+                ],
                 Style::default(),
             ));
         }
@@ -205,6 +187,7 @@ mod tests {
             },
             &BubbleStyle::new(tool_bubble_border_color()),
             60,
+            false,
         );
         lines
             .iter()
@@ -238,7 +221,7 @@ mod tests {
             id: uuid::Uuid::nil(),
             name: MessageParentTool::NAME,
             state: &state,
-            collapsed: true,
+            collapsed: false,
             spinner_frame: 0,
             elapsed_seconds: None,
             display_title_override: None,
@@ -258,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_message_parent_bubble_shows_wait_title_and_message_but_not_the_reply() {
+    fn a_collapsed_message_parent_bubble_hides_message_and_reply() {
         let state = ToolCallState::Done {
             arguments: serde_json::json!({"message": "**which** one?", "wait_for_reply_seconds": 5}),
             result_section: ResultSection::plain("use hello"),
@@ -269,8 +252,22 @@ mod tests {
             title_arguments: vec![],
         };
         let rendered = render(MessageParentTool::NAME, &state, true);
-        assert!(rendered[0].contains("Message to parent: waiting up to 5s for a reply"));
-        assert!(rendered[1].contains("which one?"), "{rendered:?}");
+        assert_eq!(
+            rendered[0].trim_end(),
+            "▌  ▶ Message to parent: waiting up to 5s for a reply",
+            "a sent message shows no duration marker"
+        );
+        assert!(rendered[0].contains("▶"), "{rendered:?}");
+        assert!(
+            !rendered.iter().any(|line| line.contains("which one?")),
+            "{rendered:?}"
+        );
+        let expanded = render(MessageParentTool::NAME, &state, false);
+        assert!(expanded[0].contains("▼"), "{expanded:?}");
+        assert!(
+            expanded.iter().any(|line| line.contains("which one?")),
+            "{expanded:?}"
+        );
         assert!(!rendered.iter().any(|line| line.contains("Reply:")));
         assert!(!rendered.iter().any(|line| line.contains("use hello")));
     }
@@ -286,10 +283,41 @@ mod tests {
             duration_available: false,
             title_arguments: vec![("run_id".into(), serde_json::json!("Reader (1234abcd)"))],
         };
-        let rendered = render(SteerSubagentTool::NAME, &state, true);
+        let rendered = render(SteerSubagentTool::NAME, &state, false);
         assert!(rendered[0].contains("Message to subagent: Reader (1234abcd)"));
-        assert!(rendered.iter().any(|line| line.contains("use config.toml")));
+
+        assert!(
+            rendered.iter().any(|line| line == "▌    use config.toml"),
+            "the body is indented past the title: {rendered:?}"
+        );
         assert!(!rendered.iter().any(|line| line.contains("delivered")));
+    }
+
+    #[test]
+    fn collapsed_messages_keep_failures_and_no_reply_visible() {
+        let error = ToolCallState::Denied {
+            arguments: serde_json::json!({}),
+            title_arguments: vec![],
+            content_sections: message_sections("secret body"),
+            error: "Denied by user".into(),
+        };
+        let rendered = render(SteerSubagentTool::NAME, &error, true);
+        assert!(rendered.iter().any(|line| line.contains("Denied by user")));
+        assert!(!rendered.iter().any(|line| line.contains("secret body")));
+        let timeout = ToolCallState::Done {
+            arguments: serde_json::json!({}),
+            title_arguments: vec![],
+            content_sections: message_sections("secret body"),
+            result_section: ResultSection::plain(r#"{"status":"no_reply","waited_seconds":5}"#),
+            summary: vec![],
+            duration: std::time::Duration::ZERO,
+            duration_available: false,
+        };
+        let rendered = render(MessageParentTool::NAME, &timeout, true);
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("No reply after 5s.")));
+        assert!(!rendered.iter().any(|line| line.contains("secret body")));
     }
 
     #[test]

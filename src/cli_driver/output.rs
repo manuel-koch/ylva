@@ -98,6 +98,34 @@ pub(super) fn ansi_foreground_code(color: Color) -> String {
     }
 }
 
+/// One CLI line for an accepted board write or delete; the excerpt stays raw
+/// markdown.
+pub(super) fn board_change_line(
+    author: crate::agent::blackboard::BoardAuthor,
+    key: &str,
+    revision: u64,
+    status: crate::agent::blackboard::BoardStatus,
+    deleted: bool,
+    excerpt: &str,
+) -> String {
+    let mut line = format!(
+        "[board] {} {key} r{revision}",
+        crate::agent::blackboard::author_label(author)
+    );
+    if deleted {
+        line.push_str(" deleted");
+    } else {
+        if status != crate::agent::blackboard::BoardStatus::Open {
+            line.push_str(&format!(" {}", status.as_str()));
+        }
+        let single_line = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !single_line.is_empty() {
+            line.push_str(&format!(": {single_line}"));
+        }
+    }
+    line
+}
+
 pub(super) fn write_cli_styled_line(
     out: &mut (dyn Write + Send),
     text: &str,

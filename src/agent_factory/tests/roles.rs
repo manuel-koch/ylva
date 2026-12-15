@@ -371,6 +371,7 @@ fn root_and_subagent_contexts_share_global_and_agent_type_prompt_once() {
                 &profile,
                 "specialist",
                 Role::Subagent(SubagentRoleConfig {
+                    board: None,
                     run_id: Uuid::new_v4(),
                     call_id: Uuid::new_v4(),
                     session_id: None,
@@ -401,10 +402,8 @@ fn root_and_subagent_contexts_share_global_and_agent_type_prompt_once() {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            subagent_system_messages.first().copied(),
-            Some("global soul\n\nspecialist persona")
-        );
+        assert!(subagent_system_messages[0].starts_with("global soul\n\nspecialist persona"));
+        assert!(subagent_system_messages[0].contains(crate::agent::SUBAGENT_WORK_RULES));
         assert_eq!(
             subagent_system_messages
                 .iter()
@@ -577,6 +576,7 @@ fn subagent_role_with_link() -> (
     let (message_sender, message_receiver) = mpsc::channel(4);
     let run_id = Uuid::new_v4();
     let role = Role::Subagent(SubagentRoleConfig {
+        board: None,
         run_id,
         call_id: Uuid::new_v4(),
         session_id: None,
@@ -675,4 +675,137 @@ fn explicit_allowed_tools_without_the_messaging_tools_removes_them() {
         Some(vec!["read".to_string(), "steer_subagent".to_string()]);
     let (agent, _ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
     assert!(has_tool(&agent, "steer_subagent"));
+}
+
+#[test]
+fn a_root_and_its_subagent_share_one_board_and_two_roots_do_not() {
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (factory, profile) = make_factory();
+    let (first_root, _first_ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    let (second_root, _second_ui_rx) = factory.create(&profile, "default", Role::Root).unwrap();
+    let first_board = first_root.board().expect("a root owns a board");
+    let second_board = second_root.board().expect("a root owns a board");
+    assert!(!first_board.ptr_eq(&second_board));
+
+    let (role, _receiver) = subagent_role_with_link();
+    let Role::Subagent(mut role_config) = role else {
+        unreachable!("the fixture builds a subagent role");
+    };
+    role_config.board = Some(first_board.clone());
+    let (subagent, _subagent_ui_rx) = factory
+        .create(&profile, "default", Role::Subagent(role_config))
+        .unwrap();
+    assert!(subagent
+        .board()
+        .expect("a subagent holds its root's board")
+        .ptr_eq(&first_board));
+}
+
+#[test]
+fn delegating_root_prompt_states_file_ownership_and_reporting_rules() {
+    let prompt = append_role_rules(None, true, false).expect("rules form a prompt");
+    let text = prompt.render();
+    assert!(text.contains("disjoint, named set of files"));
+    assert!(text.contains("every changed path"));
+    assert!(!text.contains("Only edit the files your task names"));
+}
+
+#[test]
+fn subagent_prompt_states_file_ownership_and_reporting_rules() {
+    let prompt = append_role_rules(None, false, true).expect("rules form a prompt");
+    let text = prompt.render();
+    assert!(text.contains("Only edit the files your task names"));
+    assert!(text.contains("every file you changed"));
+    assert!(!text.contains("disjoint, named set of files"));
+}
+
+#[test]
+fn root_without_delegation_gets_no_role_rules() {
+    assert!(append_role_rules(None, false, false).is_none());
+    let base = SystemPromptOrigins::unattributed("soul");
+    let prompt = append_role_rules(Some(base.clone()), false, false);
+    assert_eq!(prompt, Some(base));
+}
+
+// The subscriber lock serialises the whole test on purpose.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_resumed_root_restores_its_board_and_reopens_in_progress_entries() {
+    use crate::agent::blackboard::{BoardAuthor, BoardKey, BoardOperation, BoardStatus};
+
+    let _lock = crate::test_support::SUBSCRIBER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = Uuid::new_v4();
+    let first_store = Store::create(
+        directory.path(),
+        directory.path(),
+        session_id,
+        "mock",
+        "mock",
+        None,
+    )
+    .unwrap();
+    let (factory, profile) = make_factory();
+    let (first_root, _first_ui_rx) = factory
+        .create_root_for_store(&profile, "default", first_store.clone())
+        .unwrap();
+    let board = first_root.board().unwrap();
+    board
+        .apply(
+            BoardAuthor::Root,
+            BoardOperation::Set {
+                key: BoardKey::parse("plan").unwrap(),
+                text: "steps".to_string(),
+            },
+        )
+        .unwrap();
+    first_store.record_event(crate::store::StoreEvent::BoardWrite {
+        version: crate::store::EVENT_VERSION,
+        timestamp: "2026-01-01T00:00:00.000Z".to_string(),
+        revision: 2,
+        key: "task".to_string(),
+        text: "claimed".to_string(),
+        author: Uuid::new_v4().to_string(),
+        status: "in_progress".to_string(),
+        claimant: Some(Uuid::new_v4().to_string()),
+    });
+    first_store.flush().await;
+    drop(board);
+    drop(first_root);
+    drop(first_store);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let resumed_store = Store::resume(directory.path(), directory.path(), session_id).unwrap();
+    let (resumed_root, mut resumed_ui_rx) = factory
+        .create_root_for_store(&profile, "default", resumed_store.clone())
+        .unwrap();
+    let resumed_board = resumed_root.board().unwrap();
+    let selection = crate::agent::blackboard::BoardReadSelection::default();
+    let result = resumed_board.read(&selection);
+    assert_eq!(result.entries.len(), 2);
+    assert!(result
+        .entries
+        .iter()
+        .all(|entry| entry.status == BoardStatus::Open && entry.claimant.is_none()));
+    assert_eq!(result.revision, 3);
+    let mut notice = None;
+    while let Ok(update) = resumed_ui_rx.try_recv() {
+        if let UiUpdate::Notice { text, .. } = update {
+            notice = Some(text);
+        }
+    }
+    assert_eq!(
+        notice.as_deref(),
+        Some("Board: 1 in-progress entry reopened after resume")
+    );
+    resumed_store.flush().await;
+    let persisted = Store::read_session_state(resumed_store.path())
+        .unwrap()
+        .board_state();
+    assert_eq!(persisted.unfinished_count(), 2);
+    assert_eq!(persisted.revision(), 3);
 }

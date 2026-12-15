@@ -27,6 +27,8 @@ fn session_summary(identity: u128, parent: Option<u128>, day: u32) -> SessionSum
         has_messages: true,
         user_turns: 0,
         tool_call_counts: Default::default(),
+        board_entry_count: 0,
+        board_unfinished_count: 0,
         path: std::path::PathBuf::from(format!("{identity}.jsonl")),
     }
 }

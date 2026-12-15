@@ -133,6 +133,7 @@ impl StatusSnapshot {
             breakdown: ContextBreakdown::new(conversation_segments, context_length),
             timeline: timeline_from_events(&state.events),
             finished_subagent: true,
+            board_entries: None,
         }
     }
 }

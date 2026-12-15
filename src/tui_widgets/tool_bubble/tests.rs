@@ -1020,6 +1020,75 @@ fn running_bash_bubble_shows_elapsed_seconds() {
     assert!(rendered.contains("7s"), "got: {rendered:?}");
 }
 
+fn running_board_wait_title(title_arguments: Vec<(String, serde_json::Value)>) -> String {
+    use super::{append_tool_bubble_lines, ToolBubbleArgs};
+    use crate::tui_reducer_state::ToolCallState;
+
+    let state = ToolCallState::Running {
+        arguments: serde_json::json!({}),
+        content_sections: vec![],
+        title_arguments,
+        progress_arguments: vec![],
+    };
+    let mut lines: Vec<Line<'static>> = vec![];
+    let mut bubble_title_rows = vec![];
+    append_tool_bubble_lines(
+        &mut lines,
+        ToolBubbleArgs {
+            id: uuid::Uuid::new_v4(),
+            name: "board_wait",
+            state: &state,
+            collapsed: true,
+            spinner_frame: 0,
+            elapsed_seconds: Some(7),
+            display_title_override: None,
+            subtype_argument: None,
+            path_like_arguments: &[],
+        },
+        &mut bubble_title_rows,
+        80,
+    );
+    lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+#[test]
+fn running_board_wait_bubble_shows_target_and_remaining_timeout() {
+    let rendered = running_board_wait_title(vec![
+        ("key".to_string(), serde_json::json!("plan.api")),
+        ("timeout_seconds".to_string(), serde_json::json!(60)),
+    ]);
+    assert!(rendered.contains("plan.api"), "got: {rendered:?}");
+    assert!(rendered.contains("53s left"), "got: {rendered:?}");
+}
+
+#[test]
+fn running_board_wait_bubble_shows_listed_keys_compactly() {
+    let rendered = running_board_wait_title(vec![(
+        "keys".to_string(),
+        serde_json::json!(["result.a", "result.b", "result.c"]),
+    )]);
+    assert!(
+        rendered.contains("result.a") && rendered.contains("result.c"),
+        "got: {rendered:?}"
+    );
+    assert!(!rendered.contains('['), "got: {rendered:?}");
+}
+
+#[test]
+fn running_board_wait_bubble_without_a_timeout_counts_up() {
+    let rendered =
+        running_board_wait_title(vec![("prefix".to_string(), serde_json::json!("plan."))]);
+    assert!(rendered.contains("plan.*"), "got: {rendered:?}");
+    assert!(
+        rendered.contains("7s") && !rendered.contains("left"),
+        "got: {rendered:?}"
+    );
+}
+
 #[test]
 fn subagent_bubble_hides_run_id_from_title() {
     use super::{append_tool_bubble_lines, ToolBubbleArgs};
@@ -1534,6 +1603,113 @@ fn expanded_arguments_render_under_arguments_section() {
     assert!(rows[3].ends_with("Arguments:"), "{rows:?}");
     assert!(rows[4].ends_with("mode=lines"), "{rows:?}");
     assert!(rows[5].ends_with("offset=926"), "{rows:?}");
+}
+
+#[test]
+fn board_write_expanded_arguments_omit_the_multiline_text_but_keep_other_arguments() {
+    use crate::tui_reducer_state::ResultSection;
+
+    let state = ToolCallState::Done {
+        duration_available: true,
+        arguments: serde_json::json!({}),
+        title_arguments: vec![
+            ("key".into(), serde_json::json!("plan")),
+            ("text".into(), serde_json::json!("first line\nsecond line")),
+            ("status".into(), serde_json::json!("done")),
+        ],
+        result_section: ResultSection::plain(String::new()),
+        summary: vec![],
+        duration: std::time::Duration::ZERO,
+        content_sections: vec![],
+    };
+    let render = |name: &'static str, collapsed: bool| -> String {
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id: uuid::Uuid::new_v4(),
+                name,
+                state: &state,
+                collapsed,
+                spinner_frame: 0,
+                elapsed_seconds: None,
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            80,
+        );
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let expanded = render("board_write", false);
+    assert!(expanded.contains("status=done"), "{expanded}");
+    assert!(!expanded.contains("text="), "{expanded}");
+    assert!(!expanded.contains('↵'), "{expanded}");
+    assert!(render("write", false).contains("text=first line↵second line"));
+}
+
+#[test]
+fn board_write_text_section_renders_as_markdown() {
+    use crate::tui_reducer_state::ResultSection;
+
+    let state = ToolCallState::Done {
+        duration_available: true,
+        arguments: serde_json::json!({}),
+        title_arguments: vec![(
+            "text".into(),
+            serde_json::json!("Count the files\nin **docs**"),
+        )],
+        result_section: ResultSection::plain(String::new()),
+        summary: vec![],
+        duration: std::time::Duration::ZERO,
+        content_sections: vec![],
+    };
+    let render = |name: &'static str| -> String {
+        let mut lines = vec![];
+        append_tool_bubble_lines(
+            &mut lines,
+            ToolBubbleArgs {
+                id: uuid::Uuid::new_v4(),
+                name,
+                state: &state,
+                collapsed: false,
+                spinner_frame: 0,
+                elapsed_seconds: None,
+                display_title_override: None,
+                subtype_argument: None,
+                path_like_arguments: &[],
+            },
+            &mut vec![],
+            80,
+        );
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let board = render("board_write");
+    assert!(board.contains("Count the files in docs"), "{board}");
+    assert!(!board.contains("**"), "{board}");
+    assert!(
+        render("write").contains("Count the files\nin **docs**")
+            || render("write").contains("in **docs**")
+    );
 }
 
 #[test]

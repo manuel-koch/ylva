@@ -95,6 +95,7 @@ conversation. The original draft returns after all approvals are resolved.
 | Left-click | Subagent-view header bubble | Toggle the header bubble expand/collapse state |
 | Left-drag | Chat or subagent-view header bubble | Select visible text; release copies a non-empty selection to the clipboard |
 | Left-click on tool bubble title / border | Any | Toggle tool bubble expand (`▼`) / collapse (`▶`); expansion shows `Expanding…` before body layout |
+| Left-click on inter-agent message bubble title / border | Any | Toggle message expand (`▼`) / collapse (`▶`) |
 | Double-click on a `spawn_subagent` tool bubble's title | Any | Drill in to the subagent's conversation view (manual navigation; does not auto-return; still works after the subagent has finished) |
 | `ctrl-x p` | Subagent drill-in view | Go back to the root conversation (does not cancel/interrupt the root agent's turn); restores the scroll position from before drilling in |
 | Left-click `← Back` | Subagent drill-in view | Same as `ctrl-x p` |
@@ -110,6 +111,15 @@ conversation. The original draft returns after all approvals are resolved.
 | Mouse wheel | Status popup open | Scroll the popup |
 | `esc` / left-click outside popup | Status popup open | Close popup |
 | Left-drag | Status popup open | Select popup text; release copies a non-empty selection to the clipboard |
+
+## Board popup
+
+| Key | Context | Action |
+|---|---|---|
+| `↑` / `↓`, `page-up` / `page-down`, `home` / `end` | Board popup open (`/board`) | Scroll the popup |
+| Mouse wheel | Board popup open | Scroll the popup |
+| `esc` / left-click outside popup | Board popup open | Close popup |
+| Left-drag | Board popup open | Select popup text; release copies a non-empty selection to the clipboard |
 
 ## Slash-command overlay
 
@@ -161,11 +171,10 @@ conversation. The original draft returns after all approvals are resolved.
 
 During session preparation, rendering, help, interrupt, and quit remain
 available; prompt submission and `/models`, `/clear`, `/compact` are blocked.
-Session-picker keybinding hints appear only in the TUI footer. The
-*Resume* / *Clone* (green) and *Delete* (red) buttons fill when focused.
-Approval/clarify UI temporarily owns input over an open picker, then restores
-the picker. Cancelled preparation cannot publish late. A clone already created
-is kept and its ID is shown, including after terminal restoration on quit.
+Session-picker presentation is specified in the
+[styleguide](styleguide.md#model-and-session-pickers). Approval/clarify UI temporarily owns input
+over an open picker, then restores the picker. Cancelled preparation cannot publish late. A clone
+already created is kept and its ID is shown, including after terminal restoration on quit.
 
 Only a second press of the *same* key confirms a pending double-press action.
 Pressing the other key instead starts that key's own fresh confirm window

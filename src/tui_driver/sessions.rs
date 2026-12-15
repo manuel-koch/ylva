@@ -318,6 +318,8 @@ pub(super) fn list_candidates(
                 session_id: session.session_id,
                 user_turns: session.user_turns,
                 tool_call_counts,
+                board_entry_count: session.board_entry_count,
+                board_unfinished_count: session.board_unfinished_count,
                 title: if title.is_empty() {
                     "Untitled".into()
                 } else {

@@ -147,9 +147,13 @@ pub(super) fn append_tool_chrome(
         &title_arguments,
     );
     let title_arguments = title_arguments.as_slice();
+    let is_board_wait = name == crate::agent::tools::board_wait::BoardWaitTool::NAME;
     let display_value = |key: &str, value: String| {
         if path_like_arguments.contains(&key) {
             crate::home_relative_path::display_path(std::path::Path::new(&value))
+        } else if is_board_wait && key == "prefix" {
+            // The wait covers any key below the prefix.
+            format!("{value}*")
         } else {
             value
         }
@@ -160,6 +164,13 @@ pub(super) fn append_tool_chrome(
         match v {
             serde_json::Value::String(s) => Some(s.clone()),
             serde_json::Value::Number(n) => Some(n.to_string()),
+            // A `board_wait` key list is the target and shows comma-separated.
+            serde_json::Value::Array(keys) if is_board_wait => Some(
+                keys.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
             _ => None,
         }
     };
@@ -177,12 +188,15 @@ pub(super) fn append_tool_chrome(
     // title stays single-line, and stash the untouched value as its own
     // expandable content section so the full text remains readable.
     let mut extra_content_sections: Vec<crate::agent::tools::Section> = vec![];
+    let is_board_write = name == crate::agent::tools::board_write::BoardWriteTool::NAME;
     let mut multiline_section = |key: &str, value: &str| {
+        // Board entry text is markdown.
+        let is_board_text = is_board_write && key == "text";
         extra_content_sections.push(crate::agent::tools::Section::Content(
             crate::agent::tools::ContentSection {
                 label: Some(key.to_string()),
                 content: value.to_string(),
-                file_extension: None,
+                file_extension: is_board_text.then(|| "md".to_string()),
                 line_number_offset: None,
             },
         ));
@@ -202,20 +216,28 @@ pub(super) fn append_tool_chrome(
                 }
             })
         });
-    let property_lines: Vec<String> = iter
-        .filter_map(|(k, v)| {
-            scalar_prop_value(v).map(|value| {
-                let value = display_value(k, value);
-                let display_value = if value.contains('\n') {
-                    multiline_section(k, &value);
-                    sanitize_inline_title(&value)
-                } else {
-                    value
-                };
-                format!("{k}={display_value}")
-            })
-        })
-        .collect();
+    // `board_write` shows its multiline `text` as a body section, so the
+    // expanded Arguments list leaves it out (the collapsed title keeps it).
+    let mut property_lines: Vec<String> = Vec::new();
+    let mut expanded_property_lines: Vec<String> = Vec::new();
+    for (k, v) in iter {
+        let Some(value) = scalar_prop_value(v) else {
+            continue;
+        };
+        let value = display_value(k, value);
+        let multiline = value.contains('\n');
+        let display_value = if multiline {
+            multiline_section(k, &value);
+            sanitize_inline_title(&value)
+        } else {
+            value
+        };
+        let line = format!("{k}={display_value}");
+        if !(is_board_write && multiline) {
+            expanded_property_lines.push(line.clone());
+        }
+        property_lines.push(line);
+    }
 
     let content_sections = bubble.content_sections(&extra_content_sections);
 
@@ -248,6 +270,24 @@ pub(super) fn append_tool_chrome(
     // `key=value` summary pairs render in the expanded `Result:` section.
     let has_summary_pairs = !summary_pairs(&bubble).is_empty();
     let time_text: String = match state {
+        ToolCallState::Running { .. }
+            if name == crate::agent::tools::board_wait::BoardWaitTool::NAME =>
+        {
+            // Counts down when the call gave a timeout, else counts up.
+            let timeout_seconds = title_arguments
+                .iter()
+                .find(|(key, _)| key == "timeout_seconds")
+                .and_then(|(_, value)| value.as_u64());
+            elapsed_seconds
+                .map(|elapsed| match timeout_seconds {
+                    Some(timeout) => format!(
+                        "{} left",
+                        format_elapsed(Duration::from_secs(timeout.saturating_sub(elapsed)))
+                    ),
+                    None => format_elapsed(Duration::from_secs(elapsed)),
+                })
+                .unwrap_or_default()
+        }
         ToolCallState::Running { .. }
             if (is_subagent && !is_queued_subagent)
                 || name == crate::agent::tools::bash::BashTool::NAME =>
@@ -505,10 +545,10 @@ pub(super) fn append_tool_chrome(
                     lines.push(indented_line(chunk.into_owned(), bold_white));
                 }
             }
-            if !property_lines.is_empty() {
+            if !expanded_property_lines.is_empty() {
                 lines.push(Line::from(vec![bar.clone(), margin.clone()]));
                 super::body::push_section_label(lines, style, "Arguments:");
-                for property in &property_lines {
+                for property in &expanded_property_lines {
                     for chunk in textwrap::wrap(property, arg_wrap_width) {
                         lines.push(indented_line(chunk.into_owned(), dim_white));
                     }

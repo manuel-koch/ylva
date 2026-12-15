@@ -36,6 +36,8 @@ pub enum PromptOrigin {
     AgentPersona,
     /// The advertisement of callable skills.
     SkillAdvertisement,
+    /// The built-in delegation, file-ownership and reporting rules for the agent's role.
+    AgentRules,
     /// Prompt text supplied as a plain string without origin information.
     Unattributed,
 }

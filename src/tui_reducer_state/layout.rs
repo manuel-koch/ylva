@@ -284,6 +284,7 @@ pub struct AppLayout {
     pub help_popup: HelpPopupLayout,
     pub agents_popup: AgentsPopupLayout,
     pub status_popup: StatusPopupLayout,
+    pub board_popup: StatusPopupLayout,
     pub slash_overlay: SlashOverlayLayout,
     /// Rect of the clarify banner. Zero-sized when no clarify is pending.
     pub clarify_banner: ratatui::layout::Rect,

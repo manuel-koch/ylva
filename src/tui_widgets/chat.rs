@@ -128,9 +128,7 @@ pub(super) fn draw_chat(
                 }
                 let bubble_tool = registry.get(name);
                 let display_title_override = bubble_tool.as_ref().map(|tool| tool.title());
-                let subtype_argument = bubble_tool
-                    .as_ref()
-                    .and_then(|tool| tool.subtype_argument());
+                let subtype_argument = cache::tool_subtype_argument(name, bubble_tool.as_deref());
                 append_tool_bubble_lines(
                     &mut lines,
                     ToolBubbleArgs {

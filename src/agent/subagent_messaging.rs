@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::agent::AgentMessageSender;
 use crate::subagent_manager::SubagentProgress;
 
 /// A message from a subagent to its parent, delivered through the parent's
@@ -106,6 +107,16 @@ pub fn subagent_message_notice(run_id: Uuid, label: &str, text: &str) -> String 
         "[Message from subagent {run_id} ({label})] {text}\n\n\
          (No acknowledgement needed. Use steer_subagent only to answer a question or give new direction.)"
     )
+}
+
+/// Notice appended to the recipient's context for a message from `sender`.
+pub fn agent_message_notice(sender: &AgentMessageSender, text: &str) -> String {
+    match sender {
+        AgentMessageSender::Parent => parent_message_notice(text),
+        AgentMessageSender::Subagent { run_id, label } => {
+            subagent_message_notice(*run_id, label, text)
+        }
+    }
 }
 
 #[cfg(test)]

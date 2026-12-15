@@ -932,6 +932,165 @@ fn cancelling_after_clone_creation_keeps_clone_visible_and_old_root_usable() {
 }
 
 #[test]
+fn activating_a_session_shows_its_board_and_replays_its_board_events() {
+    use crate::agent::blackboard::{BoardAuthor, BoardKey, BoardOperation};
+    use std::io::Write;
+
+    crate::test_support::run_locked(async {
+        for action in [SessionAction::Resume, SessionAction::Clone] {
+            let directory = tempfile::tempdir().unwrap();
+            let cwd = std::env::current_dir().unwrap();
+            let source_id = Uuid::new_v4();
+            let source_path = write_session(
+                directory.path(),
+                &cwd,
+                source_id,
+                "2026-01-01T00:00:00Z",
+                None,
+                None,
+            );
+            let author = Uuid::new_v4().to_string();
+            let events = [
+                StoreEvent::BoardWrite {
+                    version: 1,
+                    timestamp: "2026-01-01T00:00:01Z".into(),
+                    revision: 1,
+                    key: "selected.plan".into(),
+                    text: "selected board content".into(),
+                    author: "root".into(),
+                    status: "open".into(),
+                    claimant: None,
+                },
+                StoreEvent::BoardWrite {
+                    version: 1,
+                    timestamp: "2026-01-01T00:00:02Z".into(),
+                    revision: 2,
+                    key: "selected.note".into(),
+                    text: "historical note".into(),
+                    author: author.clone(),
+                    status: "done".into(),
+                    claimant: None,
+                },
+                StoreEvent::BoardDelete {
+                    version: 1,
+                    timestamp: "2026-01-01T00:00:03Z".into(),
+                    revision: 3,
+                    key: "selected.note".into(),
+                    author,
+                },
+            ];
+            let mut source = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&source_path)
+                .unwrap();
+            for event in events {
+                writeln!(source, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+            }
+            drop(source);
+
+            let original_store = Store::create(
+                directory.path(),
+                &cwd,
+                Uuid::new_v4(),
+                "mock",
+                "configured",
+                Some("default"),
+            )
+            .unwrap();
+            let factory = session_factory().with_store(original_store);
+            let profile = ProfileConfig::default();
+            let (agent, updates) = factory.create(&profile, "default", Role::Root).unwrap();
+            agent
+                .board()
+                .unwrap()
+                .apply(
+                    BoardAuthor::Root,
+                    BoardOperation::Set {
+                        key: BoardKey::parse("original.plan").unwrap(),
+                        text: "original board content".into(),
+                    },
+                )
+                .unwrap();
+            let configuration_factory = Arc::new(factory.without_store());
+            drop(factory);
+            let (title_update_tx, title_update_rx) = mpsc::unbounded_channel();
+            let (frames_sender, mut frames) = mpsc::unbounded_channel();
+            let mut terminal = Terminal::new(SessionTestBackend {
+                backend: TestBackend::new(140, 40),
+                frames: frames_sender,
+            })
+            .unwrap();
+            let (actions, action_rx) = mpsc::channel(32);
+            let controller = async {
+                submit(&actions, "/session").await;
+                wait_for_frame(&mut frames, "enter activate").await;
+                if action == SessionAction::Clone {
+                    actions
+                        .send(AppAction::KeyInput(key_event(KeyCode::Tab)))
+                        .await
+                        .unwrap();
+                }
+                actions
+                    .send(AppAction::KeyInput(key_event(KeyCode::Enter)))
+                    .await
+                    .unwrap();
+                wait_for_frame(&mut frames, "historical task").await;
+                submit(&actions, "/board").await;
+                let board_frame = wait_for_frame(&mut frames, "Revision ").await;
+                actions
+                    .send(AppAction::KeyInput(key_event(KeyCode::Esc)))
+                    .await
+                    .unwrap();
+                actions.send(AppAction::CtrlC).await.unwrap();
+                actions.send(AppAction::CtrlC).await.unwrap();
+                board_frame
+            };
+            let mut clipboard = NoopClipboard;
+            let run = run_tui_with_title(
+                &mut terminal,
+                agent,
+                updates,
+                None,
+                action_rx,
+                &mut clipboard,
+                TuiRuntime {
+                    driver: Some(TitleDriver {
+                        factory: configuration_factory,
+                        profile,
+                        attempt: TitleAttempt::default(),
+                        title_update_tx,
+                    }),
+                    update_rx: title_update_rx,
+                    ..TuiRuntime::disabled()
+                },
+            );
+            let (state, board_frame) = tokio::join!(run, controller);
+            let (state, _) = state.unwrap();
+            let replayed_changes = state
+                .chat_entries
+                .iter()
+                .filter(|entry| {
+                    matches!(entry, ChatEntry::ToolBubble { name, .. }
+                        if name == crate::tui_reducer_state::BOARD_UPDATE_BUBBLE_NAME)
+                })
+                .count();
+            let board_popup = board_frame
+                .split_once("┌ Board")
+                .expect("board popup is visible")
+                .1;
+            assert!(
+                board_popup.contains("selected.plan")
+                    && board_popup.contains("selected board content")
+                    && !board_popup.contains("original.plan")
+                    && !board_popup.contains("selected.note")
+                    && replayed_changes == 2,
+                "{action:?}: selected board and its persisted write/delete must be visible; replayed {replayed_changes} changes; frame:\n{board_frame}"
+            );
+        }
+    });
+}
+
+#[test]
 fn assembled_session_picker_switches_resume_and_clone_and_exit_identity() {
     crate::test_support::run_locked(async {
         for (action, return_to_original) in [

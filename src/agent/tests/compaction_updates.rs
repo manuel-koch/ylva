@@ -369,6 +369,87 @@ fn reports_background_compaction_completion_with_detail_loss_guidance() {
     });
 }
 
+async fn sweep_applied_summary_with_board(
+    board: Option<crate::agent::blackboard::Blackboard>,
+) -> Context {
+    let (ui_tx, _ui_rx) = mpsc::channel(16);
+    let mut context = Context::new();
+    context.push_user("old context".to_string());
+    context.push_assistant("old answer".to_string(), AssistantStatus::Complete);
+    let summary_boundary = context.messages().len();
+    context.push_user("current task".to_string());
+    let active_engine = test_engine_with_context_length(16_000);
+    let (mut compaction, _outcome_rx) = compaction::CompactionRuntime::new(
+        Some(test_engine()),
+        compaction::COMPACTION_SUMMARY_PROMPT.to_string(),
+        Duration::from_secs(compaction::DEFAULT_COMPACTION_TIMEOUT_SECS),
+    );
+    if let Some(board) = board {
+        compaction.set_board(board);
+    }
+    compaction.on_outcome(
+        compaction::CompactionOutcome::SummaryReady {
+            generation: 0,
+            request_id: None,
+            boundary: summary_boundary,
+            summary: "Earlier work.".to_string(),
+        },
+        0,
+    );
+    sweep_compaction_and_report(
+        &mut compaction,
+        &mut context,
+        active_engine.as_ref(),
+        &[],
+        0,
+        None,
+        &ui_tx,
+    )
+    .await;
+    context
+}
+
+#[test]
+fn applied_compaction_appends_the_board_index_without_changing_the_board() {
+    crate::test_support::run_locked(async {
+        let board = crate::agent::blackboard::Blackboard::default();
+        board
+            .apply(
+                crate::agent::blackboard::BoardAuthor::Root,
+                crate::agent::blackboard::BoardOperation::Set {
+                    key: crate::agent::blackboard::BoardKey::parse("plan.api").unwrap(),
+                    text: "full entry text".to_string(),
+                },
+            )
+            .unwrap();
+        let entries_before = board.snapshot();
+        let context = sweep_applied_summary_with_board(Some(board.clone())).await;
+        let last = context.messages().last().expect("messages");
+        assert!(matches!(
+            last,
+            Message::User { content, .. }
+                if content.contains("[Board index after compaction] 1 entry, revision 1:")
+                    && content.contains("- plan.api (open, r1)")
+                    && !content.contains("full entry text")
+        ));
+        assert_eq!(board.snapshot(), entries_before);
+        assert_eq!(board.revision(), 1);
+    });
+}
+
+#[test]
+fn applied_compaction_adds_no_board_notice_for_an_empty_or_missing_board() {
+    crate::test_support::run_locked(async {
+        for board in [Some(crate::agent::blackboard::Blackboard::default()), None] {
+            let context = sweep_applied_summary_with_board(board).await;
+            assert!(!context.messages().iter().any(|message| matches!(
+                message,
+                Message::User { content, .. } if content.contains("Board index")
+            )));
+        }
+    });
+}
+
 #[test]
 fn reports_compaction_failure_and_refreshes_model_view_usage() {
     crate::test_support::run_locked(async {

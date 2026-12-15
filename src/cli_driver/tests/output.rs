@@ -64,3 +64,42 @@ fn flushing_response_writes_its_terminating_newline() {
     assert_eq!(output, b"\n");
     assert!(current_section == StreamSection::None);
 }
+
+#[test]
+fn board_change_line_names_author_key_revision_status_and_raw_excerpt() {
+    use crate::agent::blackboard::{BoardAuthor, BoardStatus};
+
+    assert_eq!(
+        board_change_line(
+            BoardAuthor::Root,
+            "plan.api",
+            4,
+            BoardStatus::Open,
+            false,
+            "do **x**\nnext"
+        ),
+        "[board] root plan.api r4: do **x** next"
+    );
+    assert_eq!(
+        board_change_line(
+            BoardAuthor::Root,
+            "plan.api",
+            5,
+            BoardStatus::Done,
+            false,
+            ""
+        ),
+        "[board] root plan.api r5 done"
+    );
+    assert_eq!(
+        board_change_line(
+            BoardAuthor::Harness,
+            "plan.api",
+            6,
+            BoardStatus::Open,
+            true,
+            ""
+        ),
+        "[board] harness plan.api r6 deleted"
+    );
+}

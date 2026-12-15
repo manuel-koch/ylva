@@ -1232,6 +1232,52 @@ fn inter_agent_messaging_settings_reject_zero_and_negative_values_naming_the_key
     }
 }
 
+#[test]
+fn board_wait_settings_default_to_600_and_3600_seconds() {
+    let defaults = ProfileConfig::default();
+    assert_eq!(defaults.default_board_wait_seconds, 600);
+    assert_eq!(defaults.max_board_wait_seconds, 3600);
+    let loaded = load_profile_with("theme = \"dark\"\n").expect("the fixture loads");
+    assert_eq!(loaded.default_board_wait_seconds, 600);
+    assert_eq!(loaded.max_board_wait_seconds, 3600);
+}
+
+#[test]
+fn board_wait_settings_accept_explicit_positive_values() {
+    let loaded =
+        load_profile_with("default_board_wait_seconds = 30\nmax_board_wait_seconds = \"90\"\n")
+            .expect("loads");
+    assert_eq!(loaded.default_board_wait_seconds, 30);
+    assert_eq!(loaded.max_board_wait_seconds, 90);
+}
+
+#[test]
+fn board_wait_settings_reject_zero_and_negative_values_naming_the_key() {
+    for key in ["default_board_wait_seconds", "max_board_wait_seconds"] {
+        for value in ["0", "-3"] {
+            let error = load_profile_with(&format!("{key} = {value}\n"))
+                .expect_err("a non-positive value must be rejected");
+            assert!(error.to_string().contains(key), "{error}");
+        }
+    }
+}
+
+#[test]
+fn board_wait_default_above_maximum_is_rejected_naming_both_keys() {
+    let error =
+        load_profile_with("default_board_wait_seconds = 100\nmax_board_wait_seconds = 50\n")
+            .expect_err("a default above the maximum must be rejected");
+    let message = error.to_string();
+    assert!(message.contains("default_board_wait_seconds"), "{message}");
+    assert!(message.contains("max_board_wait_seconds"), "{message}");
+}
+
+#[test]
+fn board_wait_default_above_default_maximum_is_rejected() {
+    load_profile_with("default_board_wait_seconds = 4000\n")
+        .expect_err("the default must not exceed the default maximum");
+}
+
 // ── provider-connection favorites and allowed models ─────────────────────
 
 fn load_with_environment(
@@ -1577,6 +1623,7 @@ fn tui_section_defaults_to_no_auto_expansion() {
     let profile = ProfileConfig::default();
     assert!(profile.tui.auto_expand_tool.is_empty());
     assert!(!profile.tui.auto_expand_approval);
+    assert!(!profile.tui.auto_expand_inter_agent_messages);
 
     let temporary = tempfile::tempdir().unwrap();
     write_profile_config(temporary.path(), "plain", "theme = \"dark\"");
@@ -1589,6 +1636,46 @@ fn tui_section_defaults_to_no_auto_expansion() {
     .unwrap();
     assert_eq!(loaded.tui, TuiConfig::default());
     assert!(loaded.config_warnings.is_empty());
+}
+
+#[test]
+fn inter_agent_message_expansion_defaults_to_false_in_existing_tui_section() {
+    let temporary = tempfile::tempdir().unwrap();
+    write_profile_config(
+        temporary.path(),
+        "existing",
+        "[tui]\nauto_expand_approval = true\n",
+    );
+    let profile = ProfileConfig::load_with_environment_at_workspace_root(
+        temporary.path(),
+        "existing",
+        &HashMap::new(),
+        None,
+    )
+    .unwrap();
+    assert!(!profile.tui.auto_expand_inter_agent_messages);
+    assert!(profile.config_warnings.is_empty());
+}
+
+#[test]
+fn inter_agent_message_expansion_reads_explicit_boolean_values() {
+    for enabled in [false, true] {
+        let temporary = tempfile::tempdir().unwrap();
+        write_profile_config(
+            temporary.path(),
+            "expand",
+            &format!("[tui]\nauto_expand_inter_agent_messages = {enabled}\n"),
+        );
+        let profile = ProfileConfig::load_with_environment_at_workspace_root(
+            temporary.path(),
+            "expand",
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(profile.tui.auto_expand_inter_agent_messages, enabled);
+        assert!(profile.config_warnings.is_empty());
+    }
 }
 
 #[test]
@@ -1620,6 +1707,7 @@ fn tui_section_rejects_wrong_types() {
         "[tui]\nauto_expand_tool = \"read\"\n",
         "[tui]\nauto_expand_tool = [1]\n",
         "[tui]\nauto_expand_approval = \"yes\"\n",
+        "[tui]\nauto_expand_inter_agent_messages = \"yes\"\n",
     ] {
         let temporary = tempfile::tempdir().unwrap();
         write_profile_config(temporary.path(), "bad", contents);

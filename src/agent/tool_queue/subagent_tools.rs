@@ -15,24 +15,69 @@
 use super::*;
 use crate::subagent_manager::SubagentState;
 
-/// Minimum time between two approved `get_subagent_status` snapshots of one
-/// parent conversation, regardless of which subagent each call targets.
-const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+/// Delay before the next poll of one parent conversation: grows by one rung
+/// per poll that returned nothing new and restarts after one that did.
+const POLL_INTERVAL_LADDER: [Duration; 5] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+    Duration::from_secs(60),
+];
 
-/// The calling conversation owns this gate, shared by every status target.
-#[derive(Default)]
-pub(in crate::agent) struct StatusPacing {
-    last_snapshot: Option<tokio::time::Instant>,
-    pending: Option<DelayedStatus>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollKind {
+    Status,
+    Board,
 }
 
-struct DelayedStatus {
+impl PollKind {
+    fn of_tool(name: &str) -> Option<Self> {
+        if name == tools::get_subagent_status::GetSubagentStatusTool::NAME {
+            Some(Self::Status)
+        } else if name == tools::board_read::BoardReadTool::NAME {
+            Some(Self::Board)
+        } else {
+            None
+        }
+    }
+}
+
+/// The calling conversation owns this pacer, shared by `get_subagent_status`
+/// and `board_read` and by every status target.
+#[derive(Default)]
+pub(in crate::agent) struct PollPacing {
+    last_poll: Option<tokio::time::Instant>,
+    step: usize,
+    last_status_fingerprint: Option<String>,
+    last_board_fingerprint: Option<String>,
+    pending: Option<DelayedPoll>,
+}
+
+struct DelayedPoll {
     call: PendingTool,
     deadline: tokio::time::Instant,
     started_at: std::time::Instant,
 }
 
-impl StatusPacing {
+impl PollPacing {
+    fn record_poll(&mut self, kind: PollKind, fingerprint: String) {
+        let previous = match kind {
+            PollKind::Status => &mut self.last_status_fingerprint,
+            PollKind::Board => &mut self.last_board_fingerprint,
+        };
+        let changed = previous
+            .as_ref()
+            .is_some_and(|earlier| *earlier != fingerprint);
+        *previous = Some(fingerprint);
+        if changed {
+            self.step = 0;
+        } else if self.last_poll.is_some() {
+            self.step = (self.step + 1).min(POLL_INTERVAL_LADDER.len() - 1);
+        }
+        self.last_poll = Some(tokio::time::Instant::now());
+    }
+
     pub(in crate::agent) fn deadline(&self) -> Option<tokio::time::Instant> {
         self.pending.as_ref().map(|pending| pending.deadline)
     }
@@ -55,13 +100,13 @@ impl StatusPacing {
     ) -> bool {
         let now = tokio::time::Instant::now();
         if let Some(deadline) = self
-            .last_snapshot
-            .map(|last| last + STATUS_INTERVAL)
+            .last_poll
+            .map(|last| last + POLL_INTERVAL_LADDER[self.step])
             .filter(|deadline| *deadline > now)
         {
             let started_at = std::time::Instant::now();
             send_subagent_tool_start(&pending, ui_tx, own_run_id).await;
-            self.pending = Some(DelayedStatus {
+            self.pending = Some(DelayedPoll {
                 call: pending,
                 deadline,
                 started_at,
@@ -76,7 +121,7 @@ impl StatusPacing {
                 ui_tx,
                 own_run_id,
                 std::time::Instant::now(),
-                Some(&mut self.last_snapshot),
+                Some(&mut *self),
             )
             .await;
             false
@@ -98,7 +143,7 @@ impl StatusPacing {
                 ui_tx,
                 own_run_id,
                 pending.started_at,
-                Some(&mut self.last_snapshot),
+                Some(&mut *self),
             )
             .await;
         }
@@ -188,26 +233,40 @@ async fn resolve_started_subagent_tool(
     ui_tx: &mpsc::Sender<UiUpdate>,
     own_run_id: Option<Uuid>,
     started_at: std::time::Instant,
-    last_snapshot: Option<&mut Option<tokio::time::Instant>>,
+    pacing: Option<&mut PollPacing>,
 ) {
     let call_id = pending.call.id();
     let name = pending.call.name().to_string();
+    let done_name = name.clone();
     let arguments = pending.call.arguments().clone();
-    let content_sections = pending.call.pending_content_sections();
-    let outcome = match subagent_manager.as_ref() {
-        None => Err(format!(
-            "{name} is unavailable: this agent has no subagents"
-        )),
-        Some(manager) if name == tools::steer_subagent::SteerSubagentTool::NAME => {
-            steer_child(manager, &arguments).await
+    let mut content_sections = pending.call.pending_content_sections();
+    // `board_read` shows its entries as sections, so the JSON result is hidden.
+    let mut board_read_summary = None;
+    let outcome = if name == tools::board_read::BoardReadTool::NAME {
+        match pending.call.run().await {
+            Ok(result) => {
+                content_sections.extend(result.content_sections());
+                board_read_summary = Some(result.display_summary());
+                Ok(result.text())
+            }
+            Err(error) => Err(error.to_string()),
         }
-        Some(manager) => tools::get_subagent_status::status_result(
-            arguments.get("run_id").and_then(|value| value.as_str()),
-            &manager.child_progress_reports(),
-        ),
+    } else {
+        match subagent_manager.as_ref() {
+            None => Err(format!(
+                "{name} is unavailable: this agent has no subagents"
+            )),
+            Some(manager) if name == tools::steer_subagent::SteerSubagentTool::NAME => {
+                steer_child(manager, &arguments).await
+            }
+            Some(manager) => tools::get_subagent_status::status_result(
+                arguments.get("run_id").and_then(|value| value.as_str()),
+                &manager.child_progress_reports(),
+            ),
+        }
     };
-    if let Some(last_snapshot) = last_snapshot {
-        *last_snapshot = Some(tokio::time::Instant::now());
+    if let (Some(pacing), Some(kind)) = (pacing, PollKind::of_tool(&name)) {
+        pacing.record_poll(kind, poll_fingerprint(kind, &arguments, &outcome));
     }
     let duration = started_at.elapsed();
     match outcome {
@@ -221,10 +280,12 @@ async fn resolve_started_subagent_tool(
                 name,
                 result: result.clone(),
                 attachments: vec![],
-                result_section_id: None,
+                result_section_id: board_read_summary
+                    .as_ref()
+                    .map(|_| crate::tui_reducer_state::result_section_ids::HIDDEN.to_string()),
                 result_metadata: None,
                 result_metadata_schema: None,
-                summary: vec![],
+                summary: board_read_summary.clone().unwrap_or_default(),
                 content_sections: content_sections.clone(),
                 duration,
                 duration_measured: true,
@@ -232,9 +293,15 @@ async fn resolve_started_subagent_tool(
             let _ = ui_tx
                 .send(UiUpdate::ToolDone {
                     id: call_id,
-                    name: pending.call.name().to_string(),
-                    result_section: crate::tui_reducer_state::ResultSection::plain(result),
-                    summary: vec![],
+                    name: done_name,
+                    result_section: match &board_read_summary {
+                        Some(_) => crate::tui_reducer_state::ResultSection {
+                            id: crate::tui_reducer_state::result_section_ids::HIDDEN.to_string(),
+                            content: String::new(),
+                        },
+                        None => crate::tui_reducer_state::ResultSection::plain(result),
+                    },
+                    summary: board_read_summary.unwrap_or_default(),
                     duration,
                     duration_available: true,
                     content_sections,
@@ -265,6 +332,39 @@ async fn resolve_started_subagent_tool(
                 })
                 .await;
         }
+    }
+}
+
+/// What a poll returned, reduced to what counts as new information: a status
+/// snapshot without elapsed runtime, a board read with its selector.
+fn poll_fingerprint(
+    kind: PollKind,
+    arguments: &serde_json::Value,
+    outcome: &Result<String, String>,
+) -> String {
+    let text = match outcome {
+        Ok(text) | Err(text) => text,
+    };
+    match kind {
+        PollKind::Board => format!("{arguments}\n{text}"),
+        PollKind::Status => match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(mut snapshot) => {
+                remove_runtime_seconds(&mut snapshot);
+                snapshot.to_string()
+            }
+            Err(_) => text.clone(),
+        },
+    }
+}
+
+fn remove_runtime_seconds(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("runtime_seconds");
+            map.values_mut().for_each(remove_runtime_seconds);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(remove_runtime_seconds),
+        _ => {}
     }
 }
 

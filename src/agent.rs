@@ -33,6 +33,7 @@ mod finished_status;
 pub(crate) use finished_status::tool_call_counts;
 pub use finished_status::FinishedStatusRegistry;
 mod approval_trail;
+pub mod blackboard;
 mod message;
 mod protocol;
 mod request;
@@ -61,7 +62,8 @@ pub(crate) use context::estimate_message_tokens;
 use context::tool_schema_token_count;
 pub use context::{Context, MessageTier};
 pub use message::{
-    AssistantStatus, Message, ToolAttachment, ToolCallRequest, ToolResult, UserMessageKind,
+    subagent_display_name, AgentMessageSender, AssistantStatus, Message, ToolAttachment,
+    ToolCallRequest, ToolResult, UserMessageKind,
 };
 pub(crate) use protocol::cli_approval_unavailable_reason;
 use protocol::log_agent_command;
@@ -146,6 +148,13 @@ pub static TOOL_PROTOCOL_SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Stable prompt rules for a delegating parent: file ownership and reporting.
+/// The tool descriptions carry the remaining delegation rules.
+pub const PARENT_DELEGATION_RULES: &str = "When you delegate, give each subagent a disjoint, named set of files it owns; never assign one file to two agents, and do not edit a subagent's files while it runs. Require each subagent to report every changed path and each check it ran with its outcome, and verify that report before relying on it.";
+
+/// Stable prompt rules for a subagent: file ownership and reporting.
+pub const SUBAGENT_WORK_RULES: &str = "Only edit the files your task names as yours; report any other file that needs a change instead of editing it. In your final result list every file you changed and each check you ran with its outcome.";
+
 /// A fully assembled, validated tool call, ready for the outer loop to queue
 /// for serial (one-at-a-time) execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +217,8 @@ pub struct SubagentRoleConfig {
     /// Link to the parent for `message_parent` and reply delivery; `None`
     /// when the subagent has no parent channel (e.g. in isolated tests).
     pub parent_link: Option<crate::subagent_messaging::ParentLink>,
+    /// The root agent's blackboard, shared by every agent in the tree.
+    pub board: Option<blackboard::Blackboard>,
 }
 
 /// The outer loop task is the sole writer of `Context` (`single-writer`
@@ -254,6 +265,10 @@ pub struct AgentLoop {
     /// Set via [`AgentLoop::with_subagent_role`]: this subagent's link to its
     /// parent, used to complete an open `message_parent` reply wait.
     parent_link: Option<crate::subagent_messaging::ParentLink>,
+    /// The blackboard of this agent's root tree, set by the factory.
+    board: Option<blackboard::Blackboard>,
+    /// Fired when this agent receives a message, ending its `board_wait`.
+    wait_interrupt: Option<blackboard::wake::WaitInterrupt>,
     /// Set via [`AgentLoop::with_max_tool_iterations`]: the effective
     /// tool-use iteration limit for this loop, applied by the shared
     /// iteration guard. Defaults to [`DEFAULT_MAX_TOOL_USE_ITERATIONS`].
@@ -323,6 +338,8 @@ impl AgentLoop {
             subagent_ui_rx: None,
             subagent_message_rx: None,
             parent_link: None,
+            board: None,
+            wait_interrupt: None,
             max_tool_iterations: DEFAULT_MAX_TOOL_USE_ITERATIONS,
             compaction_engine: None,
             compaction_engine_name: None,
@@ -369,7 +386,30 @@ impl AgentLoop {
         self.own_run_id = Some(config.run_id);
         self.session_id = config.session_id;
         self.parent_link = config.parent_link;
+        self.board = config.board;
         self
+    }
+
+    /// Attach the blackboard shared by this agent's root tree.
+    pub fn with_board(mut self, board: blackboard::Blackboard) -> Self {
+        self.board = Some(board);
+        self
+    }
+
+    /// Attach the handle shared with this agent's `board_wait` tool.
+    pub fn with_wait_interrupt(mut self, interrupt: blackboard::wake::WaitInterrupt) -> Self {
+        self.wait_interrupt = Some(interrupt);
+        self
+    }
+
+    /// A sender for this loop's own UI channel.
+    pub(crate) fn ui_sender(&self) -> mpsc::Sender<UiUpdate> {
+        self.ui_tx.clone()
+    }
+
+    /// The blackboard shared by this agent's root tree, when it has one.
+    pub fn board(&self) -> Option<blackboard::Blackboard> {
+        self.board.clone()
     }
 
     /// Set the root agent's initial system message.

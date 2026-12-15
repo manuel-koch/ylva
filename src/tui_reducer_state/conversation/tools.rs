@@ -19,6 +19,45 @@ use super::{AppState, BubbleExpansionTarget, ChatEntry, Focus, ToolCallState, Tu
 use crate::tui_reducer_state::QueuedClarify;
 use uuid::Uuid;
 
+pub(super) fn is_inter_agent_message_tool(name: &str) -> bool {
+    name == crate::agent::tools::message_parent::MessageParentTool::NAME
+        || name == crate::agent::tools::steer_subagent::SteerSubagentTool::NAME
+}
+
+/// Shows a subagent's label next to a short run id in the title of the
+/// subagent-addressing tools, because a bare UUID does not tell the user
+/// which of several subagents is meant. `label_of` yields a run's label; an
+/// id it does not know stays as given.
+pub(crate) fn label_subagent_recipient(
+    name: &str,
+    title_arguments: &mut [(String, serde_json::Value)],
+    label_of: impl Fn(Uuid) -> Option<String>,
+) {
+    use crate::agent::tools::{
+        get_subagent_status::GetSubagentStatusTool, steer_subagent::SteerSubagentTool,
+    };
+    if name != SteerSubagentTool::NAME && name != GetSubagentStatusTool::NAME {
+        return;
+    }
+    for (key, value) in title_arguments.iter_mut() {
+        let Some(run_id) = (key == "run_id")
+            .then(|| value.as_str())
+            .flatten()
+            .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+        else {
+            continue;
+        };
+        if let Some(label) = label_of(run_id) {
+            *value = serde_json::Value::String(crate::agent::subagent_display_name(run_id, &label));
+        }
+    }
+}
+
+pub(super) fn tool_arrives_collapsed(config: &crate::config::TuiConfig, name: &str) -> bool {
+    !(config.auto_expand_inter_agent_messages && is_inter_agent_message_tool(name)
+        || config.auto_expand_tool.iter().any(|tool| tool == name))
+}
+
 /// The next prompt waiting for the user, as picked by
 /// [`AppState::next_pending_interaction`].
 pub(crate) enum PendingInteraction {
@@ -195,17 +234,13 @@ impl AppState {
         killed_tool_ids
     }
 
-    /// Whether a bubble for tool `name` is created collapsed: every tool not
-    /// listed (by exact name) in `[tui] auto_expand_tool`. The single place
-    /// that rule lives; all bubble creation sites route through it. Arrival
+    /// Whether a tool bubble arrives collapsed, taking both the exact-name
+    /// `auto_expand_tool` list and the inter-agent message setting into account.
+    /// All live bubble creation sites route through this rule. Arrival
     /// expansion deliberately sets no `pending_bubble_expansion` and leaves
     /// `scroll_locked` alone, so a bottom-pinned view stays pinned.
     pub(crate) fn tool_bubble_arrives_collapsed(&self, name: &str) -> bool {
-        !self
-            .tui_config
-            .auto_expand_tool
-            .iter()
-            .any(|auto_expand_name| auto_expand_name == name)
+        tool_arrives_collapsed(&self.tui_config, name)
     }
 
     /// Expand the bubble now awaiting approval when `[tui]
@@ -246,7 +281,7 @@ impl AppState {
         }
     }
 
-    /// Toggle the collapsed/expanded state of the tool bubble with the given id.
+    /// Toggle the collapsed/expanded state of the tool or received-message bubble with the given id.
     ///
     /// Collapsing a bubble whose body extends below the viewport shrinks the
     /// total content height, which can push `scroll_offset` past the new
@@ -260,14 +295,32 @@ impl AppState {
     /// target a bubble in any of them, depending on `active_view`.
     pub fn toggle_tool_bubble_collapsed(&mut self, target_id: Uuid) {
         self.approval_auto_expanded.remove(&target_id);
-        let expanded = if let Some(ChatEntry::ToolBubble { collapsed, .. }) =
-            self.find_tool_bubble_for_render_mutation(target_id, false)
-        {
-            *collapsed = !*collapsed;
-            Some(!*collapsed)
-        } else {
-            None
+        let entries = match self.active_view {
+            ConversationView::Root => Some(&mut self.chat_entries),
+            ConversationView::Subagent { run_id, .. } => self
+                .subagent_conversations
+                .get_mut(&run_id)
+                .map(|conversation| &mut conversation.messages),
         };
+        let agent_expanded = entries.and_then(|entries| {
+            entries.iter_mut().find_map(|entry| match entry {
+                ChatEntry::AgentMessage { id, collapsed, .. } if *id == target_id => {
+                    *collapsed = !*collapsed;
+                    Some(!*collapsed)
+                }
+                _ => None,
+            })
+        });
+        let expanded = agent_expanded.or_else(|| {
+            if let Some(ChatEntry::ToolBubble { collapsed, .. }) =
+                self.find_tool_bubble_for_render_mutation(target_id, false)
+            {
+                *collapsed = !*collapsed;
+                Some(!*collapsed)
+            } else {
+                None
+            }
+        });
         if let Some(expanded) = expanded {
             self.pending_bubble_expansion =
                 expanded.then_some(BubbleExpansionTarget::Tool(target_id));

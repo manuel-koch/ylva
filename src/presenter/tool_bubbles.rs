@@ -142,7 +142,9 @@ pub(super) fn update_tool_bubble_to_running(
     title_arguments: Vec<(String, serde_json::Value)>,
     run_id: Option<Uuid>,
 ) {
-    if name == crate::agent::tools::bash::BashTool::NAME {
+    if name == crate::agent::tools::bash::BashTool::NAME
+        || name == crate::agent::tools::board_wait::BoardWaitTool::NAME
+    {
         state
             .bash_started_at
             .entry(id)

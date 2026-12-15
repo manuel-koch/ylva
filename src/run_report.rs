@@ -78,6 +78,9 @@ pub(crate) struct RunReport {
     /// Omitted until a request reports a cost: absence means unknown, not zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub costs: Option<Vec<ReportedCost>>,
+    /// The final board contents; omitted when no board is attached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<serde_json::Value>,
 }
 
 /// Token usage one model request reported, `None` where the provider sent none.
@@ -94,6 +97,8 @@ pub(crate) struct ReportedUsage {
 struct RunReportRecorder {
     target: PathBuf,
     report: RunReport,
+    /// Read at every write so the report always carries the current board.
+    board_source: Option<crate::agent::blackboard::Blackboard>,
 }
 
 impl RunReportRecorder {
@@ -117,7 +122,9 @@ impl RunReportRecorder {
                 reported_output_tokens: None,
                 reported_reasoning_tokens: None,
                 costs: None,
+                board: None,
             },
+            board_source: None,
         }
     }
 
@@ -161,6 +168,10 @@ impl RunReportRecorder {
 
     fn write(&mut self, costs: &[RequestCost]) {
         self.report.updated_at = crate::unix_time::current_utc_timestamp();
+        self.report.board = self
+            .board_source
+            .as_ref()
+            .map(|board| board.display_snapshot().to_json());
         self.report.costs = (!costs.is_empty()).then(|| {
             costs
                 .iter()
@@ -219,6 +230,12 @@ fn with_recorder(action: impl FnOnce(&mut RunReportRecorder)) {
     if let Some(recorder) = guard.as_mut() {
         action(recorder);
     }
+}
+
+/// Make the report carry `board`'s contents from the next write on; a later
+/// root (for example after `/clear`) replaces the previous one.
+pub(crate) fn attach_board(board: crate::agent::blackboard::Blackboard) {
+    with_recorder(|recorder| recorder.board_source = Some(board));
 }
 
 fn write_with_process_costs(recorder: &mut RunReportRecorder) {
@@ -374,6 +391,35 @@ mod tests {
         assert!(report["reported_reasoning_tokens"].is_null());
         assert_eq!(report["costs"][0]["amount"], 0.5);
         assert_eq!(report["costs"][0]["currency"], "USD");
+    }
+
+    #[test]
+    fn an_attached_board_is_written_as_revision_and_entries() {
+        use crate::agent::blackboard::{Blackboard, BoardAuthor, BoardKey, BoardOperation};
+
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let target = directory.path().join("report.json");
+        let mut recorder = RunReportRecorder::new(target.clone(), Uuid::nil());
+        recorder.write(&[]);
+        assert!(read_report(&target).get("board").is_none());
+
+        let board = Blackboard::default();
+        board
+            .apply(
+                BoardAuthor::Root,
+                BoardOperation::Set {
+                    key: BoardKey::parse("plan").unwrap(),
+                    text: "steps".to_string(),
+                },
+            )
+            .unwrap();
+        recorder.board_source = Some(board);
+        recorder.write(&[]);
+        let report = read_report(&target);
+        assert_eq!(report["board"]["revision"], 1);
+        assert_eq!(report["board"]["entries"][0]["key"], "plan");
+        assert_eq!(report["board"]["entries"][0]["text"], "steps");
+        assert_eq!(report["board"]["entries"][0]["status"], "open");
     }
 
     #[test]

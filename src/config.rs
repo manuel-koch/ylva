@@ -42,7 +42,8 @@ pub use favorite_models::{
 };
 pub use profile::{
     is_valid_profile_name, profile_config_source_path, AgentCompactionConfig, CompactionConfig,
-    ProfileConfig, ToolConfig, TuiConfig, DEFAULT_MAX_AGENT_MESSAGE_BYTES,
+    ProfileConfig, ToolConfig, TuiConfig, DEFAULT_BOARD_WAIT_SECONDS,
+    DEFAULT_MAX_AGENT_MESSAGE_BYTES, DEFAULT_MAX_BOARD_WAIT_SECONDS,
     DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS, MAX_PROFILE_NAME_LENGTH,
 };
 pub use provider::{
@@ -267,6 +268,16 @@ pub enum ConfigError {
         path: PathBuf,
         engine: String,
         detail: String,
+    },
+    #[error(
+        "profile config at {} has default_board_wait_seconds = {default_seconds} above \
+         max_board_wait_seconds = {max_seconds}",
+        display_path(path)
+    )]
+    InvalidBoardWaitSettings {
+        path: PathBuf,
+        default_seconds: u64,
+        max_seconds: u64,
     },
     #[error(
         "profile config at {} has invalid model preferences for provider connection \

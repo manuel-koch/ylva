@@ -275,6 +275,9 @@ input_history_limit = 50
 #max_subagent_reply_wait_seconds = 300
 # Largest agent-to-agent message in bytes (message_parent, steer_subagent).
 #max_agent_message_bytes = 16384
+# Default and longest board_wait timeout in seconds.
+#default_board_wait_seconds = 600
+#max_board_wait_seconds = 3600
 
 [provider_connections.ollama-local]
 provider = "ollama"
@@ -327,11 +330,13 @@ engine = "ollama/local"
 | `[compaction].timeout_sec` | number (optional) | Wall-clock seconds allowed for each summary request made by the selected compaction engine (default `60`; must be greater than `0`). This is separate from the active conversation engine's settings. |
 | `utility_engine` | string (optional) | Isolated engine used to generate session titles from the first user message and completed assistant reply. Only when unset do root-session titles in the TUI follow the engine the conversation currently runs on, including `/models` switches. Non-interactive runs and subagent titles use `default_engine` when unset. When set, it is a fixed engine that `/models` never changes. |
 | `default_model` | string (optional) | Model filled into every `[engines.*]` entry that names none of its own. |
-| `theme` | `dark` \| `light` | Colour theme for the whole TUI and CLI output, not only syntax highlighting: `dark` for dark terminal backgrounds (default), `light` for light ones. See [features — rendering](./features.md#tui-architecture). |
+| `theme` | `dark` \| `light` | Colour theme for the whole TUI and CLI output, not only syntax highlighting: `dark` for dark terminal backgrounds (default), `light` for light ones. See [styleguide](./styleguide.md#colors). |
 | `input_history_limit` | number | Maximum number of explicit messages from prior root sessions loaded into TUI input history. Defaults to `50`; `0` disables prior-session history. |
 | `max_concurrent_subagents` | integer or integer string | Profile-level cap on simultaneously running subagents across the delegation tree. Defaults to `4`; values `<= 0` mean unlimited. `--max-concurrent-subagents <N>` overrides this for one run. The cap limits subagent runs, not the root request. The [provider request concurrency cap](../CONTEXT.md#models-and-providers) separately allows 4 simultaneous requests per connection, shared by root, subagents, title generation and compaction; excess requests wait for a free permit. |
 | `max_subagent_reply_wait_seconds` | integer or integer string | Upper bound, in seconds, on how long a subagent's `message_parent` call may wait for the parent's answer; the call's own `wait_for_reply_seconds` is capped to it. Defaults to `300`; values `<= 0` are rejected at load. See [Inter-agent communication](./features.md#inter-agent-communication). |
 | `max_agent_message_bytes` | integer or integer string | Largest message, in bytes, that `message_parent` or `steer_subagent` accepts; longer messages are rejected with an error naming this setting. Defaults to `16384`; values `<= 0` are rejected at load. |
+| `default_board_wait_seconds` | integer or integer string | Timeout `board_wait` uses when the model gives none. Defaults to `600`; values `<= 0` are rejected at load, and the value must not exceed `max_board_wait_seconds`. See [`board_wait`](./features.md#board_write-board_read-and-board_wait). |
+| `max_board_wait_seconds` | integer or integer string | Longest `board_wait` timeout accepted; longer requests are capped to it. Defaults to `3600`; values `<= 0` are rejected at load. |
 | `[tui]` | table | TUI presentation settings — see [TUI configuration](#tui-configuration) below. |
 | `[provider_connections.<name>]` | table | A named provider connection. Its `provider` field selects the implementation kind (`copilot`, `edenai`, `mock`, `ollama` or `openrouter`; any other value fails at load); its endpoint and credentials belong to this connection. For `copilot`, `api_base_url` is ignored: the endpoint comes from the session-token exchange. |
 | `[engines.<name>]` | table | A named engine — see [Engine configuration](#engine-configuration) below. |
@@ -902,7 +907,7 @@ field table, defaults, and engine-reference requirements.
 |---|---|---|
 | `engine` | string (optional) | Override the engine for this agent type. When absent, the profile's `default_engine` is used. |
 | `description` | string (optional) | Model-facing summary of the tasks this agent type is suited for. The root agent receives it in the `spawn_subagent` tool description. |
-| `allowed_tools` | list of strings (optional) | Restrict which tool names this agent may invoke. This controls availability only; it never approves a call (see `--auto-approve-*` in [CLI options](./cli-options.md)) and does not gate `spawn_subagent`, which `can_spawn` registers. When set, it also gates `get_subagent_status`, `steer_subagent` and `message_parent`; when absent they follow `can_spawn` (the first two) and the subagent role (`message_parent`). When absent, the caller's flat default tool list applies (the CLI's or TUI's standard tool set, whichever is unset). When set, a distinct agent type — including one used only for spawned subagents — can be restricted to a genuinely different tool set than the root or any other agent type. |
+| `allowed_tools` | list of strings (optional) | Restrict which tool names this agent may invoke. This controls availability only; it never approves a call (see `--auto-approve-*` in [CLI options](./cli-options.md)) and does not gate `spawn_subagent`, which `can_spawn` registers. When set, it also gates `get_subagent_status`, `steer_subagent`, `message_parent`, `board_write`, `board_read` and `board_wait`; when absent they follow `can_spawn` (the first two) and the subagent role (`message_parent`). When absent, the caller's flat default tool list applies (the CLI's or TUI's standard tool set, whichever is unset). When set, a distinct agent type — including one used only for spawned subagents — can be restricted to a genuinely different tool set than the root or any other agent type. |
 | `allowed_skills` | list of strings (optional) | Restrict callable discovered skills. Omission permits all retained names; `[]` permits none; explicit values replace inherited lists. See [Agent Skills](#agent-skills). |
 | `timeout_secs` | number (optional) | Maximum wall-clock seconds before the agent is cancelled. Omitted means no timeout. |
 | `max_tool_iterations` | number (optional) | Cap on consecutive tool-use rounds one turn may spend, for this agent type's root and subagent loops alike. Defaults to the runtime limit of `50` when omitted, for any agent type; `0` is rejected at profile load because it would trip the guard on the very first tool-use round. |
@@ -1013,20 +1018,21 @@ separate named engines when the root and a subagent must remain independent.
 
 ### TUI configuration
 
-The optional `[tui]` table controls how tool bubbles are expanded in the TUI.
-Both settings default to today's behavior: bubbles arrive collapsed and only
-clicking toggles them.
+The optional `[tui]` table controls how tool and inter-agent message bubbles are
+expanded in the TUI. By default they arrive collapsed and clicking toggles them.
 
 ```toml
 [tui]
 auto_expand_tool = ["read", "write", "edit"]
 auto_expand_approval = true
+auto_expand_inter_agent_messages = false
 ```
 
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `auto_expand_tool` | array of strings | Exact, case-sensitive tool names whose bubbles are expanded when they arrive, in the root and in subagent conversations. Default: empty. A name matching no registered tool is a configuration warning (an error with `--strict-config`). `clarify` needs no entry: its question bubble arrives expanded. |
 | `auto_expand_approval` | boolean | Expand the bubble awaiting user approval while the approval is pending, and collapse it again once the approval resolves (approved, denied, killed or failed). A bubble expanded by `auto_expand_tool` or by hand stays expanded; toggling a bubble by hand during approval keeps the manual state. Default: `false`. |
+| `auto_expand_inter_agent_messages` | boolean | Show the Markdown body of messages to and from subagents when their bubbles arrive, and of sent messages on replay. Default: `false` (collapsed). Sending bubbles can also expand through `auto_expand_tool` or temporarily through `auto_expand_approval`. |
 
 The arrival rule also applies to calls rejected before execution, including
 argument-validation and sandbox denials. Their error remains visible while
@@ -1204,6 +1210,24 @@ bypass [validation when establishing trust](#workspace-trust). Ylva refuses
 to create the file inside the Ylva home. New files are mode `0600`.
 Add the file to `.gitignore` yourself if it should stay private.
 
+- A **one-time** approval covers only the pending call. Temporary grants are held in memory,
+  shared by the root and subagents until `/clear` or a session switch. Persistent grants are
+  saved to `grants.toml` and loaded on later starts; saving a trusted file requires `ylva trust`
+  before the next launch. A matching saved entry may be extended with the new tool instead of
+  appending a duplicate. The notice identifies which happened.
+- Grants cannot override a denial, invalid arguments, a disabled tool or mandatory interaction
+  such as `clarify`. Headless runs execute covered calls and deny the rest. A new grant also
+  releases other pending calls it covers, including in other conversations.
+- Persistent grants are saved before temporary grants are added, so a failed save adds no temporary
+  grants. A changed `grants.toml` causes a refusal rather than an overwrite. Reload accepts the new
+  file as the save base, retains the reviewed content, and keeps the grants found in the file
+  inactive in this run; it does not save anything or resolve the pending approval. The user may
+  retry or return to approve once.
+
+The sandbox is an approval policy, not enforced isolation or proof of read-only execution.
+Bash rules do not pin executables, restrict operand paths, or prevent secret reads or exfiltration;
+unconditional command approvals are user-owned opt-outs.
+
 ```toml
 [[grants]]
 tool = "bash"
@@ -1296,10 +1320,10 @@ launch directory when neither marker exists. Without a marker, workspace root
 and sandbox root are the same path. `dot_path` checks every component
 of the resolved absolute path, regardless of either boundary, including hidden
 ancestors of the launch directory. A
-candidate path is normalized against the sandbox root (collapsing `..` without
-touching the filesystem, resolving symlinked prefixes such as macOS's
-`/var` → `/private/var`) and either gets an explicit verdict or no rule
-applies, letting the calling tool fall back to its own default.
+candidate path is resolved against the sandbox root, following symlinks before applying `..`.
+For example, `link/..` is relative to the symlink's target, and macOS `/var` resolves to
+`/private/var`. A candidate either gets an explicit verdict or no rule applies, letting the
+calling tool fall back to its own default.
 
 For example, with a workspace marker at `project/.git` and no nearer marker,
 launching Ylva from `project/service/` still discovers configuration under
