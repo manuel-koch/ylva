@@ -7,7 +7,8 @@ A Rust-based terminal UI that implements an agent-harness.
 1. **Before investigating behavior:** skim
    - [README](./README.md) (project intro and quickstart)
    - [CONTEXT](./CONTEXT.md) (Ylva's ubiquitous language and domain terms)
-   - [features](./docs/features.md) (implemented feature reference)
+   - [features](./docs/features.md) (implemented feature overview)
+   - [tool reference](./docs/tool-reference.md) (model-facing tool contracts)
    - [logging](./docs/logging.md) (how to read diagnostics and trace tool approvals)
    - [implementation-notes](./docs/implementation-notes.md) (cross-module
      interactions, constraints/workarounds and design rationale only; no module

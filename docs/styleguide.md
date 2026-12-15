@@ -89,12 +89,67 @@ Rules:
   width, its bottom edge directly above the input, as tall as its text needs (plus border and
   one-cell padding) up to the shared cap of two thirds of the space above the input, with a
   scrollbar when it overflows.
-  Its header reads `Revision N · n/64 entries · b/65536 bytes`. Entries are listed in descending
-  revision order, the most recently updated first. Each entry shows
+  Its header reads `Revision N · n/<entry cap> entries · b/<byte cap> bytes`, using the current
+  board limits. Entries are listed in descending revision order, the most recently updated first.
+  Each entry shows
   `<key> · <status>[ (<claimant>)]`, a muted `<author> · r<revision> · <timestamp>` line and the
   entry text rendered as Markdown. An empty board shows `The board is empty.`. Dragging with the
   left button selects popup text like the Status popup (selection background `chat_selection_bg`);
   release copies a non-empty selection to the clipboard.
+
+## Conversation layout and rendering
+
+- The TUI has a scrollable conversation, a variable-height input capped at one third of the
+  terminal height, a `─` separator and a dynamic footer; there is no sidebar. The input looks like
+  a sent user message: a colored left border, no full frame or `Input` title, with word wrapping.
+- Tool approval displays a title and action-button row above the input, with the denial reason
+  entered below the buttons. Its regular footer remains below the input. A prompt waiting for a
+  typing pause is indicated in the footer as `⏳ N prompt(s) waiting (finish typing)`.
+- An empty conversation shows a centered Ylva wordmark, version and git commit on one line, and
+  profile on the next. A compaction divider reads `── compaction · N messages summarized ──`.
+- Assistant and user messages, clarify questions, context and answers render Markdown. Fenced
+  code is dim, syntax-highlighted when tagged, and does not reflow; tabs use four-column stops.
+  Nested lists are indented, and tables fit the bubble width, character-wrapping unbroken cells
+  when needed. Display widths respect wide Unicode. Unsupported links, images and HTML degrade
+  to plain text rather than dropping content.
+- Thinking uses a dim-blue bordered Markdown bubble before the reply and starts expanded. Its
+  title shows elapsed time while streaming and the final duration on completion. Interleaved
+  thinking, reply and tool calls remain separate bubbles in order.
+- A collapsed tool bubble shows its title, main argument and optional label, with duration
+  right-aligned; truncate the left side with `…` before the duration. An expanded bubble shows
+  the main argument, underlined `Arguments:` and `Result:` sections, call-specific sections,
+  and finally `Output:` or `Partial output:` when truncated. Expansion first displays
+  `Expanding…` on the title. TUI path labels use `~` for the home directory.
+
+## Model and session pickers
+
+- The `/models` list uses the space above the input. `Engines`, `Favorites` and `Models` are
+  non-selectable bold headings in `popup_heading_color`; favorites carry `⚑` without shifting
+  model-name alignment. Model names are bold; the active model's identity is bold green. The title
+  shows the row count, or `(visible/total)` when filtering hides rows.
+- When any visible model label does not fit on one line, all visible models use an elided identity
+  row and an indented detail row. Context counts use decimal `K`/`M`, rounded to one decimal
+  without a trailing `.0`; advertised image/file input uses `[I]`, `[F]` or `[IF]`. Unknown or
+  text-only modalities have no marker. The scrollable info area shows the full selected identity
+  and parameters, plus the compaction preview. Catalog-setting warnings and a compaction window
+  mismatch use warning color and explanatory text, not color alone.
+- The parameter popup shows labelled values and directional glyphs only where a value can move.
+  Named-engine rows include a `[ Reset ]` action, disabled when the draft matches its baseline.
+  The save page gives controls their rows first and uses the remaining scrollable info area (at
+  least three rows) for the file, table preview and re-trust guidance.
+- The session picker is titled `Sessions`. It shows local date and UTC offset before the sanitized
+  title, using `Untitled` for an empty title. Below the buttons, a muted detail area shows the full
+  session ID, turns, board and tool counts when space permits; wrapped tool counts are indented and
+  end in `…` if they do not fit. Resume and Clone use confirm styling; Delete uses discard styling.
+  Controls appear only in the TUI footer, while the popup shows status or errors as needed.
+
+## Agents popup
+
+- Show a modal tree, one row per agent, ordered root, running oldest first, queued, then finished
+  newest first (replayed runs last). Each row has the focus marker, viewed-agent marker, elided
+  label, status glyph, tool count and elapsed time; the last three are flush right, three spaces
+  apart. The root uses its title or `Root (main conversation)`; subagents use their label and short
+  run ID. Queued rows are not selectable. The glyph vocabulary is in [Glyphs](#glyphs).
 
 ## Status popup
 
@@ -296,6 +351,12 @@ Rules:
   right-aligned; hints) when the terminal is below 70 columns or the full readout does not fit
   beside the widest hints of the current state (the readout is shortened only after the switch); the
   choice does not depend on the current hints, so the height stays stable while typing.
+- The status row right-aligns the viewed conversation's engine and model, with explicit reasoning
+  effort when it fits. If the label is too wide, omit the provider first, then elide the beginning
+  of the model if needed. The root view also shows running and queued subagent counts, omitting
+  zero categories; the subagent view hides them.
+- Costs use two decimals, join currencies with ` + ` and show a nonzero amount below 0.01 as
+  `<0.01 USD`. No cost is shown before one is reported.
 - The footer readout reads `↑12.3K (66%) ↓2.4K · 0.12 USD · 64.2K (45%)` (tokens, cost, context
   usage). Parts without a reported value are omitted. As the width shrinks the cached
   percentage is dropped first, then the tokens, then the cost; the context usage stays. At least

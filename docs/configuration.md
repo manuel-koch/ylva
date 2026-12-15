@@ -330,7 +330,7 @@ engine = "ollama/local"
 | `[compaction].timeout_sec` | number (optional) | Wall-clock seconds allowed for each summary request made by the selected compaction engine (default `60`; must be greater than `0`). This is separate from the active conversation engine's settings. |
 | `utility_engine` | string (optional) | Isolated engine used to generate session titles from the first user message and completed assistant reply. Only when unset do root-session titles in the TUI follow the engine the conversation currently runs on, including `/models` switches. Non-interactive runs and subagent titles use `default_engine` when unset. When set, it is a fixed engine that `/models` never changes. |
 | `default_model` | string (optional) | Model filled into every `[engines.*]` entry that names none of its own. |
-| `theme` | `dark` \| `light` | Colour theme for the whole TUI and CLI output, not only syntax highlighting: `dark` for dark terminal backgrounds (default), `light` for light ones. See [features — rendering](./features.md#tui-architecture). |
+| `theme` | `dark` \| `light` | Colour theme for the whole TUI and CLI output, not only syntax highlighting: `dark` for dark terminal backgrounds (default), `light` for light ones. See [styleguide](./styleguide.md#colors). |
 | `input_history_limit` | number | Maximum number of explicit messages from prior root sessions loaded into TUI input history. Defaults to `50`; `0` disables prior-session history. |
 | `max_concurrent_subagents` | integer or integer string | Profile-level cap on simultaneously running subagents across the delegation tree. Defaults to `4`; values `<= 0` mean unlimited. `--max-concurrent-subagents <N>` overrides this for one run. The cap limits subagent runs, not the root request. The [provider request concurrency cap](../CONTEXT.md#models-and-providers) separately allows 4 simultaneous requests per connection, shared by root, subagents, title generation and compaction; excess requests wait for a free permit. |
 | `max_subagent_reply_wait_seconds` | integer or integer string | Upper bound, in seconds, on how long a subagent's `message_parent` call may wait for the parent's answer; the call's own `wait_for_reply_seconds` is capped to it. Defaults to `300`; values `<= 0` are rejected at load. See [Inter-agent communication](./features.md#inter-agent-communication). |
@@ -1210,6 +1210,24 @@ bypass [validation when establishing trust](#workspace-trust). Ylva refuses
 to create the file inside the Ylva home. New files are mode `0600`.
 Add the file to `.gitignore` yourself if it should stay private.
 
+- A **one-time** approval covers only the pending call. Temporary grants are held in memory,
+  shared by the root and subagents until `/clear` or a session switch. Persistent grants are
+  saved to `grants.toml` and loaded on later starts; saving a trusted file requires `ylva trust`
+  before the next launch. A matching saved entry may be extended with the new tool instead of
+  appending a duplicate. The notice identifies which happened.
+- Grants cannot override a denial, invalid arguments, a disabled tool or mandatory interaction
+  such as `clarify`. Headless runs execute covered calls and deny the rest. A new grant also
+  releases other pending calls it covers, including in other conversations.
+- Persistent grants are saved before temporary grants are added, so a failed save adds no temporary
+  grants. A changed `grants.toml` causes a refusal rather than an overwrite. Reload accepts the new
+  file as the save base, retains the reviewed content, and keeps the grants found in the file
+  inactive in this run; it does not save anything or resolve the pending approval. The user may
+  retry or return to approve once.
+
+The sandbox is an approval policy, not enforced isolation or proof of read-only execution.
+Bash rules do not pin executables, restrict operand paths, or prevent secret reads or exfiltration;
+unconditional command approvals are user-owned opt-outs.
+
 ```toml
 [[grants]]
 tool = "bash"
@@ -1302,10 +1320,10 @@ launch directory when neither marker exists. Without a marker, workspace root
 and sandbox root are the same path. `dot_path` checks every component
 of the resolved absolute path, regardless of either boundary, including hidden
 ancestors of the launch directory. A
-candidate path is normalized against the sandbox root (collapsing `..` without
-touching the filesystem, resolving symlinked prefixes such as macOS's
-`/var` → `/private/var`) and either gets an explicit verdict or no rule
-applies, letting the calling tool fall back to its own default.
+candidate path is resolved against the sandbox root, following symlinks before applying `..`.
+For example, `link/..` is relative to the symlink's target, and macOS `/var` resolves to
+`/private/var`. A candidate either gets an explicit verdict or no rule applies, letting the
+calling tool fall back to its own default.
 
 For example, with a workspace marker at `project/.git` and no nearer marker,
 launching Ylva from `project/service/` still discovers configuration under

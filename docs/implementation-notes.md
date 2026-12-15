@@ -278,7 +278,7 @@ owns ordinary timing; the subagent loop owns its separate completion timing,
 which is captured before UI drain and transcript work. The parent-stop timing
 boundary is sampled immediately before cancellation is signalled because the
 token does not expose its internal signal instant. See
-[features](./features.md#tools-to-be-used-by-models).
+[tool reference](./tool-reference.md#tools-to-be-used-by-models).
 
 - The per-response tool-call limit (`MAX_TOOL_CALLS_PER_RESPONSE`) rejects the
   *whole* response: the stream is cancelled, the partial batch discarded, a
@@ -343,7 +343,7 @@ because schemars 1.x keeps the source newlines in `description`.
 current directory to relative form. Both happen before sandbox approval,
 so approval checks see the path the tool will use. `startup::run` exports
 the resolved `YLVA_HOME`, so sentinel paths work in path tools and `bash`. See
-[features](./features.md#tools-to-be-used-by-models).
+[tool reference](./tool-reference.md#tools-to-be-used-by-models).
 
 Display does not re-resolve paths at render time. `read`/`write`/`edit`
 project the canonical path from the `ApprovedTarget` they captured at
@@ -456,7 +456,7 @@ is refused, not re-prompted.
 
 On Unix, `run_bash` kills the process group with `SIGKILL` on timeout or
 cancellation so grandchildren do not outlive the command. See
-[features](./features.md#tools-to-be-used-by-models).
+[tool reference](./tool-reference.md#tools-to-be-used-by-models).
 
 Memory-safety invariants for captured output:
 

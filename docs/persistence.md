@@ -490,10 +490,12 @@ resume archived sessions that need restoring. Plain sessions work everywhere.
 
 ## Clone contract
 
-The TUI `/session` picker offers Resume and Clone for other sessions, under the
-same storage rules. It lists archived and cloned root sessions, leaves out the
-active session and subagent transcripts, and shows the 32 most recently used.
-Dates show in local time with a UTC offset. Empty titles show as `Untitled`.
+The TUI `/session` picker offers Resume and Clone under the same storage rules.
+It lists archived and cloned root sessions, leaves out the active session and
+subagent transcripts, and shows the 32 most recently used. See
+[session picker behavior](features.md#session-picker), its
+[controls](keybindings.md#slash-command-overlay) and
+[presentation](styleguide.md#model-and-session-pickers).
 
 Before it switches, Ylva checks that the session is usable. That includes
 checking that the agent type last stored for it exists in your current profile.

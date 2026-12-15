@@ -171,11 +171,10 @@ conversation. The original draft returns after all approvals are resolved.
 
 During session preparation, rendering, help, interrupt, and quit remain
 available; prompt submission and `/models`, `/clear`, `/compact` are blocked.
-Session-picker keybinding hints appear only in the TUI footer. The
-*Resume* / *Clone* (green) and *Delete* (red) buttons fill when focused.
-Approval/clarify UI temporarily owns input over an open picker, then restores
-the picker. Cancelled preparation cannot publish late. A clone already created
-is kept and its ID is shown, including after terminal restoration on quit.
+Session-picker presentation is specified in the
+[styleguide](styleguide.md#model-and-session-pickers). Approval/clarify UI temporarily owns input
+over an open picker, then restores the picker. Cancelled preparation cannot publish late. A clone
+already created is kept and its ID is shown, including after terminal restoration on quit.
 
 Only a second press of the *same* key confirms a pending double-press action.
 Pressing the other key instead starts that key's own fresh confirm window
