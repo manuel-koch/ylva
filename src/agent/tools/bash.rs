@@ -229,6 +229,8 @@ fn build_description(timeout_secs: u64) -> String {
          may cause SIGPIPE. Include an optional short `label` (3–8 words) stating the \
          purpose of the command on every call to help the user understand it when \
          reviewing approval. \
+         The command is already run by `bash -c`: never wrap it in another shell \
+         (`bash -c '…'`, `sh -c '…'`); chain commands directly with `&&`, `;` or `|`. \
          Never use this tool to sleep, poll, or otherwise wait for a spawned \
          subagent to finish (e.g. `sleep`, `wait`, status-polling loops) — the harness \
          delivers each subagent's completion automatically once it is ready.",

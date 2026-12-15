@@ -63,6 +63,14 @@ fn bash_tool_description_contains_actual_timeout_and_output_cap() {
     );
 }
 #[test]
+fn bash_tool_description_discourages_nested_shells() {
+    let description = BashTool::default().description().to_string();
+    assert!(
+        description.contains("never wrap it in another shell"),
+        "{description}"
+    );
+}
+#[test]
 fn bash_tool_description_explains_exit_status_and_pipeline_caveats() {
     let tool = BashTool::default();
     let description = tool.description().to_lowercase();
