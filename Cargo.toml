@@ -61,7 +61,7 @@ httpdate = "1"
 flate2 = "1"
 libc = "0.2"
 serde_ignored = "0.1.14"
-serde-saphyr = "2"
+serde-saphyr = "3"
 toml_edit = "0.25.17"
 time = { version = "0.3", features = ["formatting", "macros", "parsing", "local-offset", "large-dates"] }
 tempfile = "3"
