@@ -731,6 +731,8 @@ pub(crate) struct CompactionRuntime {
     continuation_waiting: bool,
     summary_deadline: Option<tokio::time::Instant>,
     trigger: CompactionTrigger,
+    /// Board whose index is announced to the model after a compaction.
+    board: Option<crate::agent::blackboard::Blackboard>,
 }
 
 impl Drop for CompactionRuntime {
@@ -770,9 +772,20 @@ impl CompactionRuntime {
                 continuation_waiting: false,
                 summary_deadline: None,
                 trigger: CompactionTrigger::Automatic,
+                board: None,
             },
             outcome_rx,
         )
+    }
+
+    pub(crate) fn set_board(&mut self, board: crate::agent::blackboard::Blackboard) {
+        self.board = Some(board);
+    }
+
+    /// The board index notice to append after a compaction, if the board has
+    /// entries.
+    pub(crate) fn board_index_notice(&self) -> Option<String> {
+        self.board.as_ref()?.index_notice()
     }
 
     /// Whether this loop has a configured compaction engine.

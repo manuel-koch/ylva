@@ -95,6 +95,22 @@ rules = [{ pattern = "**", verdict = "auto_approved" }]
 }
 
 #[test]
+fn inter_agent_message_expansion_typo_gets_suggestion() {
+    let temporary = tempfile::tempdir().unwrap();
+    write_profile_config(
+        temporary.path(),
+        "typo",
+        "[tui]\nauto_expand_inter_agent_message = true\n",
+    );
+    let profile = load(temporary.path(), "typo").unwrap();
+    assert_eq!(profile.config_warnings.len(), 1);
+    assert_eq!(
+        profile.config_warnings[0].suggestion.as_deref(),
+        Some("auto_expand_inter_agent_messages")
+    );
+}
+
+#[test]
 fn removed_backend_timeout_fields_are_reported_as_unknown_keys() {
     let temporary = tempfile::tempdir().unwrap();
     write_profile_config(

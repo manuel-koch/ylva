@@ -1245,8 +1245,41 @@ motivating case.
   the tool queue (like `spawn_subagent`) because they need the manager.
 - Parent-to-child text arrives as `AgentCommand::ParentMessage`. While a reply wait is open
   (`ParentLink.pending_reply`) it completes the wait; otherwise it joins `pending_steers` as a
-  `ParentMessage` (a harness notice recorded with its own message kind so the session listing counts
-  it as active input), drained by the same safe-point injection as user steers. Wake-ups of an idle
-  parent bump `iterations` like every other re-prompt.
+  `PendingSteer::AgentMessage` (a harness notice recorded with `UserMessageKind::AgentMessage`,
+  which keeps the sender and raw text so resume rebuilds the bubble and the session listing counts a
+  parent's message as active input), drained by the same safe-point injection as user steers.
+  Wake-ups of an idle parent bump `iterations` like every other re-prompt.
+- The UI shows a received message when the model actually receives it, not on arrival:
+  `UiUpdate::AgentMessageQueued` stages it per run and `AgentMessagesCommitted` moves it to the
+  transcript tail at the injection safe point. Discarding `pending_steers` (stream error, tool-call
+  limit, cancel) also commits, so staged messages never linger. Only a reply to an open
+  `message_parent` wait, or an idle recipient without pending tools, shows immediately.
 - `PendingTool::execute` drops the tool future on cancel, so `message_parent` clears its
   open wait with a drop guard.
+
+## Shared blackboard
+
+- One `Blackboard` handle per root agent is created by the agent factory and cloned into every
+  spawn configuration, like `ParentLink`, so nesting depth does not matter and there is no global
+  registry. This is the one shared channel next to the per-link transport (see
+  [ADR 0010](./architecture-design-records/0010-shared-blackboard-per-agent-tree.md)).
+- Every rule (key format, caps, claim race, revision counter) is decided by one `apply` call under
+  the board mutex; tools only parse and render. A `watch` counter signals changes.
+- `board_wait` evaluates a pure wake predicate against the locked state, then awaits the signal,
+  its timeout, tool cancellation or the agent's `WaitInterrupt`. User, parent and child messages
+  interrupt a board wait while remaining queued for the next safe point. Run endings are written
+  into the board by `SubagentManager` at finish, failure and
+  cancellation with a board-wide sequence, so "ended during the wait" is a sequence comparison.
+- Writer and claimant end rules only see runs that already appear on a matching entry, so a
+  subagent that ends without ever writing the key is invisible to them. `until_run_ended` adds an
+  explicit run to the predicate; it is checked last, so board changes win.
+- A root claimant never counts as ended; only subagent runs have run endings. Deletions are kept
+  in a revision-stamped log because a deleted entry no longer exists for the wake predicate. The
+  board is closed by a drop guard when the root loop returns for any reason (and on Stop), so
+  waiting subagents are never stranded; the next idle root prompt reopens it.
+- `board_read` shares the parent's poll pacer with `get_subagent_status`; `board_wait` bypasses it.
+- Changes are persisted by a board subscriber, not by the tools; resume restores state and reopens
+  `in_progress` entries as the harness. Compaction never touches the board; the post-compaction
+  index notice (keys, statuses, revisions, no texts) is queued as a normal harness message, so the
+  default compaction prompt only asks the summary to keep the board keys the agent waits on,
+  claimed or delegated (with run ids) and the dependent next step.

@@ -169,6 +169,33 @@ pub enum StoreEvent {
     ModelProjection {
         projection: Box<crate::agent::compaction::ModelProjectionSnapshot>,
     },
+    /// An accepted blackboard write, carrying the full post-write entry so
+    /// replay is a fold without operation logic.
+    BoardWrite {
+        #[serde(default, alias = "v")]
+        version: u32,
+        timestamp: String,
+        /// The board-wide revision this write produced.
+        revision: u64,
+        key: String,
+        text: String,
+        /// `root`, `harness` or the writing run id.
+        author: String,
+        /// `open`, `in_progress`, `done` or `failed`.
+        status: String,
+        /// `root` or the claiming run id; set exactly while `in_progress`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claimant: Option<String>,
+    },
+    /// An accepted blackboard delete.
+    BoardDelete {
+        #[serde(default, alias = "v")]
+        version: u32,
+        timestamp: String,
+        revision: u64,
+        key: String,
+        author: String,
+    },
 }
 
 /// The effective, non-secret engine parameters recorded with every

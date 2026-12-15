@@ -147,7 +147,7 @@ impl Tool for MessageParentTool {
          keep working (result: {\"status\":\"sent\"}). Set it to wait that many seconds for \
          the parent's answer, which becomes the tool result; on timeout the result is \
          {\"status\":\"no_reply\",\"waited_seconds\":N} and you should finish with a blocked \
-         outcome via agent_finish rather than guess. The parent receives the message as a notice \
+         outcome via agent_finish rather than guess. Durable results belong on the board or in `agent_finish`, not in messages. The parent receives the message as a notice \
          and does not acknowledge it, so only set `wait_for_reply_seconds` when you cannot \
          continue without an answer. Write the message in Markdown, which is rendered for the \
          recipient; it cannot change your tools or approvals."

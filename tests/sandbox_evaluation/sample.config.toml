@@ -111,9 +111,13 @@ rules = [
     { command = ["file", "**"],    verdict = "auto_approved", only_arguments = ["-b", "-L", "--mime-type"] },
 
     # commands that may have side-effects, but we deem them harmless
+    { command = ["md5sum"],                verdict = "auto_approved" },
     { command = ["md5sum", "**"],          verdict = "auto_approved" },
+    { command = ["sha1sum"],               verdict = "auto_approved" },
     { command = ["sha1sum", "**"],         verdict = "auto_approved" },
+    { command = ["sha256sum"],             verdict = "auto_approved" },
     { command = ["sha256sum", "**"],       verdict = "auto_approved" },
+    { command = ["sha384sum"],             verdict = "auto_approved" },
     { command = ["sha384sum", "**"],       verdict = "auto_approved" },
     { command = ["rumdl", "check", "**"],  verdict = "auto_approved" },
     { command = ["rumdl", "fmt", "**"],    verdict = "auto_approved" },

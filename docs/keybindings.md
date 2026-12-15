@@ -95,6 +95,7 @@ conversation. The original draft returns after all approvals are resolved.
 | Left-click | Subagent-view header bubble | Toggle the header bubble expand/collapse state |
 | Left-drag | Chat or subagent-view header bubble | Select visible text; release copies a non-empty selection to the clipboard |
 | Left-click on tool bubble title / border | Any | Toggle tool bubble expand (`▼`) / collapse (`▶`); expansion shows `Expanding…` before body layout |
+| Left-click on inter-agent message bubble title / border | Any | Toggle message expand (`▼`) / collapse (`▶`) |
 | Double-click on a `spawn_subagent` tool bubble's title | Any | Drill in to the subagent's conversation view (manual navigation; does not auto-return; still works after the subagent has finished) |
 | `ctrl-x p` | Subagent drill-in view | Go back to the root conversation (does not cancel/interrupt the root agent's turn); restores the scroll position from before drilling in |
 | Left-click `← Back` | Subagent drill-in view | Same as `ctrl-x p` |
@@ -110,6 +111,15 @@ conversation. The original draft returns after all approvals are resolved.
 | Mouse wheel | Status popup open | Scroll the popup |
 | `esc` / left-click outside popup | Status popup open | Close popup |
 | Left-drag | Status popup open | Select popup text; release copies a non-empty selection to the clipboard |
+
+## Board popup
+
+| Key | Context | Action |
+|---|---|---|
+| `↑` / `↓`, `page-up` / `page-down`, `home` / `end` | Board popup open (`/board`) | Scroll the popup |
+| Mouse wheel | Board popup open | Scroll the popup |
+| `esc` / left-click outside popup | Board popup open | Close popup |
+| Left-drag | Board popup open | Select popup text; release copies a non-empty selection to the clipboard |
 
 ## Slash-command overlay
 

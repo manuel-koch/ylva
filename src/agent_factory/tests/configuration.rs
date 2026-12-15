@@ -379,6 +379,7 @@ fn per_agent_compaction_engine_and_timeout_are_applied_to_subagent_loops() {
     });
     let factory = AgentFactory::from_profile(&profile).expect("profile engines validate");
     let subagent_role = Role::Subagent(SubagentRoleConfig {
+        board: None,
         run_id: Uuid::new_v4(),
         call_id: Uuid::new_v4(),
         session_id: None,
@@ -615,6 +616,7 @@ fn profile_compaction_settings_apply_to_subagent_without_agent_override() {
         ),
     ]));
     let subagent_role = Role::Subagent(SubagentRoleConfig {
+        board: None,
         run_id: Uuid::new_v4(),
         call_id: Uuid::new_v4(),
         session_id: None,
@@ -836,6 +838,7 @@ fn create_returns_ok_for_subagent_role_with_known_engine() {
     let (finish_tx, _finish_rx) = mpsc::channel(1);
     let (subagent_ui_tx, _subagent_ui_rx) = mpsc::unbounded_channel();
     let subagent_role_config = SubagentRoleConfig {
+        board: None,
         run_id: uuid::Uuid::new_v4(),
         call_id: uuid::Uuid::new_v4(),
         session_id: None,

@@ -89,6 +89,17 @@ impl RunState {
                     self.apply_pending_model_changes().await;
                 }
                 let injected = inject_pending_steers(&mut self.pending_steers, &mut self.context);
+                if let Some(interrupt) = &self.wait_interrupt {
+                    interrupt.clear();
+                }
+                if injected.harness_notice {
+                    let _ = self
+                        .ui_tx
+                        .send(UiUpdate::AgentMessagesCommitted {
+                            run_id: self.own_run_id,
+                        })
+                        .await;
+                }
                 if injected.any() {
                     self.pending_subagent_finish_reprompt = false;
                     if injected.user_steer {
@@ -202,7 +213,10 @@ impl RunState {
                 }
             }
             AgentEvent::StreamError(error) => {
-                self.pending_steers.clear();
+                self.discard_pending_steers().await;
+                if let Some(interrupt) = &self.wait_interrupt {
+                    interrupt.clear();
+                }
                 self.current_cancel = None;
                 self.mode = AgentMode::Idle;
                 if self.is_subagent {
@@ -236,7 +250,10 @@ impl RunState {
             }
             AgentEvent::ToolCallLimitExceeded { limit } => {
                 self.current_cancel = None;
-                self.pending_steers.clear();
+                self.discard_pending_steers().await;
+                if let Some(interrupt) = &self.wait_interrupt {
+                    interrupt.clear();
+                }
                 let notice = format!(
                                         "The previous assistant response exceeded the limit of {limit} tool calls. None of those calls were executed. Continue the task using no more than {limit} tool calls in one response."
                                     );

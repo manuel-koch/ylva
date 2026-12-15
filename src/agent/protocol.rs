@@ -416,6 +416,16 @@ pub enum UiUpdate {
         active: bool,
     },
     AppendText(String),
+    /// An accepted blackboard write or delete. `text` is the full entry text
+    /// as raw markdown (bounded by the entry byte cap), empty for a delete.
+    BoardChange {
+        author: crate::agent::blackboard::BoardAuthor,
+        key: String,
+        revision: u64,
+        status: crate::agent::blackboard::BoardStatus,
+        deleted: bool,
+        text: String,
+    },
     StreamStarted,
     StreamDone,
     StreamCancelled,
@@ -447,6 +457,20 @@ pub enum UiUpdate {
         from: String,
         subject: String,
         text: String,
+    },
+    /// Like [`Self::AgentMessage`], but the message waits for the recipient's next
+    /// safe point before the model sees it. The TUI shows it as queued below the
+    /// in-flight content until [`Self::AgentMessagesCommitted`].
+    AgentMessageQueued {
+        run_id: Option<Uuid>,
+        from: String,
+        subject: String,
+        text: String,
+    },
+    /// The queued agent messages of `run_id` (`None` is the root) reached the model
+    /// (or the round was abandoned): they join the transcript at its current tail.
+    AgentMessagesCommitted {
+        run_id: Option<Uuid>,
     },
     /// The latest response was cut off by the output-token limit. Sent after
     /// the response's own updates; the TUI renders it as a red trailer below
@@ -684,6 +708,9 @@ pub struct StatusSnapshot {
     /// Derived from a finished subagent transcript: its system prompt and tool
     /// schemas are not recorded; older transcripts also lack allowed tools.
     pub finished_subagent: bool,
+    /// Board entries (key, status), newest revision first. The TUI fills it
+    /// from the live board when it opens the popup; `None` without a board.
+    pub board_entries: Option<Vec<(String, crate::agent::blackboard::BoardStatus)>>,
 }
 
 /// Identifies which request/model-view representation a token estimate covers.

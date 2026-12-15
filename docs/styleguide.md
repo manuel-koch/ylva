@@ -56,14 +56,82 @@ Rules:
 
 - A message from another agent is a bubble with a left border in `notice_color`. Its title is a
   bold `Message from parent:` or `Message from subagent:` in `notice_color`, followed by the bold
-  white `<label> (<short run id>)` (no subject for the parent). The body is rendered as Markdown.
+  white `<label> (<short run id>)` (no subject for the parent). The body is rendered as Markdown,
+  indented two columns past the title like an expanded tool bubble's body.
+- A received message the model has not seen yet is shown as a single dimmed, collapsed line
+  `▶ Message from <sender>: <label> · queued` below the conversation content. At injection time it
+  becomes the regular bubble at the transcript tail.
 - The sending `steer_subagent` / `message_parent` bubble uses the same layout in
   `tool_bubble_border_color`: `Message to subagent: <label> (<short run id>)` or
-  `Message to parent: waiting up to Ns for a reply`, the duration right-aligned, always expanded,
-  without the generic tool chrome.
+  `Message to parent: waiting up to Ns for a reply`, without the generic tool chrome and without a
+  duration marker (the call only hands the message over, so its run time says nothing about when the
+  recipient handles it).
+- Sent and received inter-agent messages start collapsed (`▶`) by default; so do sent messages on
+  replay. Clicking the title or left border toggles them. Expanded (`▼`), they show the Markdown
+  body. Sending failures, denials and no-reply outcomes remain visible when collapsed.
+  `[tui] auto_expand_inter_agent_messages = true` starts messages expanded instead.
 - The `<label> (<short run id>)` form (label plus the first eight characters of the run id) is also
   the title argument of `steer_subagent` / `get_subagent_status`; an id that is not a tracked
   subagent stays the raw UUID.
+- A board change by a subagent or the harness is a regular tool bubble in the root transcript, one
+  per change; a root-authored change gets none, since its `board_write` tool bubble already shows
+  it. The expanded `board_write` tool bubble lists multiline arguments such as `text` only as body
+  sections, not again under `Arguments:`; that `text` section renders as markdown (soft breaks
+  join). The `board_write` title shows `<key> · <status>` for a non-open status or `· deleted` (no
+  revision, which is only known from the result), built like the Board Update title. The board
+  update bubble follows the tool-bubble styling, focus and expand/collapse (keys and mouse).
+  Collapsed it is only the title row, e.g.
+  `▶ Board Update (subagent a9bd70d7) result.count_docs r2 · done`; the author is `harness` or
+  `subagent <short run id>`, a deletion adds `· deleted` and a non-open status `· <status>`.
+  Expanded (`▼`) it also shows the full entry text as markdown and the `status` pair. It starts
+  collapsed, also when replayed.
+- The `/board` popup is modal and uses the Agents popup's rect: the input box's left edge and
+  width, its bottom edge directly above the input, as tall as its text needs (plus border and
+  one-cell padding) up to the shared cap of two thirds of the space above the input, with a
+  scrollbar when it overflows.
+  Its header reads `Revision N · n/64 entries · b/65536 bytes`. Entries are listed in descending
+  revision order, the most recently updated first. Each entry shows
+  `<key> · <status>[ (<claimant>)]`, a muted `<author> · r<revision> · <timestamp>` line and the
+  entry text rendered as Markdown. An empty board shows `The board is empty.`. Dragging with the
+  left button selects popup text like the Status popup (selection background `chat_selection_bg`);
+  release copies a non-empty selection to the clipboard.
+
+## Status popup
+
+`/status` (`ctrl-x s`) opens a modal popup for the viewed agent; keys are in
+[keybindings](./keybindings.md#status-popup), the content in [features](./features.md).
+
+- Frame: a full single-line border in `popup_border_color`, titled ` Status `, with one cell of
+  padding. Its width is the terminal width minus three columns on each side, centered; it takes
+  the conversation list's full height (80% of the terminal, at least 8 rows, before the list is
+  laid out). Nothing is drawn below 30 columns or 8 rows. The footer hints are `↑/↓ scroll` and
+  `esc close`.
+- Sections: `Current setup`, `History` and `Context usage (…)` are bold headings in
+  `popup_heading_color`, separated by one blank row.
+- Setup rows are `label value` pairs: the label muted and padded to 16 columns, the value in
+  `content_color`. Rows, in order: `Agent type`, `Engine` (only when set), `Provider`, `Model`,
+  `Reasoning`, `Temperature` and `Max output` (each only when set), `Context window`, then
+  `Tools (n)` and `Board (n)`.
+- `Tools (n)` and `Board (n)` list their items comma-separated and word-wrapped at item
+  boundaries; continuation rows leave the label blank so the values stay in one column. When
+  either heading is wider than 15 characters, both labels widen to fit it. An empty list shows a
+  `none` value. Tools are sorted by call count, then name, with the count in parentheses once
+  used. Board entries read `<key> (<status>)` in descending revision order like the `/board`
+  popup; the row is absent without a board.
+- `History` rows are `YYYY-MM-DD HH:MMZ  <event>` text lines in `content_color`; wrapped rows
+  hang under the event text. An `Average reduction` pair follows when there are two or more
+  compactions.
+- Context usage shows two bars of `█` segments, one per origin in the status segment palette and
+  the free share as a dim `░` tail, each under a muted caption (`Relative to avail context size`,
+  `Relative to used context size`). The table below has a bold header and one row per origin: a
+  `■` marker in the segment color, the muted right-aligned `% window`, `% used` and `Tokens`
+  columns; `% window` is dropped below 48 content columns. The free row shows `-` as used share.
+  A finished subagent adds a muted note that its system prompt and tool schemas were not
+  recorded.
+- Overflowing content scrolls with the scrollbar from [Scroll indicators](#scroll-indicators),
+  separated from the text by one blank column.
+- Left-drag selects text with `chat_selection_bg`; release copies a non-empty selection to the
+  clipboard, as in [Toasts, footer and selection](#toasts-footer-and-selection).
 
 ## Glyphs
 
@@ -258,6 +326,8 @@ Rules:
 
 The CLI follows the TUI's vocabulary and problem style:
 
+- A board change is one line: `[board] <author> <key> r<revision>[ <status>][: <excerpt>]`, or
+  `[board] <author> <key> r<revision> deleted`; the excerpt is the entry text on a single line.
 - Use the same words for the same concepts (grant scopes, engine, profile).
 - A problem states what is wrong and what to do, in one sentence.
 - Never rely on color alone, and keep output readable when piped.

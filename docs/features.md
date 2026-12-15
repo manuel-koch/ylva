@@ -967,6 +967,56 @@ its content exceeds the available height. Use the Answer button to submit; see
 banner above the footer. This tool is not registered in headless CLI mode, so it
 never appears in the headless `tools` array.
 
+### `board_write`, `board_read` and `board_wait`
+
+Agents of one run (root and subagents) share a board of Markdown notes keyed by name. It is
+volatile working memory with at most 64 entries, 128 KiB of text in total and 8 KiB per entry;
+keys match the documented key format. It is persisted as `board_write` /
+`board_delete` events in the root transcript and restored on resume; entries still `in_progress`
+are reopened after resume with a notice.
+
+- `board_write` takes `key`, `text` and `mode` (`set` default, `append`, `set_if_absent`, `delete`).
+  `append` joins the new text to non-empty existing text with a blank line (no extra newlines if
+  the entry already ends with one), so Markdown paragraphs stay separate.
+  `set_if_absent` is the atomic key claim: the loser is told the holder. Setting `status` to
+  `in_progress` on an open entry claims it; any agent, the root agent included, can claim, and a
+  held claim is refused naming the claimant. Refusals (invalid key, byte limit, entry cap, total
+  cap, key already held) are tool errors.
+- `board_read` takes `key`, `prefix` or `since_revision`; without them it returns every entry as
+  `{revision, entries}`. Repeated unchanged reads are paced. Prefer key or prefix reads for large
+  boards because results are subject to the model's available tool-result budget. In the
+  TUI/CLI the three tools hide the JSON result: entry text (read, and the entries a wait woke
+  with) shows as Markdown sections labelled with the key, and the result pairs show `revision`
+  (plus `outcome` for a wait). The model still receives the JSON.
+- All three are auto-approved and part of the default tool lists, subject to `allowed_tools`.
+- `board_wait` blocks until the board changes instead of polling. It takes exactly one of `key`,
+  `prefix` or `keys` (up to 64 keys), optional `until_final` (wake only when the entry is `done` or
+  `failed`), optional `since_revision` and optional `timeout_seconds` (default
+  `default_board_wait_seconds`, capped at `max_board_wait_seconds`, see
+  [configuration](configuration.md)) and optional `until_run_ended` (a subagent `run_id`; the wait
+  also ends when that run has ended for any reason, even before the call, so a subagent that
+  finishes without writing the awaited key does not leave the waiter idle until the timeout).
+  Without a cursor, `until_final` also returns entries that were already final; an ordinary wait
+  starts at the current revision. To avoid a gap between a read and a wait, pass the read's
+  `revision` as `since_revision`. Use each returned revision as the next cursor when following
+  several subagents under a shared prefix or listed keys. Wake rules apply per listed key. A result
+  can contain changed entries and deleted keys; handle both before advancing the cursor. The cursor
+  tracks board revisions, not prior writer-end events. The result's `outcome` is `revision`,
+  `deleted` (a waited key was deleted), `writer_ended`, `claimant_ended`, `watched_run_ended` (the
+  `until_run_ended` run ended and no board change matched), `message_received`, `root_cancelled`
+  (the board closes when the root agent is stopped or its loop ends; a new prompt reopens it) or
+  `timeout`. A message for the waiting agent ends the wait without stopping other agents. Waits are
+  not paced.
+- After a compaction is applied, a non-empty board is announced once to the agent as a harness
+  notice listing key, status and revision of each entry (no text); `board_read` fetches the
+  entries, which compaction never changes.
+- Changes by subagents and the harness show as collapsed `Board Update` tool bubbles in the TUI,
+  expandable to the full markdown text (the root's own writes are already visible as their
+  `board_write` tool bubble, whose expanded form shows `text` once, as markdown, and whose title
+  carries the status like the Board Update title), as `[board]` lines in the CLI, in the run report
+  and as a `## Board` section in the Markdown export; `/board` slash-command opens the popup, where
+  mouse-dragging selects text and copies it to the clipboard on release.
+
 ### `spawn_subagent`
 
 Delegate a self-contained `task` (plus a required `label`
@@ -1092,13 +1142,17 @@ cover it; each message travels in-process and never cancels running work.
   state (`queued`, `running`, `waiting_for_reply`, `finished`, `failed`,
   `cancelled`), turn and tool-call counts, runtime in seconds and last activity.
   Pass `run_id` for one subagent. It is approved like `spawn_subagent`. A parent's first
-  schema-valid, approved call runs immediately; subsequent approved calls are paced at least
-  five seconds apart. Targeted and list calls share this interval, including calls with a
-  malformed or unknown ID and calls returning an empty list. Denied and schema-invalid calls
-  do not consume the interval. When necessary, a call waits asynchronously and takes a
-  fresh snapshot after the delay; the wait is cancellable and subagent completion remains
-  responsive. Stopping cancels a pending call without resetting the interval; clearing the
-  conversation resets it. Pacing reduces polling rather than eliminating it; completion
+  schema-valid, approved call runs immediately. Later approved calls of the parent share one
+  poll pacer with `board_read`: the delay before the next call grows 5, 10, 20, 40, then 60
+  seconds per call that returned nothing new, and restarts at 5 seconds after a call whose
+  result differs from the previous one of its kind. A status snapshot is compared without
+  elapsed runtime; a board read is compared by selector and board revision. Targeted and list
+  calls share the pacer, including calls with a malformed or unknown ID and calls returning an
+  empty list. `board_wait` is not paced. Denied and schema-invalid calls do not consume the
+  interval. When necessary, a call waits asynchronously and reads fresh data after the
+  delay; the wait is cancellable and subagent completion remains responsive. Stopping
+  cancels a pending call without resetting the ladder; clearing the conversation resets it.
+  Pacing reduces polling rather than eliminating it; completion
   notices still arrive automatically.
 - `steer_subagent` (parent): sends `message` to the running direct subagent `run_id`. The
   subagent receives it at its next safe point, as a labelled notice after the
@@ -1120,13 +1174,20 @@ counts against `max_tool_iterations`, so two agents cannot message each other fo
 is busy the notice is queued. Messages longer than `max_agent_message_bytes` are rejected. The
 sending tool shows the same layout in the tool border color (`Message to parent:` plus
 `waiting up to Ns for a reply` when it waits, or `Message to subagent: <label> (<short run id>)`;
-the full Markdown message below, always expanded; a failure or the no-reply outcome follows, a reply
-is not repeated because it arrives as the recipient notice); the recipient shows the message as a
-bubble with the notice-colored left border: a bold title (`Message from parent:` in the subagent's
-conversation, `Message from subagent: <label> (<short run id>)` in the parent's) above the Markdown
-body; the tool descriptions ask the model to write messages in Markdown. Messages persist as the
-notices and tool results already in the transcript. `allowed_tools` can remove the three tools from
-an agent.
+the full Markdown message below when expanded; a failure or the no-reply outcome remains visible
+when collapsed, and a reply is not repeated because it arrives as the recipient notice); the
+recipient shows the message as a bubble with the notice-colored left border: a bold title
+(`Message from parent:` in the subagent's conversation,
+`Message from subagent: <label> (<short run id>)` in the parent's) above the Markdown body. A
+message that the recipient has not yet processed (it is busy with a model request or tools) first
+shows as a dimmed `· queued` line and becomes the bubble when it is delivered to the model, so the
+transcript order matches what the model saw. Click the title or left border to expand (`▼`) or
+collapse (`▶`) either kind of message bubble. They start collapsed by default, including sent and
+received bubbles on replay; set `[tui] auto_expand_inter_agent_messages` to `true` to start them
+expanded. Sending bubbles also follow `auto_expand_tool` and `auto_expand_approval`. The tool
+descriptions ask the model to write messages in Markdown. Messages persist as hidden transcript
+messages that record the sender and raw text, and as tool results, so a resumed session shows the
+same bubbles. `allowed_tools` can remove the three tools from an agent.
 
 ### Drill-in TUI conversation view
 
@@ -1713,7 +1774,8 @@ model and parameters and switches; `esc` returns to the model list and discards 
 | `/clear` (alias `/reset`) | Drops the conversation and continues in a brand-new session file; earlier prompts stay recallable with `↑`. | Transient |
 | `/session` | Opens the recent-session picker in either conversation view. Focus Resume, Clone, or Delete, then activate it on a root session. | Transient; activation and subsequent work use the selected persisted identity |
 | `/agents` | Opens the Agents popup (same as `ctrl-x a`); available while busy and in either conversation view. | Transient |
-| `/status` | Opens a modal Status popup (also `ctrl-x s`, from any focus) for the viewed agent (root or drilled-in subagent): a "Current setup" section (agent type, engine, provider connection, model with configured parameters, and allowed tools. The Tools label shows the total number of tool calls requested by the viewed agent across its whole transcript, including calls that are denied, fail, are skipped or are not currently allowed; it does not include calls made by delegated agents. Allowed tools are sorted by call count, then name, each used tool followed by its requested call count in parentheses; calls to tools that are not allowed contribute to the total but are not listed), and estimated context usage as percentages of the effective context window (the title shows the used and free share of the window; two stacked bars, one relative to the window and one relative to the used context, plus a titled table by origin with `% window`, `% used` and `Tokens` columns (the `% window` column is dropped first on narrow terminals) and the free remainder). A History section lists model changes (with the parameters that changed) and compactions (estimated tokens before, after and reduction) in order as text lines with their UTC date and time, plus the average reduction. A finished subagent can be inspected too: its live completion outcome is retained, and after resume it is rebuilt from the persisted transcript (see [Run outcome](../CONTEXT.md#run-outcome)) (without system prompt and tool schemas, which are not recorded; allowed tools come from the subagent transcript header, so transcripts written before that was recorded list none). Left-drag selects text; releasing copies it to the clipboard. Available while busy. Context groups: system prompt (soul layer, trusted instruction files by sentinel source, persona, skills), tool schemas, compaction summary, user messages, assistant messages, tool calls and results. Token figures are advisory estimates. The popup is the terminal width minus six columns wide and uses the full height of the conversation list and scrolls with a scrollbar, separated from the text by one column, when the content overflows. | Transient |
+| `/board` | Opens a modal, scrollable popup listing the shared board (revision, entry and byte usage against the 64-entry / 128 KiB caps, and each entry's key, status, claimant, author, revision and Markdown text). Available while busy; `esc` closes it. | Transient |
+| `/status` | Opens a modal Status popup (also `ctrl-x s`, from any focus) for the viewed agent (root or drilled-in subagent): a "Current setup" section (agent type, engine, provider connection, model with configured parameters, and allowed tools. The Tools label shows the total number of tool calls requested by the viewed agent across its whole transcript, including calls that are denied, fail, are skipped or are not currently allowed; it does not include calls made by delegated agents. Allowed tools are sorted by call count, then name, each used tool followed by its requested call count in parentheses; calls to tools that are not allowed contribute to the total but are not listed; a Board line follows the Tools line as `Board (n)` with every board entry as `key (status)`, newest revision first like the `/board` popup, wrapped like Tools, `none` for an empty board and absent without a board), and estimated context usage as percentages of the effective context window (the title shows the used and free share of the window; two stacked bars, one relative to the window and one relative to the used context, plus a titled table by origin with `% window`, `% used` and `Tokens` columns (the `% window` column is dropped first on narrow terminals) and the free remainder). A History section lists model changes (with the parameters that changed) and compactions (estimated tokens before, after and reduction) in order as text lines with their UTC date and time, plus the average reduction. A finished subagent can be inspected too: its live completion outcome is retained, and after resume it is rebuilt from the persisted transcript (see [Run outcome](../CONTEXT.md#run-outcome)) (without system prompt and tool schemas, which are not recorded; allowed tools come from the subagent transcript header, so transcripts written before that was recorded list none). Left-drag selects text; releasing copies it to the clipboard. Available while busy. Context groups: system prompt (soul layer, trusted instruction files by sentinel source, persona, skills), tool schemas, compaction summary, user messages, assistant messages, tool calls and results. Token figures are advisory estimates. The popup is the terminal width minus six columns wide and uses the full height of the conversation list and scrolls with a scrollbar, separated from the text by one column, when the content overflows. | Transient |
 | `/compact` | Requests a useful completed-prefix summary in the root conversation, regardless of automatic thresholds. | Transient outcomes; an applied summary is persisted |
 
 `/session` and `/compact` are TUI-only; they do not change headless CLI parsing
@@ -1727,12 +1789,13 @@ activity comes first, with descending UUID as the tie-breaker. Rows show local d
 offset before the sanitized title; empty titles display `Untitled`. Below the buttons, a muted
 footer describes the highlighted session when the list is loaded and the terminal is tall enough:
 `Session:` (full UUID), `Turns:` (typed user messages of the root session, without hidden harness
-notices) and `Tools (total):` call counts per tool, most used first (`Tools: none` without calls).
-Tool calls of the root session and all its subagents are counted. The tools line wraps between
-entries with indented follow-up lines and, when the dialog has no room for all of them, ends with
-`…`. Dragging over the list rows or the footer text selects it and copies it to the clipboard on
-release. Browsing is allowed while busy, but activation requires root work, queued steers,
-queued/running subagents, and running/pending compaction to be quiescent.
+notices), `Board:` (`<n> entries, <m> unfinished` — open or in progress — or `none`) and
+`Tools (total):` call counts per tool, most used first (`Tools: none` without calls). Tool calls of
+the root session and all its subagents are counted. The tools line wraps between entries with
+indented follow-up lines and, when the dialog has no room for all of them, ends with `…`. Dragging
+over the list rows or the footer text selects it and copies it to the clipboard on release. Browsing
+is allowed while busy, but activation requires root work, queued steers, queued/running subagents,
+and running/pending compaction to be quiescent.
 
 The popup title is `Sessions`; the *Resume* and *Clone* buttons are green (`[ ✓ Resume ]`,
 `[ ✓ Clone ]`) and the *Delete* button is red (`[ ✗ Delete ]`); see the

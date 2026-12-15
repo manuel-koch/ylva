@@ -121,6 +121,7 @@ fn root_subagent_and_storeless_factory_copies_keep_independent_catalogs() {
                 &profile,
                 "specialist",
                 Role::Subagent(SubagentRoleConfig {
+                    board: None,
                     run_id: Uuid::new_v4(),
                     call_id: Uuid::new_v4(),
                     session_id: None,

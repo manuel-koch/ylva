@@ -42,6 +42,7 @@ pub(super) fn route_keyboard(
         Focus::HelpPopup => keyboard_help(state, event),
         Focus::AgentsPopup => keyboard_agents_popup(state, event),
         Focus::StatusPopup => keyboard_status_popup(state, event),
+        Focus::BoardPopup => keyboard_board_popup(state, event),
         Focus::ToolApproval { .. } if state.visible_grant_dialog().is_some() => {
             keyboard_grant_dialog(state, event)
         }
@@ -139,6 +140,36 @@ fn keyboard_status_popup(state: &mut AppState, event: InputEvent) -> Vec<Effect>
                 KeyCode::PageDown => state.status_popup_scroll(page),
                 KeyCode::Home => state.status_popup_scroll(isize::MIN),
                 KeyCode::End => state.status_popup_scroll(isize::MAX),
+                _ => {}
+            }
+            vec![]
+        }
+        _ => vec![],
+    }
+}
+
+fn keyboard_board_popup(state: &mut AppState, event: InputEvent) -> Vec<Effect> {
+    match event {
+        InputEvent::Escape => {
+            state.close_board_popup();
+            vec![]
+        }
+        InputEvent::StopSignal => handle_stop_signal(state),
+        InputEvent::CtrlC => handle_ctrl_c_generic(state, true),
+        InputEvent::KeyInput(key_event) => {
+            let page = state
+                .layout
+                .board_popup
+                .visible_rows
+                .saturating_sub(1)
+                .max(1) as isize;
+            match key_event.code {
+                KeyCode::Up => state.board_popup_scroll(-1),
+                KeyCode::Down => state.board_popup_scroll(1),
+                KeyCode::PageUp => state.board_popup_scroll(-page),
+                KeyCode::PageDown => state.board_popup_scroll(page),
+                KeyCode::Home => state.board_popup_scroll(isize::MIN),
+                KeyCode::End => state.board_popup_scroll(isize::MAX),
                 _ => {}
             }
             vec![]
@@ -720,6 +751,10 @@ fn slash_command_effects(state: &mut AppState, invocation: SlashCommandInvocatio
             vec![Effect::ClearTextarea]
         }
         SlashCommand::Compact => vec![Effect::ClearTextarea, Effect::Compact],
+        SlashCommand::Board => {
+            state.open_board_popup();
+            vec![Effect::ClearTextarea]
+        }
         SlashCommand::Status => vec![
             Effect::ClearTextarea,
             Effect::ShowStatus {
@@ -991,6 +1026,7 @@ fn handle_key_main(
                         | SlashCommand::Compact
                         | SlashCommand::Agents
                         | SlashCommand::Status
+                        | SlashCommand::Board
                 ) {
                     state.slash_overlay = SlashOverlay::Hidden;
                     return slash_command_effects(state, invocation);

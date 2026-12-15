@@ -26,6 +26,8 @@ use tokio::sync::mpsc;
 /// Returns `None` for tool updates handled directly by the Driver.
 pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent> {
     match update {
+        // Board change notifications are not rendered yet.
+        UiUpdate::BoardChange { .. } => None,
         UiUpdate::StreamStarted => Some(DomainEvent::StreamStarted),
         UiUpdate::AppendText(text) => Some(DomainEvent::StreamChunk(text.clone())),
         UiUpdate::AppendThinking(text) => Some(DomainEvent::StreamThinkingChunk(text.clone())),
@@ -197,6 +199,8 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
         | UiUpdate::ToolAutoDenied { .. }
         | UiUpdate::Notice { .. }
         | UiUpdate::AgentMessage { .. }
+        | UiUpdate::AgentMessageQueued { .. }
+        | UiUpdate::AgentMessagesCommitted { .. }
         | UiUpdate::GrantPreview { .. }
         | UiUpdate::GrantFailed { .. }
         | UiUpdate::OutputTruncated { .. } => None,
@@ -329,6 +333,45 @@ pub(super) async fn process_one_update(
         state.push_agent_message_to(*run_id, from.clone(), subject.clone(), text.clone());
         return ActionOutcome::Continue;
     }
+    if let UiUpdate::AgentMessageQueued {
+        run_id,
+        from,
+        subject,
+        text,
+    } = update
+    {
+        state.queue_agent_message_to(*run_id, from.clone(), subject.clone(), text.clone());
+        return ActionOutcome::Continue;
+    }
+    if let UiUpdate::AgentMessagesCommitted { run_id } = update {
+        state.commit_queued_agent_messages(*run_id);
+        return ActionOutcome::Continue;
+    }
+    if let UiUpdate::BoardChange {
+        author,
+        key,
+        revision,
+        status,
+        deleted,
+        text,
+    } = update
+    {
+        // The root's own tool bubble already shows its change.
+        if *author == crate::agent::blackboard::BoardAuthor::Root {
+            return ActionOutcome::Continue;
+        }
+        state.push_board_change(
+            crate::agent::blackboard::author_label(*author),
+            crate::tui_reducer_state::BoardChangeNote {
+                key: key.clone(),
+                revision: *revision,
+                status: *status,
+                deleted: *deleted,
+                text: text.clone(),
+            },
+        );
+        return ActionOutcome::Continue;
+    }
     if let UiUpdate::Notice { text, run_id } = update {
         state.push_notice_to(*run_id, text.clone());
         return ActionOutcome::Continue;
@@ -402,6 +445,7 @@ pub(super) fn app_state_to_tui_state(app: AppState) -> TuiState {
     let has_subagents = !app.subagent_conversations.is_empty();
     let agents_popup = crate::render::agents_popup_render_state(&app);
     let status_popup = crate::render::status_popup_render_state(&app);
+    let board_popup = crate::render::board_popup_render_state(&app);
     let grant_dialog = app.visible_grant_dialog().cloned();
     let grant_dialog_layout = app.layout.grant_dialog;
     TuiState {
@@ -453,6 +497,7 @@ pub(super) fn app_state_to_tui_state(app: AppState) -> TuiState {
         },
         agents_popup,
         status_popup,
+        board_popup,
         clarify_banner_state: crate::tui_render_state::ClarifyBannerState {
             pending_clarify,
             clarify_scroll_offset: app.clarify_banner_state.clarify_scroll_offset,

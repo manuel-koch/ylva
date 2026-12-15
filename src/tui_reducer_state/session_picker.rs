@@ -46,6 +46,10 @@ pub struct SessionChoice {
     pub user_turns: usize,
     /// Tool calls of the root session and all its subagents, most used first.
     pub tool_call_counts: Vec<(String, usize)>,
+    /// Entries on the board when the session ended.
+    pub board_entry_count: usize,
+    /// Board entries still open or in progress.
+    pub board_unfinished_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

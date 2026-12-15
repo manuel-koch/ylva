@@ -103,11 +103,11 @@ pub use agent::tools::{
     DEFAULT_TUI_TOOLS,
 };
 pub use agent::{
-    AgentCommand, AgentEvent, AgentLoop, AgentMode, AssembledToolCall, AssistantStatus, Context,
-    ContextUsageSource, DeltaChunk, Message, PendingTool, Role, StatusSnapshot, StreamEvent,
-    StreamInterrupted, SubagentRoleConfig, ToolAttachment, ToolCallRequest, ToolResult, UiUpdate,
-    UserMessageKind, DEFAULT_MAX_TOOL_USE_ITERATIONS, DEFAULT_TOOL_TIMEOUT_SECS,
-    MAX_TOOL_CALLS_PER_RESPONSE, TOOL_PROTOCOL_SYSTEM_PROMPT,
+    AgentCommand, AgentEvent, AgentLoop, AgentMessageSender, AgentMode, AssembledToolCall,
+    AssistantStatus, Context, ContextUsageSource, DeltaChunk, Message, PendingTool, Role,
+    StatusSnapshot, StreamEvent, StreamInterrupted, SubagentRoleConfig, ToolAttachment,
+    ToolCallRequest, ToolResult, UiUpdate, UserMessageKind, DEFAULT_MAX_TOOL_USE_ITERATIONS,
+    DEFAULT_TOOL_TIMEOUT_SECS, MAX_TOOL_CALLS_PER_RESPONSE, TOOL_PROTOCOL_SYSTEM_PROMPT,
 };
 pub use agent_factory::AgentFactory;
 pub use app::App;

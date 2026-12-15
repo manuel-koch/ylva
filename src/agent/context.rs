@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use super::{
-    compaction, tools, AssistantStatus, Message, ToolCallRequest, ToolResult, UserMessageKind,
-    MAX_EXECUTED_TOOL_CALLS_PER_BATCH, MINIMUM_USEFUL_RESULT_TOKENS, TOOL_PROTOCOL_SYSTEM_PROMPT,
+    compaction, tools, AgentMessageSender, AssistantStatus, Message, ToolCallRequest, ToolResult,
+    UserMessageKind, MAX_EXECUTED_TOOL_CALLS_PER_BATCH, MINIMUM_USEFUL_RESULT_TOKENS,
+    TOOL_PROTOCOL_SYSTEM_PROMPT,
 };
 use crate::llm::engine::Engine;
 use crate::llm::{ToolEnvelope, ToolSchema};
@@ -584,12 +585,14 @@ impl Context {
     }
 
     /// Like [`push_async_harness_notice`](Self::push_async_harness_notice) for
-    /// a message from the parent agent, recorded as `ParentMessage` so the
-    /// session listing counts it as active input.
-    pub fn push_parent_message(&mut self, text: String) {
+    /// a message from another agent. The sender and raw text are recorded with
+    /// the message so a resumed transcript can rebuild its bubble, and a
+    /// parent's message counts as active input in the session listing.
+    pub fn push_agent_message(&mut self, sender: AgentMessageSender, text: String) {
+        let notice = crate::subagent_messaging::agent_message_notice(&sender, &text);
         self.commit(Message::User {
-            content: harness_notice_block(&text),
-            kind: UserMessageKind::ParentMessage,
+            content: harness_notice_block(&notice),
+            kind: UserMessageKind::AgentMessage { sender, text },
         });
     }
 

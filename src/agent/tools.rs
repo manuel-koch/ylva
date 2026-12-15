@@ -52,6 +52,9 @@ pub mod agent_finish;
 pub(crate) mod approved_target;
 pub mod backends;
 pub mod bash;
+pub mod board_read;
+pub mod board_wait;
+pub mod board_write;
 pub mod clarify;
 pub mod edit;
 pub mod get_subagent_status;
@@ -888,6 +891,9 @@ pub const DEFAULT_CLI_TOOLS: &[&str] = &[
     edit::EditTool::NAME,
     web_search::WebSearchTool::NAME,
     web_fetch::WebFetchTool::NAME,
+    board_write::BoardWriteTool::NAME,
+    board_read::BoardReadTool::NAME,
+    board_wait::BoardWaitTool::NAME,
 ];
 
 /// Names of the tools available in a TUI (interactive) context.
@@ -903,6 +909,9 @@ pub const DEFAULT_TUI_TOOLS: &[&str] = &[
     clarify::ClarifyTool::NAME,
     web_search::WebSearchTool::NAME,
     web_fetch::WebFetchTool::NAME,
+    board_write::BoardWriteTool::NAME,
+    board_read::BoardReadTool::NAME,
+    board_wait::BoardWaitTool::NAME,
 ];
 
 /// Whether `name` is the exact name of a tool Ylva can register in any
@@ -1011,6 +1020,18 @@ pub struct ToolRegistryConfig {
     /// Present for agents spawned by another agent: registers
     /// `message_parent`, sending through this link.
     pub parent_link: Option<crate::subagent_messaging::ParentLink>,
+    /// Who board writes of this agent are attributed to.
+    pub board_author: crate::agent::blackboard::BoardAuthor,
+    /// The blackboard shared by the root agent's tree; `None` registers no
+    /// board capability.
+    pub board: Option<crate::agent::blackboard::Blackboard>,
+    /// Ends this agent's `board_wait` when it receives a message; `board_wait`
+    /// is registered only with a board and an interrupt.
+    pub wait_interrupt: Option<crate::agent::blackboard::wake::WaitInterrupt>,
+    /// The profile's `default_board_wait_seconds`.
+    pub board_wait_default_seconds: u64,
+    /// The profile's `max_board_wait_seconds`.
+    pub board_wait_max_seconds: u64,
     /// The profile's `max_agent_message_bytes` for the messaging tools.
     pub max_agent_message_bytes: usize,
     /// The profile's `max_subagent_reply_wait_seconds` for `message_parent`.
@@ -1048,6 +1069,11 @@ impl Default for ToolRegistryConfig {
             include_get_subagent_status: false,
             include_steer_subagent: false,
             parent_link: None,
+            board_author: crate::agent::blackboard::BoardAuthor::Root,
+            board: None,
+            wait_interrupt: None,
+            board_wait_default_seconds: crate::config::DEFAULT_BOARD_WAIT_SECONDS,
+            board_wait_max_seconds: crate::config::DEFAULT_MAX_BOARD_WAIT_SECONDS,
             max_agent_message_bytes: crate::config::DEFAULT_MAX_AGENT_MESSAGE_BYTES,
             max_subagent_reply_wait_seconds: crate::config::DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS,
             tool_sandbox_rules: HashMap::new(),
@@ -1230,6 +1256,36 @@ pub(crate) fn default_registry_with_overrides(
     // Neither `spawn_subagent` nor `agent_finish` is gated by `allowed_tools`: the
     // former is structural (present only when the agent can spawn subagents),
     // the latter is injected only into `Role::Subagent` registries.
+    if let Some(board) = config.board.clone() {
+        let author = config.board_author;
+        if allowed
+            .iter()
+            .any(|name| name == board_write::BoardWriteTool::NAME)
+        {
+            registry.register(Arc::new(board_write::BoardWriteTool::new(
+                board.clone(),
+                author,
+            )));
+        }
+        if allowed
+            .iter()
+            .any(|name| name == board_read::BoardReadTool::NAME)
+        {
+            registry.register(Arc::new(board_read::BoardReadTool::new(board.clone())));
+        }
+        if let Some(interrupt) = config.wait_interrupt.clone().filter(|_| {
+            allowed
+                .iter()
+                .any(|name| name == board_wait::BoardWaitTool::NAME)
+        }) {
+            registry.register(Arc::new(board_wait::BoardWaitTool::new(
+                board,
+                interrupt,
+                config.board_wait_default_seconds,
+                config.board_wait_max_seconds,
+            )));
+        }
+    }
     if config.include_spawn_subagent {
         registry.register(Arc::new(
             spawn_subagent::SpawnSubagentTool::with_approval_override(approval_override(

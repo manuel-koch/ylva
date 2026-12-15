@@ -238,7 +238,7 @@ pub(super) async fn advance_tool_queue(
     pending_steers: &mut VecDeque<PendingSteer>,
     pending_model_changes: &mut VecDeque<PendingModelChange>,
     subagent_manager: &mut Option<crate::subagent_manager::SubagentManager>,
-    status_pacing: &mut subagent_tools::StatusPacing,
+    poll_pacing: &mut subagent_tools::PollPacing,
     spawn_content_sections: &mut HashMap<Uuid, Vec<crate::agent::tools::Section>>,
     own_run_id: Option<Uuid>,
     pending_subagent_finish_reprompt: &mut bool,
@@ -290,9 +290,15 @@ pub(super) async fn advance_tool_queue(
                 // The re-prompt below is the first request served by a model
                 // switched while tools ran, so it lands before any steer.
                 apply_model_changes(context, pending_model_changes, &ui_tx).await;
-                if inject_pending_steers(pending_steers, context).user_steer {
+                let injected = inject_pending_steers(pending_steers, context);
+                if injected.user_steer {
                     let _ = ui_tx
                         .send(UiUpdate::SteerApplied { run_id: own_run_id })
+                        .await;
+                }
+                if injected.harness_notice {
+                    let _ = ui_tx
+                        .send(UiUpdate::AgentMessagesCommitted { run_id: own_run_id })
                         .await;
                 }
                 if let Some(compaction) = compaction.as_deref_mut() {
@@ -412,10 +418,12 @@ pub(super) async fn advance_tool_queue(
                             increment_iterations = true;
                             continue;
                         }
-                        if pending.call.name()
-                            == tools::get_subagent_status::GetSubagentStatusTool::NAME
-                        {
-                            if status_pacing
+                        if matches!(
+                            pending.call.name(),
+                            tools::get_subagent_status::GetSubagentStatusTool::NAME
+                                | tools::board_read::BoardReadTool::NAME
+                        ) {
+                            if poll_pacing
                                 .start(pending, subagent_manager, context, &ui_tx, own_run_id)
                                 .await
                             {
@@ -618,10 +626,10 @@ pub(crate) enum PendingSteer {
     /// Text the user typed while the agent was busy; injected as a user message.
     User(String),
     /// A message from another agent; injected as a hidden harness notice.
-    HarnessNotice(String),
-    /// A message from the parent agent; injected like a harness notice but
-    /// recorded as active input for the session listing's turn count.
-    ParentMessage(String),
+    AgentMessage {
+        sender: AgentMessageSender,
+        text: String,
+    },
 }
 
 /// What [`inject_pending_steers`] put into the context.
@@ -651,12 +659,8 @@ pub(super) fn inject_pending_steers(
                 context.push_user(message);
                 injected.user_steer = true;
             }
-            PendingSteer::HarnessNotice(notice) => {
-                context.push_async_harness_notice(notice);
-                injected.harness_notice = true;
-            }
-            PendingSteer::ParentMessage(notice) => {
-                context.push_parent_message(notice);
+            PendingSteer::AgentMessage { sender, text } => {
+                context.push_agent_message(sender, text);
                 injected.harness_notice = true;
             }
         }

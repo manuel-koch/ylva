@@ -17,6 +17,250 @@ use crate::agent::{AssistantStatus, Message, UserMessageKind};
 use crate::store::SubagentRunRecord;
 
 #[test]
+fn inter_agent_message_config_applies_to_replayed_calls_and_orphan_results() {
+    let call_id = Uuid::new_v4();
+    let messages = vec![
+        Message::Assistant {
+            content: String::new(),
+            status: AssistantStatus::Complete,
+            tool_calls: vec![ToolCallRequest {
+                id: call_id,
+                name: "steer_subagent".into(),
+                arguments: serde_json::json!({}),
+                persisted_title_arguments: vec![],
+            }],
+        },
+        Message::ToolResult {
+            value: crate::agent::ToolResult {
+                id: Uuid::new_v4(),
+                name: "message_parent".into(),
+                result: "sent".into(),
+                attachments: vec![],
+                result_section_id: None,
+                result_metadata: None,
+                result_metadata_schema: None,
+                summary: vec![],
+                content_sections: vec![],
+                duration: Duration::ZERO,
+                duration_measured: false,
+            },
+        },
+    ];
+    for enabled in [false, true] {
+        let mut state = AppState::new();
+        state.tui_config.auto_expand_inter_agent_messages = enabled;
+        state.replay_messages(&messages, &[], None, &[]);
+        assert_eq!(state.chat_entries.len(), 2);
+        assert!(state.chat_entries.iter().all(|entry| matches!(entry, ChatEntry::ToolBubble { collapsed, .. } if *collapsed != enabled)));
+    }
+    let mut state = AppState::new();
+    state.tui_config.auto_expand_tool = vec!["steer_subagent".into()];
+    state.replay_messages(&messages, &[], None, &[]);
+    assert!(matches!(
+        &state.chat_entries[0],
+        ChatEntry::ToolBubble {
+            collapsed: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &state.chat_entries[1],
+        ChatEntry::ToolBubble {
+            collapsed: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn replayed_steer_title_names_the_recipient_by_label_and_short_run_id() {
+    let run_id = Uuid::parse_str("44273a4b-7b78-4d64-81ec-d1f107dcbbb7").unwrap();
+    let unknown_run_id = Uuid::new_v4();
+    let call = |run_id: Uuid| crate::agent::ToolCallRequest {
+        id: Uuid::new_v4(),
+        name: "steer_subagent".into(),
+        arguments: serde_json::json!({}),
+        persisted_title_arguments: vec![("run_id".into(), serde_json::json!(run_id.to_string()))],
+    };
+    let messages = [Message::Assistant {
+        content: String::new(),
+        status: AssistantStatus::Complete,
+        tool_calls: vec![call(run_id), call(unknown_run_id)],
+    }];
+    let subagent_runs = [SubagentRunRecord {
+        run_id,
+        call_id: Uuid::nil(),
+        parent_session: Uuid::new_v4(),
+        agent_type: "research".to_string(),
+        task: "analyze".to_string(),
+        label: "Analyze agent modules".to_string(),
+        created_at: "2026-01-01T00:00:00.000Z".to_string(),
+        completed_at: None,
+        status: None,
+        result: None,
+        sources: vec![],
+        origin: crate::subagent_manager::FinishResultOrigin::default(),
+        duration: None,
+        tool_call_count: None,
+    }];
+    let entries = project_messages_with_subagent_runs(&messages, &subagent_runs, None, &[]);
+    let titles: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ChatEntry::ToolBubble { state, .. } => match state.as_ref() {
+                ToolCallState::Running {
+                    title_arguments, ..
+                } => title_arguments[0].1.as_str().map(str::to_string),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Analyze agent modules (44273a4b)".to_string(),
+            unknown_run_id.to_string()
+        ]
+    );
+}
+
+#[test]
+fn replayed_agent_messages_rebuild_bubbles_from_recorded_sender_and_text() {
+    let run_id = Uuid::parse_str("1234abcd-0000-4000-8000-000000000000").unwrap();
+    let messages = [
+        Message::User {
+            content: "<harness notice wrapping the model-facing notice>".into(),
+            kind: UserMessageKind::AgentMessage {
+                sender: crate::agent::AgentMessageSender::Subagent {
+                    run_id,
+                    label: "Reader".into(),
+                },
+                text: "found it".into(),
+            },
+        },
+        Message::User {
+            content: "<harness notice>".into(),
+            kind: UserMessageKind::AgentMessage {
+                sender: crate::agent::AgentMessageSender::Parent,
+                text: "go on".into(),
+            },
+        },
+    ];
+    for enabled in [false, true] {
+        let mut state = AppState::new();
+        state.tui_config.auto_expand_inter_agent_messages = enabled;
+        state.replay_messages(&messages, &[], None, &[]);
+        assert!(matches!(
+            &state.chat_entries[..],
+            [
+                ChatEntry::AgentMessage { from: first_from, subject: first_subject, text: first_text, collapsed: first_collapsed, .. },
+                ChatEntry::AgentMessage { from: second_from, subject: second_subject, text: second_text, collapsed: second_collapsed, .. },
+            ] if first_from == "subagent" && first_subject == "Reader (1234abcd)"
+                && first_text == "found it" && *first_collapsed == !enabled
+                && second_from == "parent" && second_subject.is_empty()
+                && second_text == "go on" && *second_collapsed == !enabled
+        ));
+    }
+}
+
+#[test]
+fn received_agent_messages_follow_config_and_are_scoped_to_the_active_view() {
+    for enabled in [false, true] {
+        let mut state = AppState::new();
+        state.tui_config.auto_expand_inter_agent_messages = enabled;
+        let run_id = Uuid::new_v4();
+        state.start_subagent_run(SubagentRunInfo {
+            run_id,
+            bubble_id: Uuid::new_v4(),
+            agent_type: "worker".into(),
+            task: "inspect".into(),
+            label: "Inspect".into(),
+        });
+        state.push_agent_message_to(
+            None,
+            "subagent".into(),
+            "Inspect".into(),
+            "root text".into(),
+        );
+        state.push_agent_message_to(
+            Some(run_id),
+            "parent".into(),
+            String::new(),
+            "child text".into(),
+        );
+        let root_id = match &state.chat_entries[0] {
+            ChatEntry::AgentMessage { id, collapsed, .. } => {
+                assert_eq!(*collapsed, !enabled);
+                *id
+            }
+            _ => panic!("expected root message"),
+        };
+        let child_id = match &state.subagent_conversations[&run_id].messages[0] {
+            ChatEntry::AgentMessage { id, collapsed, .. } => {
+                assert_eq!(*collapsed, !enabled);
+                *id
+            }
+            _ => panic!("expected child message"),
+        };
+        assert!(state.conversation.scroll_locked);
+        assert!(state.pending_bubble_expansion.is_none());
+        state.toggle_tool_bubble_collapsed(root_id);
+        state.switch_to_subagent_view(run_id);
+        state.toggle_tool_bubble_collapsed(child_id);
+        assert!(
+            matches!(&state.chat_entries[0], ChatEntry::AgentMessage { collapsed, .. } if *collapsed == enabled)
+        );
+        assert!(
+            matches!(&state.subagent_conversations[&run_id].messages[0], ChatEntry::AgentMessage { collapsed, .. } if *collapsed == enabled)
+        );
+    }
+}
+
+#[test]
+fn queued_agent_messages_wait_per_run_and_commit_after_later_content() {
+    let mut state = AppState::new();
+    let run_id = Uuid::new_v4();
+    state.start_subagent_run(SubagentRunInfo {
+        run_id,
+        bubble_id: Uuid::new_v4(),
+        agent_type: "worker".into(),
+        task: "inspect".into(),
+        label: "Inspect".into(),
+    });
+    state.queue_agent_message_to(
+        Some(run_id),
+        "parent".into(),
+        String::new(),
+        "narrow".into(),
+    );
+    assert!(state.subagent_conversations[&run_id].messages.is_empty());
+    assert_eq!(state.queued_agent_messages_of(Some(run_id)).len(), 1);
+    assert!(state.queued_agent_messages_of(None).is_empty());
+
+    state
+        .subagent_conversations
+        .get_mut(&run_id)
+        .unwrap()
+        .messages
+        .push(ChatEntry::Notice {
+            text: "work done before the model saw the message".into(),
+        });
+    state.commit_queued_agent_messages(None);
+    assert_eq!(
+        state.queued_agent_messages_of(Some(run_id)).len(),
+        1,
+        "other runs keep theirs"
+    );
+
+    state.commit_queued_agent_messages(Some(run_id));
+    assert!(state.queued_agent_messages_of(Some(run_id)).is_empty());
+    let messages = &state.subagent_conversations[&run_id].messages;
+    assert!(matches!(&messages[0], ChatEntry::Notice { .. }));
+    assert!(matches!(&messages[1], ChatEntry::AgentMessage { text, .. } if text == "narrow"));
+}
+
+#[test]
 fn replayed_ordinary_result_only_exposes_measured_duration() {
     for (duration_measured, duration) in [
         (false, std::time::Duration::from_secs(3)),
@@ -472,7 +716,12 @@ fn replay_subagent_transcripts_load_once_on_drill_in() {
         Message::Assistant {
             content: "done".to_string(),
             status: AssistantStatus::Complete,
-            tool_calls: vec![],
+            tool_calls: vec![ToolCallRequest {
+                id: Uuid::new_v4(),
+                name: "message_parent".into(),
+                arguments: serde_json::json!({}),
+                persisted_title_arguments: vec![],
+            }],
         },
     ];
 
@@ -496,6 +745,7 @@ fn replay_subagent_transcripts_load_once_on_drill_in() {
         .messages
         .is_empty());
 
+    state.tui_config.auto_expand_inter_agent_messages = true;
     state.load_subagent_messages(run_id, &subagent_messages, None, &[]);
     let loaded_messages = state
         .subagent_conversations
@@ -504,7 +754,10 @@ fn replay_subagent_transcripts_load_once_on_drill_in() {
         .messages
         .clone();
     assert!(!state.subagent_needs_lazy_load(run_id));
-    assert_eq!(loaded_messages.len(), 2);
+    assert_eq!(loaded_messages.len(), 3);
+    assert!(
+        matches!(&loaded_messages[2], ChatEntry::ToolBubble { name, collapsed: false, .. } if name == "message_parent")
+    );
 
     state.load_subagent_messages(
         run_id,
@@ -1446,4 +1699,176 @@ fn a_staged_model_notice_commits_in_order_on_apply_and_on_cancel() {
         state.chat_entries.last(),
         Some(ChatEntry::Notice { text }) if text == "second"
     ));
+}
+
+#[test]
+fn each_board_change_becomes_a_collapsed_board_update_tool_bubble() {
+    let mut state = AppState::default();
+    for revision in 1..=2 {
+        state.push_board_change(
+            "subagent 1234abcd".to_string(),
+            BoardChangeNote {
+                key: "plan".to_string(),
+                revision,
+                status: crate::agent::blackboard::BoardStatus::InProgress,
+                deleted: false,
+                text: "full text".to_string(),
+            },
+        );
+    }
+    assert_eq!(state.chat_entries.len(), 2);
+    let ChatEntry::ToolBubble {
+        name,
+        state: bubble,
+        collapsed,
+        ..
+    } = &state.chat_entries[1]
+    else {
+        panic!("expected a tool bubble: {:?}", state.chat_entries[1]);
+    };
+    assert_eq!(name, crate::tui_reducer_state::BOARD_UPDATE_BUBBLE_NAME);
+    assert!(collapsed);
+    let ToolCallState::Done {
+        title_arguments,
+        content_sections,
+        ..
+    } = bubble.as_ref()
+    else {
+        panic!("expected a finished bubble");
+    };
+    assert_eq!(title_arguments[0].1, "subagent 1234abcd");
+    assert_eq!(title_arguments[1].1, "plan r2 · in_progress");
+    assert!(
+        matches!(&content_sections[0], crate::agent::tools::Section::Content(section) if section.content == "full text")
+    );
+}
+
+#[test]
+fn replayed_board_events_skip_root_and_become_one_bubble_each() {
+    use crate::store::StoreEvent;
+
+    let write = |revision, key: &str, author: &str| StoreEvent::BoardWrite {
+        version: 1,
+        timestamp: "2026-01-01T00:00:00.000Z".to_string(),
+        revision,
+        key: key.to_string(),
+        text: "text".to_string(),
+        author: author.to_string(),
+        status: "open".to_string(),
+        claimant: None,
+    };
+    let mut state = AppState::new();
+    state.replay_board_events(&[
+        write(1, "plan", "root"),
+        write(2, "plan", "00000000-0000-0000-0000-000000000001"),
+        write(3, "notes", "00000000-0000-0000-0000-000000000001"),
+        StoreEvent::BoardDelete {
+            version: 1,
+            timestamp: "2026-01-01T00:00:01.000Z".to_string(),
+            revision: 3,
+            key: "plan".to_string(),
+            author: "harness".to_string(),
+        },
+    ]);
+    let bubbles: Vec<String> = state
+        .chat_entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ChatEntry::ToolBubble {
+                state, collapsed, ..
+            } => {
+                assert!(collapsed);
+                match state.as_ref() {
+                    ToolCallState::Done {
+                        title_arguments, ..
+                    } => title_arguments[0].1.as_str().map(str::to_string),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bubbles,
+        ["subagent 00000000", "subagent 00000000", "harness"]
+    );
+}
+
+#[test]
+fn the_board_popup_snapshots_the_board_scrolls_and_closes() {
+    use crate::agent::blackboard::{Blackboard, BoardAuthor, BoardKey, BoardOperation};
+
+    let board = Blackboard::default();
+    board
+        .apply(
+            BoardAuthor::Root,
+            BoardOperation::Set {
+                key: BoardKey::parse("plan").unwrap(),
+                text: "steps".to_string(),
+            },
+        )
+        .unwrap();
+    let mut state = AppState::new();
+    state.board = Some(board);
+    state.open_board_popup();
+    assert_eq!(state.focus, Focus::BoardPopup);
+    let snapshot = state.board_popup.snapshot.clone().unwrap();
+    assert_eq!((snapshot.revision, snapshot.entries.len()), (1, 1));
+    state.board_popup_scroll(3);
+    state.board_popup_scroll(-1);
+    assert_eq!(state.board_popup.scroll_offset, 2);
+    state.close_board_popup();
+    assert_eq!(state.focus, Focus::MainInput);
+    assert!(state.board_popup.snapshot.is_none());
+}
+
+#[test]
+fn the_status_popup_lists_board_entries_newest_revision_first_or_none_without_a_board() {
+    use crate::agent::blackboard::{
+        Blackboard, BoardAuthor, BoardKey, BoardOperation, BoardStatus,
+    };
+
+    let board = Blackboard::default();
+    for key in ["older", "newer"] {
+        board
+            .apply(
+                BoardAuthor::Root,
+                BoardOperation::Set {
+                    key: BoardKey::parse(key).unwrap(),
+                    text: "x".to_string(),
+                },
+            )
+            .unwrap();
+    }
+    let snapshot = crate::agent::StatusSnapshot {
+        run_id: None,
+        engine_name: String::new(),
+        provider_connection: String::new(),
+        model: String::new(),
+        reasoning_effort: None,
+        temperature: None,
+        max_output_tokens: None,
+        agent_type: None,
+        allowed_tools: vec![],
+        tool_call_counts: Default::default(),
+        breakdown: crate::context_breakdown::ContextBreakdown::new(vec![], 1000),
+        timeline: vec![],
+        finished_subagent: false,
+        board_entries: None,
+    };
+    let mut state = AppState::new();
+    state.open_status_popup(snapshot.clone());
+    assert_eq!(
+        state.status_popup.snapshot.clone().unwrap().board_entries,
+        None
+    );
+    state.board = Some(board);
+    state.open_status_popup(snapshot);
+    assert_eq!(
+        state.status_popup.snapshot.clone().unwrap().board_entries,
+        Some(vec![
+            ("newer".to_string(), BoardStatus::Open),
+            ("older".to_string(), BoardStatus::Open)
+        ])
+    );
 }

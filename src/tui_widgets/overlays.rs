@@ -328,8 +328,8 @@ pub(super) fn draw_slash_overlay(
                 .selected()
                 .filter(|_| picker.phase == crate::tui_reducer_state::SessionPickerPhase::Ready)
             {
-                // Keep at least two list rows: borders, buttons, status, id and turns come first.
-                let max_tool_lines = usize::from(input_area.y.saturating_sub(10)).clamp(1, 6);
+                // Keep at least two list rows: borders, buttons, status, id, turns and board come first.
+                let max_tool_lines = usize::from(input_area.y.saturating_sub(11)).clamp(1, 6);
                 details.extend(session_info_lines(
                     choice,
                     usize::from(input_area.width.saturating_sub(4)),
@@ -949,6 +949,17 @@ fn session_info_lines(
     let mut lines = vec![
         Line::from(format!("Session: {}", choice.session_id)),
         Line::from(format!("Turns: {}", choice.user_turns)),
+        Line::from(match choice.board_entry_count {
+            0 => "Board: none".to_string(),
+            1 => format!(
+                "Board: 1 entry, {} unfinished",
+                choice.board_unfinished_count
+            ),
+            count => format!(
+                "Board: {count} entries, {} unfinished",
+                choice.board_unfinished_count
+            ),
+        }),
     ];
     if choice.tool_call_counts.is_empty() {
         lines.push(Line::from("Tools: none"));

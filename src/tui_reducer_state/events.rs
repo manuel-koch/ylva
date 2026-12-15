@@ -95,6 +95,8 @@ pub enum Focus {
     AgentsPopup,
     /// Modal status popup (`/status`); captures all keyboard and mouse input.
     StatusPopup,
+    /// Modal board popup (`/board`); captures all keyboard and mouse input.
+    BoardPopup,
     /// Tool-approval banner; captures keyboard only (non-modal).
     /// Tool arguments are **not** stored here — they live solely in the
     /// corresponding `ToolBubble` chat entry.
@@ -103,11 +105,11 @@ pub enum Focus {
 
 impl Focus {
     /// Returns `true` only for modal focus variants ([`Focus::HelpPopup`],
-    /// [`Focus::AgentsPopup`] and [`Focus::StatusPopup`]).
+    /// [`Focus::AgentsPopup`], [`Focus::StatusPopup`] and [`Focus::BoardPopup`]).
     pub fn is_modal(&self) -> bool {
         matches!(
             self,
-            Focus::HelpPopup | Focus::AgentsPopup | Focus::StatusPopup
+            Focus::HelpPopup | Focus::AgentsPopup | Focus::StatusPopup | Focus::BoardPopup
         )
     }
 }

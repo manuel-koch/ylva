@@ -120,6 +120,7 @@ where
             .flat_map(|driver| driver.factory.engine_map().into_keys()),
     );
     state.enable_render_cache();
+    state.board = agent.board();
     let mut textarea = TextArea::default();
     configure_textarea(&mut textarea);
     let mut replay_store = agent.store();
@@ -129,10 +130,12 @@ where
         // position; a snapshot written before the transcript-relative
         // boundary existed simply replays without a marker.
         let mut model_changes = Vec::new();
+        let mut board_events = Vec::new();
         let messages = match crate::store::Store::read_session_state(store.path()) {
             Ok(session_state) => {
                 state.replay_compaction_boundary = session_state.replay_compaction_boundary();
                 model_changes = session_state.model_changes;
+                board_events = session_state.events;
                 session_state.messages
             }
             Err(error) => {
@@ -161,6 +164,7 @@ where
             state.replay_compaction_boundary,
             &model_changes,
         );
+        state.replay_board_events(&board_events);
         match store.read_past_explicit_user_messages(input_history_limit) {
             Ok(prior_messages) => state.prepend_input_history(prior_messages),
             Err(error) => {
@@ -363,8 +367,10 @@ where
                                 state.tui_config = tui_config;
                                 state.engine_save_context = engine_save_context;
                                 state.enable_render_cache();
+                                state.board = agent.board();
                                 state.replay_compaction_boundary = prepared.transcript.replay_compaction_boundary();
                                 state.replay_messages(&prepared.transcript.messages, &prepared.subagent_runs, state.replay_compaction_boundary, &prepared.transcript.model_changes);
+                                state.replay_board_events(&prepared.transcript.events);
                                 state.prepend_input_history(std::mem::take(&mut prepared.input_history));
                                 state.engine_display = agent.engine_display_info();
                                 pending_run_ids = PendingRunIds::default();

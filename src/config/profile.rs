@@ -92,6 +92,19 @@ pub struct ProfileConfig {
         deserialize_with = "deserialize_max_subagent_reply_wait_seconds"
     )]
     pub max_subagent_reply_wait_seconds: u64,
+    /// Timeout `board_wait` applies when the model gives none, in seconds.
+    /// Must be positive and at most `max_board_wait_seconds`.
+    #[serde(
+        default = "default_default_board_wait_seconds",
+        deserialize_with = "deserialize_default_board_wait_seconds"
+    )]
+    pub default_board_wait_seconds: u64,
+    /// Longest `board_wait` timeout accepted, in seconds. Must be positive.
+    #[serde(
+        default = "default_max_board_wait_seconds",
+        deserialize_with = "deserialize_max_board_wait_seconds"
+    )]
+    pub max_board_wait_seconds: u64,
     /// Largest inter-agent message body accepted, in UTF-8 bytes. Must be
     /// positive.
     #[serde(
@@ -135,6 +148,9 @@ pub struct TuiConfig {
     /// pending, and collapse it again once the approval resolves.
     #[serde(default)]
     pub auto_expand_approval: bool,
+    /// Expand inter-agent messages when they arrive.
+    #[serde(default)]
+    pub auto_expand_inter_agent_messages: bool,
 }
 
 /// Settings for background conversation-summary compaction.
@@ -627,6 +643,30 @@ where
 
 pub const DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS: u64 = 300;
 pub const DEFAULT_MAX_AGENT_MESSAGE_BYTES: usize = 16384;
+pub const DEFAULT_BOARD_WAIT_SECONDS: u64 = 600;
+pub const DEFAULT_MAX_BOARD_WAIT_SECONDS: u64 = 3600;
+
+fn default_default_board_wait_seconds() -> u64 {
+    DEFAULT_BOARD_WAIT_SECONDS
+}
+
+fn default_max_board_wait_seconds() -> u64 {
+    DEFAULT_MAX_BOARD_WAIT_SECONDS
+}
+
+fn deserialize_default_board_wait_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_positive_setting(deserializer, "default_board_wait_seconds")
+}
+
+fn deserialize_max_board_wait_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_positive_setting(deserializer, "max_board_wait_seconds")
+}
 
 fn default_max_subagent_reply_wait_seconds() -> u64 {
     DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS
@@ -715,6 +755,8 @@ impl Default for ProfileConfig {
             input_history_limit: default_input_history_limit(),
             max_concurrent_subagents: default_max_concurrent_subagents(),
             max_subagent_reply_wait_seconds: default_max_subagent_reply_wait_seconds(),
+            default_board_wait_seconds: default_default_board_wait_seconds(),
+            max_board_wait_seconds: default_max_board_wait_seconds(),
             max_agent_message_bytes: default_max_agent_message_bytes(),
             agents: HashMap::from([(DEFAULT_PROFILE_NAME.to_string(), default_agent_config())]),
             tools: HashMap::new(),
@@ -952,6 +994,13 @@ impl ProfileConfig {
         profile.web_fetch.validate(&path)?;
         for (agent_type, agent) in &profile.agents {
             validate_tool_configs(&agent.tools, &path, Some(agent_type))?;
+        }
+        if profile.default_board_wait_seconds > profile.max_board_wait_seconds {
+            return Err(ConfigError::InvalidBoardWaitSettings {
+                path: path.clone(),
+                default_seconds: profile.default_board_wait_seconds,
+                max_seconds: profile.max_board_wait_seconds,
+            });
         }
         validate_agent_max_tool_iterations(&profile.agents, &path)?;
         validate_compaction_settings(&profile.engines, &path)?;

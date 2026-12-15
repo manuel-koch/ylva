@@ -18,6 +18,7 @@
 //! all widget subagents participate in the aggregate coverage gate.
 
 mod agents_popup;
+mod board_popup;
 mod bubbles;
 mod chat;
 mod elapsed;
@@ -49,14 +50,15 @@ use crate::tui_reducer_state::ChatEntry;
 use crate::tui_render_state::TuiState;
 
 use agents_popup::draw_agents_popup;
+use board_popup::draw_board_popup;
 use chat::{
     apply_selection_highlight_to_line, draw_cached_chat, draw_chat, line_alignment_offset,
     prepare_cached_header, render_chat_scrollbar, rendered_line_selection_data,
 };
 use footer::{
-    agents_popup_footer_hints, draw_approval_prompt, draw_normal_footer, footer_keybinding_hints,
-    grant_dialog_too_small_footer_hints, help_popup_footer_hints, status_popup_footer_hints,
-    APPROVAL_PROMPT_HEIGHT,
+    agents_popup_footer_hints, board_popup_footer_hints, draw_approval_prompt, draw_normal_footer,
+    footer_keybinding_hints, grant_dialog_too_small_footer_hints, help_popup_footer_hints,
+    status_popup_footer_hints, APPROVAL_PROMPT_HEIGHT,
 };
 use grant_dialog::draw_grant_dialog;
 use help::draw_help_popup;
@@ -70,6 +72,7 @@ pub(crate) struct ConversationSource<'a> {
     entries: &'a [ChatEntry],
     turn: &'a crate::tui_reducer_state::TurnBuffer,
     queued: &'a [String],
+    queued_agents: &'a [crate::tui_reducer_state::QueuedAgentMessage],
     pending_notices: &'a [String],
     header: Option<(usize, &'a ChatEntry)>,
     revisions: &'a std::collections::HashMap<(Option<uuid::Uuid>, usize), u64>,
@@ -91,6 +94,7 @@ impl<'a> ConversationSource<'a> {
             entries: subagent.map_or(state.chat_entries.as_slice(), |subagent| subagent.messages.as_slice()),
             turn: subagent.map_or(&state.turn_buffer, |subagent| &subagent.turn_buffer),
             queued: if run_id.is_none() { &state.queued_steer_texts } else { &[] },
+            queued_agents: state.queued_agent_messages_of(run_id),
             pending_notices: if run_id.is_none() { &state.pending_model_notices } else { &[] },
             header: state.header_bubble_id().and_then(|bubble_id| {
                 state.chat_entries.iter().enumerate().find(
@@ -127,6 +131,35 @@ const QUEUED_GLYPH: &str = "≡";
 /// space above the input, so a long list cannot hide the conversation.
 pub(crate) fn maximum_panel_content_height(input_area: Rect) -> u16 {
     (input_area.y.saturating_sub(1) * 2 / 3).max(1)
+}
+
+/// Border rows of a panel floating above the input box.
+const PANEL_BORDER_HEIGHT: u16 = 2;
+/// Narrowest input box a floating panel still renders in; below this it is
+/// skipped, like the slash overlay.
+const MINIMUM_PANEL_WIDTH: u16 = 4;
+/// Rows the terminal must leave above the input for a floating panel: the
+/// border plus one content row.
+const MINIMUM_PANEL_TOP: u16 = 3;
+
+/// Rect of a panel floating above the input box, shared by the agents and
+/// board popups: the input's left edge and width, its bottom edge directly
+/// above the input, and a height of `content_rows` plus the border, capped by
+/// [`maximum_panel_content_height`]. `None` when the terminal is too small.
+pub(crate) fn floating_panel_rect(input_area: Rect, content_rows: usize) -> Option<Rect> {
+    if input_area.width < MINIMUM_PANEL_WIDTH || input_area.y < MINIMUM_PANEL_TOP {
+        return None;
+    }
+    let content_height = u16::try_from(content_rows)
+        .unwrap_or(u16::MAX)
+        .min(maximum_panel_content_height(input_area).max(1));
+    let panel_height = content_height.saturating_add(PANEL_BORDER_HEIGHT);
+    Some(Rect::new(
+        input_area.x,
+        input_area.y.saturating_sub(panel_height),
+        input_area.width,
+        panel_height,
+    ))
 }
 
 /// Clickable approval button rects returned by `draw` when in approval sub-mode.
@@ -724,6 +757,8 @@ fn draw_internal(
         state.grant_dialog.is_some() && grant_dialog::grant_dialog_required_height() > input_area.y;
     let footer_hints = if grant_dialog_too_small {
         std::borrow::Cow::Borrowed(grant_dialog_too_small_footer_hints())
+    } else if state.board_popup.snapshot.is_some() {
+        std::borrow::Cow::Borrowed(board_popup_footer_hints())
     } else if state.status_popup.snapshot.is_some() {
         std::borrow::Cow::Borrowed(status_popup_footer_hints())
     } else if state.agents_popup.show {
@@ -765,6 +800,9 @@ fn draw_internal(
     }
     if state.status_popup.snapshot.is_some() {
         draw_status_popup(frame, state);
+    }
+    if state.board_popup.snapshot.is_some() {
+        draw_board_popup(frame, state, input_area);
     }
     if state.grant_dialog.is_some() {
         draw_grant_dialog(frame, state, input_area, mouse_pos);

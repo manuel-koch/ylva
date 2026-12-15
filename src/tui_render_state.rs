@@ -104,6 +104,23 @@ pub struct StatusPopupRenderState {
     pub selection: Option<crate::tui_reducer_state::ChatSelection>,
 }
 
+/// Board popup (`/board`) render state.
+#[derive(Default)]
+pub struct BoardPopupRenderState {
+    pub snapshot: Option<crate::agent::blackboard::BoardSnapshot>,
+    /// Clamped by `draw_board_popup` each frame.
+    pub scroll_offset: usize,
+    /// Written each frame for click-outside hit-testing; zero-sized when hidden.
+    pub popup_rect: ratatui::layout::Rect,
+    /// Content rows that fit in the popup.
+    pub visible_rows: usize,
+    /// Text area written each frame for selection hit-testing.
+    pub content_area: ratatui::layout::Rect,
+    /// Plain text of every content line, written each frame.
+    pub rendered_lines: Vec<String>,
+    pub selection: Option<crate::tui_reducer_state::ChatSelection>,
+}
+
 /// Drill-in subagent-view header bubble render state.
 pub struct SubagentViewState {
     /// Set when the drill-in view (`AppState::active_view ==
@@ -331,6 +348,7 @@ pub struct TuiState {
     pub help_popup: HelpPopupState,
     pub agents_popup: AgentsPopupRenderState,
     pub status_popup: StatusPopupRenderState,
+    pub board_popup: BoardPopupRenderState,
     /// The grant dialog drawn over the approval prompt, if open. Its geometry
     /// is written back by `draw` into `grant_dialog_layout`.
     pub grant_dialog: Option<crate::tui_reducer_state::GrantDialogState>,
@@ -402,6 +420,7 @@ impl TuiState {
             },
             agents_popup: AgentsPopupRenderState::default(),
             status_popup: StatusPopupRenderState::default(),
+            board_popup: BoardPopupRenderState::default(),
             grant_dialog: None,
             grant_dialog_layout: Default::default(),
             clarify_banner_state: ClarifyBannerState {

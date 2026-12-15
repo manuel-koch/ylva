@@ -941,7 +941,11 @@ are only ever added.
 | `tool_calls_by_name` | Object keyed by tool name (empty until a call ends), each value `{total, completed, failed, denied}`. |
 | `estimated_input_tokens` | Sum of the local `cl100k_base` request estimates, run-wide. |
 | `reported_input_tokens`, `reported_output_tokens`, `reported_reasoning_tokens` | Sums of provider-reported prompt/input, completion (reasoning included) and reasoning tokens. Each is `null` until some request reports it, never zero. |
+| `board` | Final shared board of the root agent: `{revision, total_bytes, entries: [{key, text, author, revision, updated_at, status, claimant?}]}`. Omitted when the run has no board. |
 | `costs` | Array of `{amount, currency}` per currency. Omitted until a request reports a cost: absence means unknown, not free. |
+
+In headless runs every board change is also printed as a `[board] <author> <key> r<revision>`
+line (see the [styleguide](./styleguide.md#cli)).
 
 A report with `exit_code: null` and an old `updated_at` belongs to a run that
 was killed. Costs of `bash` children (for example a nested `ylva`) are not

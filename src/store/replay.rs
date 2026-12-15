@@ -48,6 +48,10 @@ pub struct SessionSummary {
     pub user_turns: usize,
     /// Tool calls requested by the assistant, counted per tool name.
     pub tool_call_counts: BTreeMap<String, usize>,
+    /// Entries on the board at the end of the transcript.
+    pub board_entry_count: usize,
+    /// Board entries still open or in progress, without any resume reset.
+    pub board_unfinished_count: usize,
     /// Path of the resolved raw `.jsonl` or archived `.jsonl.gz` transcript.
     pub path: PathBuf,
 }
@@ -136,7 +140,59 @@ pub struct SessionState {
     pub model_changes: Vec<ModelChangeRecord>,
 }
 
+/// Folds the persisted board events into the board they describe, without
+/// the resume reset. Lines with an unreadable key, author or status are
+/// skipped.
+pub fn board_state_from_events(events: &[StoreEvent]) -> crate::agent::blackboard::BoardState {
+    use crate::agent::blackboard::{BoardAuthor, BoardEntry, BoardKey, BoardState, BoardStatus};
+
+    let mut board = BoardState::default();
+    for event in events {
+        match event {
+            StoreEvent::BoardWrite {
+                timestamp,
+                revision,
+                key,
+                text,
+                author,
+                status,
+                claimant,
+                ..
+            } => {
+                let (Ok(key), Some(author), Some(status)) = (
+                    BoardKey::parse(key),
+                    BoardAuthor::parse(author),
+                    BoardStatus::parse(status),
+                ) else {
+                    continue;
+                };
+                board.restore_entry(BoardEntry {
+                    key,
+                    text: text.clone(),
+                    author,
+                    revision: *revision,
+                    updated_at: timestamp.clone(),
+                    status,
+                    claimant: claimant.as_deref().and_then(BoardAuthor::parse),
+                });
+            }
+            StoreEvent::BoardDelete { revision, key, .. } => {
+                if let Ok(key) = BoardKey::parse(key) {
+                    board.restore_removal(&key, *revision);
+                }
+            }
+            _ => {}
+        }
+    }
+    board
+}
+
 impl SessionState {
+    /// The board stored in this session, without the resume reset.
+    pub fn board_state(&self) -> crate::agent::blackboard::BoardState {
+        board_state_from_events(&self.events)
+    }
+
     /// Map the logical hydrated cut to the physical transcript replayed by the TUI.
     pub(crate) fn replay_compaction_boundary(&self) -> Option<usize> {
         let boundary = self.compaction_transcript_boundary?;
@@ -158,7 +214,8 @@ impl SessionState {
                         Message::System { .. }
                             | Message::User {
                                 kind: UserMessageKind::ImplicitToolNote
-                                    | UserMessageKind::ParentMessage,
+                                    | UserMessageKind::ParentMessage
+                                    | UserMessageKind::AgentMessage { .. },
                                 ..
                             }
                     )
@@ -629,6 +686,8 @@ fn session_activity(
     let mut has_messages = false;
     let mut user_turns = 0;
     let mut tool_call_counts = BTreeMap::new();
+    // Board key → whether the entry is unfinished, folded from board events.
+    let mut board_entries: BTreeMap<String, bool> = BTreeMap::new();
     let mut latest = OffsetDateTime::parse(&metadata.created_at, &Rfc3339)
         .map_err(|error| archive::invalid(path, format!("invalid creation timestamp: {error}")))?;
     let mut latest_value = metadata.created_at.clone();
@@ -660,6 +719,24 @@ fn session_activity(
                     *tool_call_counts.entry(name.to_string()).or_insert(0) += 1;
                 }
             }
+        }
+        match event.get("type").and_then(|kind| kind.as_str()) {
+            Some("board_write") => {
+                if let Some(key) = event.get("key").and_then(|key| key.as_str()) {
+                    let unfinished = event
+                        .get("status")
+                        .and_then(|status| status.as_str())
+                        .and_then(crate::agent::blackboard::BoardStatus::parse)
+                        .is_some_and(|status| status.is_unfinished());
+                    board_entries.insert(key.to_string(), unfinished);
+                }
+            }
+            Some("board_delete") => {
+                if let Some(key) = event.get("key").and_then(|key| key.as_str()) {
+                    board_entries.remove(key);
+                }
+            }
+            _ => {}
         }
         for field in [
             "timestamp",
@@ -703,6 +780,11 @@ fn session_activity(
         has_messages,
         user_turns,
         tool_call_counts,
+        board_entry_count: board_entries.len(),
+        board_unfinished_count: board_entries
+            .values()
+            .filter(|unfinished| **unfinished)
+            .count(),
     })
 }
 
@@ -712,7 +794,15 @@ fn session_activity(
 fn is_active_input(message: &serde_json::Value) -> bool {
     let text = |key: &str| message.get(key).and_then(|value| value.as_str());
     match text("role") {
-        Some("user") => matches!(text("kind"), Some("explicit" | "parent_message")),
+        Some("user") => match message.get("kind") {
+            Some(serde_json::Value::String(kind)) => {
+                matches!(kind.as_str(), "explicit" | "parent_message")
+            }
+            Some(kind) => kind
+                .pointer("/agent_message/sender")
+                .is_some_and(|sender| sender.as_str() == Some("parent")),
+            None => false,
+        },
         Some("tool_result") => {
             let (key, value) = crate::subagent_messaging::PARENT_REPLY_SUMMARY;
             text("name") == Some(crate::agent::tools::message_parent::MessageParentTool::NAME)
@@ -737,6 +827,8 @@ struct SessionActivity {
     has_messages: bool,
     user_turns: usize,
     tool_call_counts: BTreeMap<String, usize>,
+    board_entry_count: usize,
+    board_unfinished_count: usize,
 }
 
 /// Read metadata and derive last use without changing either representation.
@@ -756,6 +848,8 @@ fn read_session_summary(path: &Path) -> Result<SessionSummary, StoreError> {
         has_messages: activity.has_messages,
         user_turns: activity.user_turns,
         tool_call_counts: activity.tool_call_counts,
+        board_entry_count: activity.board_entry_count,
+        board_unfinished_count: activity.board_unfinished_count,
         path: if path.is_file() {
             path.to_path_buf()
         } else {

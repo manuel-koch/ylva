@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use crate::agent::blackboard::Blackboard;
 use crate::agent::tools::agent_finish::AgentFinishToolConfig;
 use crate::agent::tools::spawn_subagent::AgentTypeInfo;
 use crate::agent::tools::{
@@ -555,6 +556,11 @@ impl AgentFactory {
                     && may_send(AutoApproveTool::MessageParent)
             });
 
+        let board = match &subagent_role_config {
+            Some(config) => config.board.clone(),
+            None => Some(Blackboard::default()),
+        };
+
         let agent_finish_config =
             subagent_role_config
                 .as_ref()
@@ -604,6 +610,7 @@ impl AgentFactory {
                 Some((tool_name.clone(), rules))
             })
             .collect();
+        let wait_interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
         let registry = Arc::new(
             default_registry_with_overrides(
                 sandbox,
@@ -617,6 +624,15 @@ impl AgentFactory {
                     include_get_subagent_status,
                     include_steer_subagent,
                     parent_link,
+                    board_author: subagent_role_config
+                        .as_ref()
+                        .map_or(crate::agent::blackboard::BoardAuthor::Root, |config| {
+                            crate::agent::blackboard::BoardAuthor::Run(config.run_id)
+                        }),
+                    board: board.clone(),
+                    wait_interrupt: Some(wait_interrupt.clone()),
+                    board_wait_default_seconds: profile.default_board_wait_seconds,
+                    board_wait_max_seconds: profile.max_board_wait_seconds,
                     max_agent_message_bytes: profile.max_agent_message_bytes,
                     max_subagent_reply_wait_seconds: profile.max_subagent_reply_wait_seconds,
                     tool_sandbox_rules,
@@ -641,15 +657,30 @@ impl AgentFactory {
             .with_configured_engine_name(engine_name)
             .with_inherited_parent_runtime(inherits_parent_runtime)
             .with_agent_type(agent_type)
+            .with_wait_interrupt(wait_interrupt)
             .with_max_tool_iterations(profile.max_tool_iterations_for(agent_type));
-        if let Some(system_prompt) = compose_agent_system_prompt(
-            system_prompt.as_ref(),
-            profile.agents.get(agent_type),
-            &callable_skills,
+        if let Some(system_prompt) = append_role_rules(
+            compose_agent_system_prompt(
+                system_prompt.as_ref(),
+                profile.agents.get(agent_type),
+                &callable_skills,
+            ),
+            can_spawn,
+            is_subagent,
         ) {
             agent_loop = agent_loop.with_system_prompt_origins(system_prompt);
         }
 
+        if let Some(board) = board.clone() {
+            if !is_subagent {
+                crate::run_report::attach_board(board.clone());
+                board.set_observer(Arc::new(crate::agent::blackboard::BoardPublisher::new(
+                    agent_loop.ui_sender(),
+                    agent_loop.current_store_handle(),
+                )));
+            }
+            agent_loop = agent_loop.with_board(board);
+        }
         if let Some(subagent_role_config) = subagent_role_config {
             agent_loop = agent_loop.with_subagent_role(subagent_role_config);
         } else if can_spawn {
@@ -664,6 +695,7 @@ impl AgentFactory {
                 engine_name.to_string(),
                 system_prompt,
                 grant_state,
+                board,
             );
             if let Some(store) = store.clone() {
                 manager.manager = manager.manager.with_store(store);
@@ -753,7 +785,24 @@ impl AgentFactory {
         // sub-session file.
         if !is_subagent {
             if let Some(store) = store {
+                let persisted_board = Store::read_session_state(store.path())
+                    .map(|state| state.board_state())
+                    .unwrap_or_default();
+                let board = agent_loop.board();
                 agent_loop = agent_loop.with_store(store);
+                if let Some(board) = board.filter(|_| persisted_board.revision() > 0) {
+                    board.restore(persisted_board);
+                    let reset_count = board.reset_in_progress_to_open();
+                    if reset_count > 0 {
+                        let _ = agent_loop.ui_sender().try_send(UiUpdate::Notice {
+                            text: format!(
+                                "Board: {reset_count} in-progress {} reopened after resume",
+                                if reset_count == 1 { "entry" } else { "entries" }
+                            ),
+                            run_id: None,
+                        });
+                    }
+                }
             }
         }
 
@@ -782,12 +831,14 @@ impl AgentFactory {
         parent_engine_name: String,
         system_prompt: Option<SystemPromptOrigins>,
         grant_state: Option<crate::grants::SharedGrantState>,
+        board: Option<Blackboard>,
     ) -> BuiltSubagentManager {
         let (finish_tx, finish_rx) = mpsc::unbounded_channel::<FinishResult>();
         let (subagent_ui_tx, subagent_ui_rx) = mpsc::unbounded_channel::<UiUpdate>();
         let max_concurrent_subagents = profile.max_concurrent_subagents_limit();
         let finished_status = crate::agent::FinishedStatusRegistry::default();
         let spawn_finished_status = finished_status.clone();
+        let manager_board = board.clone();
 
         let spawn_fn: crate::subagent_manager::SpawnFn = Box::new(
             move |request: SpawnRequest,
@@ -804,6 +855,7 @@ impl AgentFactory {
                 let parent_engine_name = parent_engine_name.clone();
                 let system_prompt = system_prompt.clone();
                 let grant_state = grant_state.clone();
+                let board = board.clone();
                 let utility_engine = engines.get(profile.utility_engine_name()).cloned();
                 let subagent_engine_name =
                     resolve_engine_name(&profile, &request.agent_type).to_string();
@@ -836,6 +888,7 @@ impl AgentFactory {
                         pending_reply: Default::default(),
                         progress: request.progress.clone(),
                     }),
+                    board,
                 };
 
                 // Constructing the subagent `AgentLoop` is synchronous
@@ -933,9 +986,13 @@ impl AgentFactory {
             },
         );
 
+        let mut manager = SubagentManager::new(subagent_ui_tx, spawn_fn, max_concurrent_subagents)
+            .with_finished_status(finished_status);
+        if let Some(board) = manager_board {
+            manager = manager.with_board(board);
+        }
         BuiltSubagentManager {
-            manager: SubagentManager::new(subagent_ui_tx, spawn_fn, max_concurrent_subagents)
-                .with_finished_status(finished_status),
+            manager,
             finish_rx,
             subagent_ui_rx,
         }
@@ -963,6 +1020,37 @@ fn compose_agent_system_prompt(
         prompt.push(PromptOrigin::SkillAdvertisement, advertisement);
     }
     (!prompt.is_empty()).then_some(prompt)
+}
+
+/// Append the stable file-ownership and reporting rules for the agent's role:
+/// a delegating parent states them for its subagents, a subagent for itself.
+fn append_role_rules(
+    prompt: Option<SystemPromptOrigins>,
+    can_spawn: bool,
+    is_subagent: bool,
+) -> Option<SystemPromptOrigins> {
+    let rules = [
+        (can_spawn, crate::agent::PARENT_DELEGATION_RULES),
+        (is_subagent, crate::agent::SUBAGENT_WORK_RULES),
+    ];
+    let mut prompt = prompt;
+    for (applies, text) in rules {
+        if !applies {
+            continue;
+        }
+        let prompt = prompt.get_or_insert_with(|| {
+            let mut soul = SystemPromptOrigins::default();
+            soul.push(
+                PromptOrigin::Soul {
+                    source: "built-in".to_string(),
+                },
+                crate::config::soul::DEFAULT_SOUL,
+            );
+            soul
+        });
+        prompt.push(PromptOrigin::AgentRules, text);
+    }
+    prompt
 }
 
 /// Return value of [`AgentFactory::build_subagent_manager`]: the manager

@@ -188,7 +188,8 @@ impl Tool for AgentFinishTool {
          call no other tool afterwards. Only `result`/`error` reach the parent, never prior \
          messages or reasoning — `result` must fully restate every finding, not merely refer \
          back to earlier turns. Keep the handoff concise and non-redundant, proportional to the \
-         task. Do not paraphrase your reasoning process or add self-review/self-correction \
+         task. List every file you changed and each check you ran with its outcome (guidance, \
+         not enforced). Do not paraphrase your reasoning process or add self-review/self-correction \
          commentary before calling this tool or inside its arguments — only the finished \
          deliverable belongs in `result`/`error`."
     }
@@ -363,6 +364,16 @@ mod tests {
         let description = tool.description();
 
         assert!(description.contains("concise and non-redundant, proportional to the task"));
+    }
+
+    #[test]
+    fn description_requires_listing_changed_files_and_check_outcomes() {
+        let description = AgentFinishTool::new(test_config())
+            .description()
+            .to_string();
+
+        assert!(description.contains("every file you changed"));
+        assert!(description.contains("each check you ran with its outcome"));
     }
 
     #[tokio::test]

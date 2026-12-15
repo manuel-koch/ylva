@@ -296,7 +296,7 @@ fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
             system_prompt: None,
             own_run_id: None,
             subagent_manager: None,
-            status_pacing: Default::default(),
+            poll_pacing: Default::default(),
             max_tool_iterations: DEFAULT_MAX_TOOL_USE_ITERATIONS,
             batch_cap: MAX_EXECUTED_TOOL_CALLS_PER_BATCH,
             agent_type: None,
@@ -315,6 +315,8 @@ fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
             current_tool_cancel: None,
             pending_steers: VecDeque::new(),
             parent_link: None,
+            board: None,
+            wait_interrupt: None,
             pending_model_changes: VecDeque::new(),
             pending_tools: VecDeque::new(),
             iterations: 0,
@@ -1589,11 +1591,14 @@ fn a_child_message_to_a_busy_parent_is_queued_and_never_interrupts() {
         assert_eq!(state.pending_steers.len(), 1);
         assert!(matches!(
             state.pending_steers.front(),
-            Some(PendingSteer::HarnessNotice(notice)) if notice.contains("found the answer")
+            Some(PendingSteer::AgentMessage {
+                sender: crate::agent::AgentMessageSender::Subagent { .. },
+                text,
+            }) if text == "found the answer"
         ));
         assert!(matches!(
             updates.try_recv(),
-            Ok(UiUpdate::AgentMessage { text, .. }) if text.contains("found the answer")
+            Ok(UiUpdate::AgentMessageQueued { text, .. }) if text.contains("found the answer")
         ));
         let injected = inject_pending_steers(&mut state.pending_steers, &mut state.context);
         assert!(injected.harness_notice && !injected.user_steer);
@@ -1602,9 +1607,32 @@ fn a_child_message_to_a_busy_parent_is_queued_and_never_interrupts() {
 }
 
 #[test]
+fn discarding_pending_steers_releases_queued_agent_messages_in_the_ui() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        state
+            .pending_steers
+            .push_back(PendingSteer::User("typed".to_string()));
+        state.discard_pending_steers().await;
+        assert!(updates.try_recv().is_err(), "no agent message was queued");
+
+        state.pending_steers.push_back(PendingSteer::AgentMessage {
+            sender: crate::agent::AgentMessageSender::Parent,
+            text: "narrow it".to_string(),
+        });
+        state.discard_pending_steers().await;
+        assert!(state.pending_steers.is_empty());
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiUpdate::AgentMessagesCommitted { run_id: None })
+        ));
+    });
+}
+
+#[test]
 fn a_parent_message_answers_an_open_reply_wait_and_is_otherwise_queued() {
     crate::test_support::run_locked(async {
-        let (mut state, _updates) = run_state();
+        let (mut state, mut updates) = run_state();
         let link = parent_link_for_test();
         state.parent_link = Some(link.clone());
         state.mode = AgentMode::ToolPending;
@@ -1617,6 +1645,10 @@ fn a_parent_message_answers_an_open_reply_wait_and_is_otherwise_queued() {
             }))
             .await;
         assert_eq!(reply_receiver.try_recv().unwrap(), "use the cache");
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiUpdate::AgentMessage { text, .. }) if text == "use the cache"
+        ));
         assert!(
             state.pending_steers.is_empty(),
             "a reply is not also queued"
@@ -1629,15 +1661,27 @@ fn a_parent_message_answers_an_open_reply_wait_and_is_otherwise_queued() {
             .await;
         assert_eq!(state.mode, AgentMode::ToolPending, "never cancels work");
         assert!(matches!(
+            updates.try_recv(),
+            Ok(UiUpdate::AgentMessageQueued { text, .. }) if text == "also check logs"
+        ));
+        assert!(matches!(
             state.pending_steers.front(),
-            Some(PendingSteer::ParentMessage(notice)) if notice.contains("also check logs")
+            Some(PendingSteer::AgentMessage {
+                sender: crate::agent::AgentMessageSender::Parent,
+                text,
+            }) if text == "also check logs"
         ));
         let injected = inject_pending_steers(&mut state.pending_steers, &mut state.context);
         assert!(injected.harness_notice && !injected.user_steer);
         assert!(state.context.messages().iter().any(|message| matches!(
             message,
-            Message::User { content, kind: crate::agent::UserMessageKind::ParentMessage }
-                if content.contains("also check logs")
+            Message::User {
+                content,
+                kind: crate::agent::UserMessageKind::AgentMessage {
+                    sender: crate::agent::AgentMessageSender::Parent,
+                    text,
+                },
+            } if content.contains("also check logs") && text == "also check logs"
         )));
     });
 }
@@ -1846,7 +1890,7 @@ fn status_pacing_includes_approved_invalid_ids_and_resets_on_clear() {
         );
         assert!(
             !state
-                .status_pacing
+                .poll_pacing
                 .start(
                     first,
                     &mut state.subagent_manager,
@@ -1863,7 +1907,7 @@ fn status_pacing_includes_approved_invalid_ids_and_resets_on_clear() {
         let second = PendingTool::new(tool.create_call(Uuid::new_v4(), serde_json::json!({})));
         assert!(
             state
-                .status_pacing
+                .poll_pacing
                 .start(
                     second,
                     &mut state.subagent_manager,
@@ -1874,14 +1918,14 @@ fn status_pacing_includes_approved_invalid_ids_and_resets_on_clear() {
                 .await
         );
         assert_eq!(
-            state.status_pacing.deadline().unwrap() - tokio::time::Instant::now(),
+            state.poll_pacing.deadline().unwrap() - tokio::time::Instant::now(),
             Duration::from_secs(3)
         );
         state.handle_command(Some(AgentCommand::ClearContext)).await;
         let third = PendingTool::new(tool.create_call(Uuid::new_v4(), serde_json::json!({})));
         assert!(
             !state
-                .status_pacing
+                .poll_pacing
                 .start(
                     third,
                     &mut state.subagent_manager,
@@ -1909,7 +1953,7 @@ fn status_pacing_cancel_keeps_interval_and_leaves_no_stale_timer() {
                 let call =
                     PendingTool::new(tool.create_call(Uuid::new_v4(), serde_json::json!({})));
                 state
-                    .status_pacing
+                    .poll_pacing
                     .start(
                         call,
                         &mut state.subagent_manager,
@@ -1922,24 +1966,174 @@ fn status_pacing_cancel_keeps_interval_and_leaves_no_stale_timer() {
         }
         assert!(!start!());
         assert!(start!());
-        let deadline = state.status_pacing.deadline().unwrap();
+        let deadline = state.poll_pacing.deadline().unwrap();
         state
-            .status_pacing
+            .poll_pacing
             .cancel(&mut state.context, &state.ui_tx, None)
             .await;
-        assert!(!state.status_pacing.is_waiting());
-        assert!(state.status_pacing.deadline().is_none());
+        assert!(!state.poll_pacing.is_waiting());
+        assert!(state.poll_pacing.deadline().is_none());
         assert!(
             matches!(state.context.messages().last(), Some(Message::ToolError { error, .. }) if error.contains("cancelled"))
         );
         assert!(start!(), "a cancelled wait must not reset the interval");
-        assert_eq!(state.status_pacing.deadline(), Some(deadline));
+        assert_eq!(state.poll_pacing.deadline(), Some(deadline));
         state
-            .status_pacing
+            .poll_pacing
             .cancel(&mut state.context, &state.ui_tx, None)
             .await;
         tokio::time::advance(Duration::from_secs(5)).await;
         assert!(!start!());
+    });
+}
+
+async fn poll_start(state: &mut RunState, call: Box<dyn crate::agent::tools::ToolCall>) -> bool {
+    state
+        .poll_pacing
+        .start(
+            PendingTool::new(call),
+            &mut state.subagent_manager,
+            &mut state.context,
+            &state.ui_tx,
+            None,
+        )
+        .await
+}
+
+async fn poll_wait_for_delay(state: &mut RunState) -> Duration {
+    let delay = state.poll_pacing.deadline().unwrap() - tokio::time::Instant::now();
+    tokio::time::advance(delay).await;
+    state
+        .poll_pacing
+        .finish(
+            &mut state.subagent_manager,
+            &mut state.context,
+            &state.ui_tx,
+            None,
+        )
+        .await;
+    delay
+}
+
+#[test]
+fn poll_pacing_ladder_grows_across_status_and_board_reads_and_caps_at_sixty_seconds() {
+    crate::test_support::run_locked_paused(async {
+        let (mut state, _updates) = run_state();
+        let (manager, _) = manager_capturing_children(None);
+        state.subagent_manager = Some(manager);
+        let board = crate::agent::blackboard::Blackboard::default();
+        let status_tool = tools::get_subagent_status::GetSubagentStatusTool::new(true);
+        let board_tool = tools::board_read::BoardReadTool::new(board);
+        let status = || status_tool.create_call(Uuid::new_v4(), serde_json::json!({}));
+        let board_read = || board_tool.create_call(Uuid::new_v4(), serde_json::json!({}));
+
+        assert!(!poll_start(&mut state, status()).await);
+        let mut delays = Vec::new();
+        for index in 0..7 {
+            let call = if index % 2 == 0 {
+                board_read()
+            } else {
+                status()
+            };
+            assert!(poll_start(&mut state, call).await);
+            delays.push(poll_wait_for_delay(&mut state).await.as_secs());
+        }
+        assert_eq!(delays, vec![5, 10, 20, 40, 60, 60, 60]);
+    });
+}
+
+#[test]
+fn a_paced_board_read_reports_entry_text_as_markdown_sections_to_the_ui() {
+    crate::test_support::run_locked_paused(async {
+        let (mut state, mut updates) = run_state();
+        let board = crate::agent::blackboard::Blackboard::default();
+        board
+            .apply(
+                crate::agent::blackboard::BoardAuthor::Harness,
+                crate::agent::blackboard::BoardOperation::Set {
+                    key: crate::agent::blackboard::BoardKey::parse("plan").unwrap(),
+                    text: "# Plan".to_string(),
+                },
+            )
+            .unwrap();
+        let board_tool = tools::board_read::BoardReadTool::new(board);
+        assert!(
+            !poll_start(
+                &mut state,
+                board_tool.create_call(Uuid::new_v4(), serde_json::json!({}))
+            )
+            .await
+        );
+        let mut sections = None;
+        while let Ok(update) = updates.try_recv() {
+            if let UiUpdate::ToolDone {
+                content_sections,
+                result_section,
+                summary,
+                ..
+            } = update
+            {
+                assert_eq!(result_section.id, "hidden");
+                assert_eq!(summary, vec![("revision".to_string(), "1".to_string())]);
+                sections = Some(content_sections);
+            }
+        }
+        assert!(matches!(
+            sections.expect("tool done").as_slice(),
+            [tools::Section::Content(section)]
+                if section.label.as_deref() == Some("plan")
+                    && section.content == "# Plan"
+                    && section.file_extension.as_deref() == Some("md")
+        ));
+    });
+}
+
+#[test]
+fn poll_pacing_resets_when_a_board_read_returns_new_information() {
+    crate::test_support::run_locked_paused(async {
+        let (mut state, _updates) = run_state();
+        let board = crate::agent::blackboard::Blackboard::default();
+        let board_tool = tools::board_read::BoardReadTool::new(board.clone());
+        let read = || board_tool.create_call(Uuid::new_v4(), serde_json::json!({}));
+
+        assert!(!poll_start(&mut state, read()).await);
+        for expected in [5, 10, 20] {
+            assert!(poll_start(&mut state, read()).await);
+            assert_eq!(poll_wait_for_delay(&mut state).await.as_secs(), expected);
+        }
+        board
+            .apply(
+                crate::agent::blackboard::BoardAuthor::Harness,
+                crate::agent::blackboard::BoardOperation::Set {
+                    key: crate::agent::blackboard::BoardKey::parse("plan").unwrap(),
+                    text: "changed".to_string(),
+                },
+            )
+            .unwrap();
+        assert!(poll_start(&mut state, read()).await);
+        assert_eq!(poll_wait_for_delay(&mut state).await.as_secs(), 40);
+        assert!(poll_start(&mut state, read()).await);
+        assert_eq!(
+            poll_wait_for_delay(&mut state).await.as_secs(),
+            5,
+            "the read that saw the change restarts the ladder"
+        );
+    });
+}
+
+#[test]
+fn poll_pacing_ignores_the_elapsed_time_of_a_status_snapshot() {
+    crate::test_support::run_locked_paused(async {
+        let (mut state, _updates) = run_state();
+        let (manager, _) = manager_capturing_children(None);
+        state.subagent_manager = Some(manager);
+        let status_tool = tools::get_subagent_status::GetSubagentStatusTool::new(true);
+        let status = || status_tool.create_call(Uuid::new_v4(), serde_json::json!({}));
+        assert!(!poll_start(&mut state, status()).await);
+        for expected in [5, 10] {
+            assert!(poll_start(&mut state, status()).await);
+            assert_eq!(poll_wait_for_delay(&mut state).await.as_secs(), expected);
+        }
     });
 }
 
@@ -2303,5 +2497,381 @@ fn inter_agent_tools_offer_an_unconditional_grant() {
         };
         assert_eq!(preview.refusal, None);
         assert_eq!(preview.rows.len(), 1);
+    });
+}
+
+#[test]
+fn child_message_wakes_parent_board_wait_and_is_delivered_after_the_tool_result() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let (agent_sender, mut agent_events) = mpsc::channel(10);
+        state.agent_tx = agent_sender;
+        let board = crate::agent::blackboard::Blackboard::default();
+        let interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
+        state.wait_interrupt = Some(interrupt.clone());
+        let wait_tool = Arc::new(tools::board_wait::BoardWaitTool::new(
+            board, interrupt, 30, 30,
+        ));
+        let mut registry = ToolRegistry::new();
+        registry.register(wait_tool.clone());
+        state.registry = Arc::new(registry);
+        let (mut manager, children) = manager_capturing_children(None);
+        let child_id = spawn_child(&mut manager, "reader");
+        let mut child_messages = manager.take_message_receiver().unwrap();
+        let child_link = children.lock().unwrap()[0].link.clone();
+        state.subagent_manager = Some(manager);
+        state.is_subagent = false;
+        state.mode = AgentMode::ToolPending;
+
+        let call_id = Uuid::new_v4();
+        let arguments = serde_json::json!({"key": "result.reader"});
+        state.context.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            vec![ToolCallRequest {
+                id: call_id,
+                name: "board_wait".into(),
+                arguments: arguments.clone(),
+                persisted_title_arguments: vec![],
+            }],
+        );
+        state
+            .pending_tools
+            .push_back(PendingTool::new(wait_tool.create_call(call_id, arguments)));
+        state.advance_tool_queue(false).await;
+        assert!(matches!(updates.try_recv(), Ok(UiUpdate::ToolStart { id, .. }) if id == call_id));
+        tokio::task::yield_now().await;
+        assert!(
+            agent_events.try_recv().is_err(),
+            "board wait is still pending"
+        );
+
+        child_link
+            .message_sender
+            .send(crate::subagent_messaging::SubagentMessage {
+                sender_run_id: child_id,
+                text: "please clarify the task".into(),
+                awaiting_reply: true,
+            })
+            .await
+            .unwrap();
+        state
+            .handle_subagent_message(child_messages.recv().await.unwrap())
+            .await;
+        assert!(!state.current_tool_cancel.as_ref().unwrap().is_cancelled());
+        let (generation, event) = tokio::time::timeout(Duration::from_secs(1), agent_events.recv())
+            .await
+            .expect("child message must wake the board wait")
+            .expect("board wait result");
+        assert!(matches!(&event, AgentEvent::ToolDone { id, result, .. }
+            if *id == call_id && serde_json::from_str::<serde_json::Value>(result).unwrap()["outcome"] == "message_received"));
+        state.handle_agent_event(generation, event).await;
+        let messages = state.context.messages();
+        let result_index = messages
+            .iter()
+            .position(|message| {
+                matches!(message,
+            Message::ToolResult { value } if value.id == call_id)
+            })
+            .unwrap();
+        let notice_index = messages
+            .iter()
+            .position(|message| {
+                matches!(message,
+            Message::User { content, .. } if content.contains("please clarify the task"))
+            })
+            .unwrap();
+        assert!(
+            result_index < notice_index,
+            "tool result precedes the message notice"
+        );
+        assert_eq!(
+            state.mode,
+            AgentMode::Streaming,
+            "parent resumes to read the message"
+        );
+    });
+}
+
+#[test]
+fn queued_message_interrupts_each_board_wait_in_the_same_batch() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let (agent_sender, mut agent_events) = mpsc::channel(10);
+        state.agent_tx = agent_sender;
+        let board = crate::agent::blackboard::Blackboard::default();
+        let interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
+        state.wait_interrupt = Some(interrupt.clone());
+        let wait_tool = Arc::new(tools::board_wait::BoardWaitTool::new(
+            board, interrupt, 30, 30,
+        ));
+        let mut registry = ToolRegistry::new();
+        registry.register(wait_tool.clone());
+        state.registry = Arc::new(registry);
+        state.is_subagent = false;
+        state.mode = AgentMode::ToolPending;
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let arguments = serde_json::json!({"key":"result"});
+        state.context.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            ids.iter()
+                .map(|id| ToolCallRequest {
+                    id: *id,
+                    name: "board_wait".into(),
+                    arguments: arguments.clone(),
+                    persisted_title_arguments: vec![],
+                })
+                .collect(),
+        );
+        for id in ids {
+            state.pending_tools.push_back(PendingTool::new(
+                wait_tool.create_call(id, arguments.clone()),
+            ));
+        }
+        state.advance_tool_queue(false).await;
+        assert!(matches!(updates.try_recv(), Ok(UiUpdate::ToolStart { id, .. }) if id == ids[0]));
+        state
+            .handle_subagent_message(crate::subagent_messaging::SubagentMessage {
+                sender_run_id: Uuid::new_v4(),
+                text: "please inspect the logs".into(),
+                awaiting_reply: false,
+            })
+            .await;
+        for expected_id in ids {
+            let (generation, event) =
+                tokio::time::timeout(Duration::from_secs(1), agent_events.recv())
+                    .await
+                    .expect("each wait must wake while the notice is pending")
+                    .unwrap();
+            assert!(matches!(&event, AgentEvent::ToolDone { id, result, .. }
+                if *id == expected_id && serde_json::from_str::<serde_json::Value>(result).unwrap()["outcome"] == "message_received"));
+            state.handle_agent_event(generation, event).await;
+        }
+        let messages = state.context.messages();
+        let last_result = messages
+            .iter()
+            .position(|message| {
+                matches!(message,
+            Message::ToolResult { value } if value.id == ids[1])
+            })
+            .unwrap();
+        let notice = messages
+            .iter()
+            .position(|message| {
+                matches!(message,
+            Message::User { content, .. } if content.contains("please inspect the logs"))
+            })
+            .unwrap();
+        assert!(last_result < notice);
+    });
+}
+
+#[test]
+fn discarded_message_does_not_interrupt_a_later_board_wait() {
+    crate::test_support::run_locked_paused(async {
+        for discard in ["stop", "clear", "stream error", "tool limit"] {
+            let (mut state, _updates) = run_state();
+            let board = crate::agent::blackboard::Blackboard::default();
+            let interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
+            state.wait_interrupt = Some(interrupt.clone());
+            state.is_subagent = false;
+            state.mode = AgentMode::Streaming;
+            state
+                .handle_subagent_message(crate::subagent_messaging::SubagentMessage {
+                    sender_run_id: Uuid::new_v4(),
+                    text: "please inspect the logs".into(),
+                    awaiting_reply: false,
+                })
+                .await;
+            match discard {
+                "stop" => {
+                    state
+                        .handle_command(Some(AgentCommand::Stop {
+                            reason: String::new(),
+                        }))
+                        .await;
+                }
+                "clear" => {
+                    state.handle_command(Some(AgentCommand::ClearContext)).await;
+                }
+                "stream error" => {
+                    state
+                        .handle_agent_event(
+                            state.generation,
+                            AgentEvent::StreamError("error".into()),
+                        )
+                        .await;
+                }
+                "tool limit" => {
+                    state
+                        .handle_agent_event(
+                            state.generation,
+                            AgentEvent::ToolCallLimitExceeded { limit: 6 },
+                        )
+                        .await;
+                }
+                _ => unreachable!(),
+            }
+            assert!(state.pending_steers.is_empty());
+            let wait_tool = tools::board_wait::BoardWaitTool::new(board, interrupt, 30, 30);
+            let call = wait_tool.create_call(Uuid::new_v4(), serde_json::json!({"key":"result"}));
+            let wait = call.run();
+            tokio::pin!(wait);
+            let early = tokio::time::timeout(Duration::from_secs(1), &mut wait).await;
+            assert!(
+                early.is_err(),
+                "message discarded by {discard} must not wake a later wait"
+            );
+        }
+    });
+}
+
+#[test]
+fn delivered_message_does_not_interrupt_a_later_board_wait() {
+    crate::test_support::run_locked_paused(async {
+        for mode in [AgentMode::Streaming, AgentMode::ToolPending] {
+            let (mut state, _updates) = run_state();
+            let board = crate::agent::blackboard::Blackboard::default();
+            let interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
+            state.wait_interrupt = Some(interrupt.clone());
+            state.is_subagent = false;
+            state.mode = mode;
+
+            state
+                .handle_subagent_message(crate::subagent_messaging::SubagentMessage {
+                    sender_run_id: Uuid::new_v4(),
+                    text: "please inspect the logs".to_string(),
+                    awaiting_reply: false,
+                })
+                .await;
+            let event = match mode {
+                AgentMode::Streaming => AgentEvent::StreamDone {
+                    partial: "finished streaming".to_string(),
+                },
+                AgentMode::ToolPending => {
+                    let id = Uuid::new_v4();
+                    state.context.push_assistant_tool_call(
+                        String::new(),
+                        AssistantStatus::Complete,
+                        vec![ToolCallRequest {
+                            id,
+                            name: "read".to_string(),
+                            arguments: serde_json::json!({}),
+                            persisted_title_arguments: vec![],
+                        }],
+                    );
+                    result_event(id, "read", "finished tool".to_string(), false)
+                }
+                _ => unreachable!(),
+            };
+            state.handle_agent_event(state.generation, event).await;
+            assert!(state.context.messages().iter().any(|message| matches!(
+                message,
+                Message::User { content, .. } if content.contains("please inspect the logs")
+            )));
+
+            let wait_tool = tools::board_wait::BoardWaitTool::new(board.clone(), interrupt, 30, 30);
+            let call = wait_tool.create_call(Uuid::new_v4(), serde_json::json!({"key":"result"}));
+            let wait = call.run();
+            tokio::pin!(wait);
+            let early = tokio::time::timeout(Duration::from_secs(1), &mut wait).await;
+            if let Ok(result) = early {
+                panic!(
+                    "the message already delivered during {mode:?} must not wake a later wait: {}",
+                    result
+                        .map(|value| value.text())
+                        .unwrap_or_else(|error| error.to_string())
+                );
+            }
+            board
+                .apply(
+                    crate::agent::blackboard::BoardAuthor::Harness,
+                    crate::agent::blackboard::BoardOperation::Set {
+                        key: crate::agent::blackboard::BoardKey::parse("result").unwrap(),
+                        text: "complete".to_string(),
+                    },
+                )
+                .unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(1), &mut wait)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&result.text()).unwrap()["outcome"],
+                "revision"
+            );
+        }
+    });
+}
+
+#[test]
+fn queued_messages_interrupt_a_board_wait_without_cancelling_work() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
+        state.wait_interrupt = Some(interrupt.clone());
+        state.mode = AgentMode::ToolPending;
+
+        state
+            .handle_command(Some(AgentCommand::Prompt("new direction".to_string())))
+            .await;
+        assert_eq!(state.mode, AgentMode::ToolPending, "never cancels work");
+        tokio::time::timeout(Duration::from_secs(1), interrupt.interrupted())
+            .await
+            .expect("a queued user message interrupts the wait");
+
+        state.parent_link = Some(parent_link_for_test());
+        state
+            .handle_command(Some(AgentCommand::ParentMessage {
+                text: "check the logs".to_string(),
+            }))
+            .await;
+        tokio::time::timeout(Duration::from_secs(1), interrupt.interrupted())
+            .await
+            .expect("a parent message interrupts the wait");
+    });
+}
+
+#[test]
+fn the_board_is_closed_when_the_root_loop_ends_but_not_when_a_subagent_ends() {
+    let board = crate::agent::blackboard::Blackboard::default();
+    drop(RootBoardCloser::new(Some(board.clone()), true));
+    assert!(!board.is_closed());
+    drop(RootBoardCloser::new(Some(board.clone()), false));
+    assert!(board.is_closed());
+    board.reopen();
+    assert!(!board.is_closed(), "a new root prompt can reopen the board");
+}
+
+#[test]
+fn only_the_root_closes_the_board_on_stop_and_reopens_it_on_the_next_prompt() {
+    crate::test_support::run_locked(async {
+        let board = crate::agent::blackboard::Blackboard::default();
+        let (mut subagent_state, _updates) = run_state();
+        subagent_state.board = Some(board.clone());
+        subagent_state.is_subagent = true;
+        subagent_state
+            .handle_command(Some(AgentCommand::Stop {
+                reason: "stop".to_string(),
+            }))
+            .await;
+        assert!(!board.is_closed(), "a subagent stop leaves the board open");
+
+        let (mut root_state, _updates) = run_state();
+        root_state.board = Some(board.clone());
+        root_state.is_subagent = false;
+        root_state
+            .handle_command(Some(AgentCommand::Stop {
+                reason: "stop".to_string(),
+            }))
+            .await;
+        assert!(board.is_closed());
+
+        root_state.mode = AgentMode::Idle;
+        root_state
+            .handle_command(Some(AgentCommand::Prompt("again".to_string())))
+            .await;
+        assert!(!board.is_closed(), "the next root prompt reopens the board");
     });
 }

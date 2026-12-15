@@ -129,7 +129,7 @@ pub(super) fn append_tool_layout(
     let style = BubbleStyle::new(tool_bubble_border_color());
     if message::is_message_tool(bubble.name) {
         // The title is a single row; the cache renders it apart from the body.
-        message::append_message_bubble(lines, bubble, &style, wrap_width);
+        message::append_message_bubble(lines, bubble, &style, wrap_width, chrome_only);
         let body_start = bubble_start_row + 1;
         if chrome_only {
             lines.truncate(body_start);

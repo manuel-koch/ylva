@@ -76,6 +76,8 @@ pub struct AppState {
     /// rendering as `Queued` bubbles, not yet committed to `chat_entries`.
     /// See `queue_steer_message` / `commit_queued_steer_messages`.
     pub queued_steer_texts: Vec<String>,
+    /// The root's agent messages not yet seen by the model; see `queue_agent_message_to`.
+    pub queued_agent_messages: Vec<super::QueuedAgentMessage>,
     /// "Switched to…" notices whose model change the agent has not applied
     /// yet, oldest first. They render below the live bubble and move into
     /// `chat_entries` on `UiUpdate::ModelChangeApplied`, so the transcript
@@ -145,6 +147,9 @@ pub struct AppState {
 
     // ── status popup ────────────────────────────────────────────────────────
     pub status_popup: StatusPopupState,
+    pub board_popup: BoardPopupState,
+    /// The root agent's shared board, read when `/board` opens its popup.
+    pub board: Option<crate::agent::blackboard::Blackboard>,
 
     /// Second page of the tool-approval prompt, shown over it.
     pub grant_dialog: Option<GrantDialogState>,
@@ -186,8 +191,9 @@ pub struct AppState {
     /// whenever the next queued subagent started, corrupting whichever
     /// subagent's conversation the user was currently viewing.
     pub subagent_conversations: HashMap<Uuid, SubagentConversation>,
-    /// Instant each `bash` call started running, keyed by tool bubble id;
-    /// drives the live duration counter while the bubble is `Running`.
+    /// Instant each `bash` or `board_wait` call started running, keyed by tool
+    /// bubble id; drives the live duration or countdown while the bubble is
+    /// `Running`.
     pub bash_started_at: HashMap<Uuid, Instant>,
     /// Provider/model identity for each constructed subagent engine, keyed by
     /// subagent run id. Subagent conversations can remain drillable after a run
@@ -338,6 +344,7 @@ impl AppState {
             chat_entries: Vec::new(),
             turn_buffer: TurnBuffer::default(),
             queued_steer_texts: Vec::new(),
+            queued_agent_messages: Vec::new(),
             pending_model_notices: Vec::new(),
 
             conversation: ConversationListState::default(),
@@ -364,6 +371,8 @@ impl AppState {
             agents_popup_restore: None,
 
             status_popup: StatusPopupState::default(),
+            board_popup: BoardPopupState::default(),
+            board: None,
             grant_dialog: None,
 
             clarify_banner_state: ClarifyBannerState::default(),
@@ -416,6 +425,7 @@ impl AppState {
         self.chat_entries.clear();
         self.turn_buffer = TurnBuffer::default();
         self.queued_steer_texts.clear();
+        self.queued_agent_messages.clear();
         self.pending_model_notices.clear();
         self.steer_indicator = false;
         self.subagent_conversations.clear();

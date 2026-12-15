@@ -101,6 +101,9 @@ pub(in crate::agent) async fn sweep_compaction_and_report(
             .await;
     }
     if result.prefix_dropped || result.summary_applied {
+        if let Some(notice) = compaction.board_index_notice() {
+            context.push_async_harness_notice(notice);
+        }
         context.persist_model_projection();
         send_context_usage_estimate(
             ui_tx,

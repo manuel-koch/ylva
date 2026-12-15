@@ -303,7 +303,15 @@ pub(super) fn status_lines(snapshot: &StatusSnapshot, width: usize) -> Vec<Line<
     ));
     let total_calls: usize = snapshot.tool_call_counts.values().sum();
     let tools_heading = format!("Tools ({total_calls})");
-    let label_width = LABEL_WIDTH.max(tools_heading.len() + 1);
+    let board_heading = snapshot
+        .board_entries
+        .as_ref()
+        .map(|entries| format!("Board ({})", entries.len()));
+    let label_width = LABEL_WIDTH.max(tools_heading.len() + 1).max(
+        board_heading
+            .as_ref()
+            .map_or(0, |heading| heading.len() + 1),
+    );
     let tool_labels = tool_labels(snapshot);
     let tool_names = wrap_comma_separated(&tool_labels, width.saturating_sub(label_width).max(1));
     for (index, tool_line) in tool_names.into_iter().enumerate() {
@@ -315,6 +323,24 @@ pub(super) fn status_lines(snapshot: &StatusSnapshot, width: usize) -> Vec<Line<
     }
     if tool_labels.is_empty() {
         lines.push(field_with_width(&tools_heading, "none", label_width));
+    }
+    if let (Some(heading), Some(entries)) = (&board_heading, &snapshot.board_entries) {
+        let board_labels: Vec<String> = entries
+            .iter()
+            .map(|(key, status)| format!("{key} ({})", status.as_str()))
+            .collect();
+        let board_lines =
+            wrap_comma_separated(&board_labels, width.saturating_sub(label_width).max(1));
+        for (index, board_line) in board_lines.into_iter().enumerate() {
+            lines.push(field_with_width(
+                if index == 0 { heading } else { "" },
+                board_line,
+                label_width,
+            ));
+        }
+        if board_labels.is_empty() {
+            lines.push(field_with_width(heading, "none", label_width));
+        }
     }
 
     append_timeline(&mut lines, snapshot, width);

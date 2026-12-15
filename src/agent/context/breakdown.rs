@@ -49,9 +49,9 @@ fn category_for_origin(origin: &PromptOrigin) -> ContextCategory {
         PromptOrigin::InstructionFile { source } => ContextCategory::InstructionFile {
             source: source.clone(),
         },
-        PromptOrigin::AgentPersona | PromptOrigin::SkillAdvertisement => {
-            ContextCategory::AgentPrompt
-        }
+        PromptOrigin::AgentPersona
+        | PromptOrigin::SkillAdvertisement
+        | PromptOrigin::AgentRules => ContextCategory::AgentPrompt,
         PromptOrigin::Unattributed => ContextCategory::UnattributedSystemPrompt,
     }
 }

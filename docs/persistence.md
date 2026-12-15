@@ -28,16 +28,21 @@ unavailable.
 A subagent's transcript is a session file of its own in the same
 `<project_key>` directory. Ylva writes it once, when the subagent finishes.
 
-Messages between a parent and a subagent add no record type. A subagent stores a
-parent's message as a hidden user message with `kind` `parent_message` (a subagent's
-message to its parent is an ordinary hidden harness notice in the parent), and the
-sender's call as its ordinary tool call and result. The parent's answer to a waiting
+Messages between a parent and a subagent add no record type. The recipient stores
+each message as a hidden user message whose `content` is the model-facing notice and
+whose `kind` is `{"agent_message":{"sender":...,"text":...}}`. `sender` is `"parent"`
+or `{"subagent":{"run_id":...,"label":...}}`, and `text` is the raw message, so a
+resumed transcript rebuilds the message bubble without parsing `content`. The
+sender's call is its ordinary tool call and result. The parent's answer to a waiting
 `message_parent` call is that call's tool result, marked by a `["reply","received"]`
-entry in its `summary`. Older builds cannot read a transcript with a `parent_message`
-kind.
+entry in its `summary`. Older builds cannot read a transcript with an `agent_message`
+kind. The legacy `parent_message` kind (a bare string, written by development builds
+before `agent_message`) is still read: it counts as active input but has no bubble on
+resume.
 
 The session listing's turn count (`user_turns`) counts the active input of a
-transcript: user messages of `kind` `explicit` or `parent_message`, and `message_parent`
+transcript: user messages of `kind` `explicit`, `parent_message` or an `agent_message`
+from the parent, and `message_parent`
 results marked as a reply. Hidden harness notices, and user messages whose `kind` is
 missing or unknown, are not counted.
 
@@ -268,6 +273,17 @@ completion timestamps as a display-only estimate. A parent stop records a
 cancelled result for every scheduler-admitted run, even if its loop never began;
 a queued-only cancellation gets no synthetic lifecycle pair. Cloning preserves
 these distinctions. Orphaned runs have no measured completion duration.
+
+### `board_write` / `board_delete`
+
+Ylva writes them to the root session for every accepted change of the shared agent blackboard;
+subagent transcripts carry none. A `board_write` holds the full entry after the write, so resume
+folds the events without replaying operations: `revision` (the board-wide counter), `key`, `text`,
+`author` (`root`, `harness` or a run id), `status` (`open`, `in_progress`, `done` or `failed`) and,
+for a claimed entry, `claimant` (`root` or a run id). A `board_delete` holds `revision`, `key` and
+`author`. On resume the last event per key wins, and every entry still `in_progress` is reopened by
+the harness with one more `board_write` and a notice to the agent. A board announcement after a
+compaction is a normal `message` event, not a board event.
 
 ### `compaction`
 

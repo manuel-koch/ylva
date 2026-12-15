@@ -1094,6 +1094,23 @@ async fn user_turns_count_only_active_input() {
         content: "hidden notice".to_string(),
         kind: UserMessageKind::ImplicitToolNote,
     });
+    store.record_message(&Message::User {
+        content: "notice".to_string(),
+        kind: UserMessageKind::AgentMessage {
+            sender: crate::agent::AgentMessageSender::Parent,
+            text: "steer".to_string(),
+        },
+    });
+    store.record_message(&Message::User {
+        content: "notice".to_string(),
+        kind: UserMessageKind::AgentMessage {
+            sender: crate::agent::AgentMessageSender::Subagent {
+                run_id: Uuid::new_v4(),
+                label: "Reader".to_string(),
+            },
+            text: "done".to_string(),
+        },
+    });
     store.record_message(&parent_reply(vec![(
         reply_key.to_string(),
         reply_value.to_string(),
@@ -1103,7 +1120,7 @@ async fn user_turns_count_only_active_input() {
 
     let key = project_key(temp.path());
     let summary = Store::list_sessions(&chats_root, &key).unwrap().remove(0);
-    assert_eq!(summary.user_turns, 3);
+    assert_eq!(summary.user_turns, 4);
 
     // Messages without a kind, or with one this build does not know, never count.
     let mut transcript = std::fs::read_to_string(&summary.path).unwrap();
@@ -1118,5 +1135,98 @@ async fn user_turns_count_only_active_input() {
     }
     std::fs::write(&summary.path, transcript).unwrap();
     let summary = Store::list_sessions(&chats_root, &key).unwrap().remove(0);
-    assert_eq!(summary.user_turns, 3);
+    assert_eq!(summary.user_turns, 4);
+}
+
+#[tokio::test]
+async fn session_summary_counts_board_entries_and_unfinished_ones() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let chats_root = temp.path().join("chats");
+    let store = Store::create(
+        &chats_root,
+        temp.path(),
+        Uuid::new_v4(),
+        "openrouter",
+        "gpt-4o",
+        None,
+    )
+    .expect("session");
+    store.record_message(&user_message("task"));
+    store.flush().await;
+    let key = project_key(temp.path());
+    let summary = Store::list_sessions(&chats_root, &key).unwrap().remove(0);
+    assert_eq!(
+        (summary.board_entry_count, summary.board_unfinished_count),
+        (0, 0)
+    );
+
+    let mut transcript = std::fs::read_to_string(&summary.path).unwrap();
+    let write = |key: &str, status: &str| {
+        serde_json::json!({"type": "board_write", "version": 1, "timestamp": "2030-01-01T00:00:00Z",
+            "revision": 1, "key": key, "text": "t", "author": "root", "status": status, "claimant": null})
+    };
+    let delete = serde_json::json!({"type": "board_delete", "version": 1,
+        "timestamp": "2030-01-01T00:00:00Z", "revision": 4, "key": "gone", "author": "root"});
+    for event in [
+        write("a", "open"),
+        write("b", "in_progress"),
+        write("c", "done"),
+        write("gone", "open"),
+        delete,
+    ] {
+        transcript.push_str(&format!("{event}\n"));
+    }
+    std::fs::write(&summary.path, transcript).unwrap();
+    let summary = Store::list_sessions(&chats_root, &key).unwrap().remove(0);
+    assert_eq!(
+        (summary.board_entry_count, summary.board_unfinished_count),
+        (3, 2)
+    );
+}
+
+#[test]
+fn board_events_fold_into_entries_revision_and_totals() {
+    let claimant = Uuid::new_v4();
+    let write = |revision, key: &str, text: &str, status: &str, claimant: Option<String>| {
+        StoreEvent::BoardWrite {
+            version: 1,
+            timestamp: "2026-01-01T00:00:00.000Z".to_string(),
+            revision,
+            key: key.to_string(),
+            text: text.to_string(),
+            author: "root".to_string(),
+            status: status.to_string(),
+            claimant,
+        }
+    };
+    let events = vec![
+        write(1, "plan", "first", "open", None),
+        write(
+            2,
+            "task",
+            "claimed",
+            "in_progress",
+            Some(claimant.to_string()),
+        ),
+        write(3, "plan", "second", "open", None),
+        write(4, "gone", "x", "open", None),
+        StoreEvent::BoardDelete {
+            version: 1,
+            timestamp: "2026-01-01T00:00:01.000Z".to_string(),
+            revision: 5,
+            key: "gone".to_string(),
+            author: "root".to_string(),
+        },
+        write(6, "bad key", "skipped", "open", None),
+    ];
+    let board = super::super::replay::board_state_from_events(&events);
+    assert_eq!(board.revision(), 5);
+    assert_eq!(board.entries().len(), 2);
+    assert_eq!(board.entry("plan").unwrap().text, "second");
+    assert_eq!(
+        board.entry("task").unwrap().claimant,
+        Some(crate::agent::blackboard::BoardAuthor::Run(claimant))
+    );
+    assert_eq!(board.total_bytes(), "second".len() + "claimed".len());
+    assert_eq!(board.unfinished_count(), 2);
 }

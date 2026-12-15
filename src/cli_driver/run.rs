@@ -23,7 +23,9 @@ use super::invocation_render::{
     capitalize_first, display_title_for, render_content_sections, render_denied_invocation,
     render_invocation_from_title_arguments,
 };
-use super::output::{flush_stream_section, write_cli_styled_line, CliOutputOptions, StreamSection};
+use super::output::{
+    board_change_line, flush_stream_section, write_cli_styled_line, CliOutputOptions, StreamSection,
+};
 use super::title_driver::TitleDriver;
 use crate::agent::cli_approval_unavailable_reason;
 use crate::agent::tools::clarify::ClarifyTool;
@@ -589,7 +591,8 @@ pub(super) async fn run_cli_to_with_title(
                     response_finished = true;
                 }
             }
-            Some(UiUpdate::SteerQueued { .. })
+            Some(UiUpdate::AgentMessagesCommitted { .. })
+            | Some(UiUpdate::SteerQueued { .. })
             | Some(UiUpdate::SteerApplied { .. })
             | Some(UiUpdate::ModelChangeApplied)
             | Some(UiUpdate::GrantPreview { .. })
@@ -654,12 +657,20 @@ pub(super) async fn run_cli_to_with_title(
                     }
                 }
             }
-            Some(UiUpdate::AgentMessage {
-                run_id,
-                from,
-                subject,
-                text,
-            }) => {
+            Some(
+                UiUpdate::AgentMessage {
+                    run_id,
+                    from,
+                    subject,
+                    text,
+                }
+                | UiUpdate::AgentMessageQueued {
+                    run_id,
+                    from,
+                    subject,
+                    text,
+                },
+            ) => {
                 let prefix = run_id
                     .map(|run_id| format!("[subagent {run_id}] "))
                     .unwrap_or_default();
@@ -725,6 +736,29 @@ pub(super) async fn run_cli_to_with_title(
                         "cli_driver: StreamCancelled but subagents still outstanding, waiting for them"
                     );
                 }
+            }
+            Some(UiUpdate::BoardChange {
+                author,
+                key,
+                revision,
+                status,
+                deleted,
+                text,
+            }) => {
+                write_cli_styled_line(
+                    out,
+                    &board_change_line(
+                        author,
+                        &key,
+                        revision,
+                        status,
+                        deleted,
+                        &crate::agent::blackboard::board_excerpt(&text),
+                    ),
+                    notice_color(),
+                    false,
+                    output_options,
+                )?;
             }
             // A stop with no stream in flight ends with `AgentIdle` instead of
             // `StreamCancelled`, so an interrupted run also ends here.

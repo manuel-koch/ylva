@@ -105,9 +105,13 @@ impl RunState {
             )
             .await;
             self.advance_tool_queue(true).await;
-        } else if pending.call.name() == tools::get_subagent_status::GetSubagentStatusTool::NAME {
+        } else if matches!(
+            pending.call.name(),
+            tools::get_subagent_status::GetSubagentStatusTool::NAME
+                | tools::board_read::BoardReadTool::NAME
+        ) {
             if !self
-                .status_pacing
+                .poll_pacing
                 .start(
                     pending,
                     &mut self.subagent_manager,
@@ -526,6 +530,7 @@ impl RunState {
             breakdown,
             timeline,
             finished_subagent: false,
+            board_entries: None,
         }
     }
 
@@ -678,6 +683,7 @@ impl RunState {
                     )
                     .await;
                     self.iterations = 1;
+                    self.reopen_board_for_root_prompt();
                     self.context.push_user(text);
                     self.mode = AgentMode::Streaming;
                     if self.startup_checks_finished {
@@ -690,6 +696,7 @@ impl RunState {
                     // stream. Queued from ToolPending too; injection
                     // is deferred (Phase 4 adds descope_pending_tools).
                     self.pending_steers.push_back(PendingSteer::User(text));
+                    self.interrupt_board_wait();
                     let _ = self
                         .ui_tx
                         .send(UiUpdate::SteerQueued {
@@ -843,7 +850,8 @@ impl RunState {
                     .take()
                     .map(|started| started.elapsed());
                 self.reset_compaction().await;
-                self.status_pacing
+                self.close_board_for_root_stop();
+                self.poll_pacing
                     .cancel(&mut self.context, &self.ui_tx, self.own_run_id)
                     .await;
                 if let Some(manager) = self.subagent_manager.as_mut() {
@@ -936,13 +944,16 @@ impl RunState {
                     self.mode = AgentMode::Idle;
                     let _ = self.ui_tx.send(UiUpdate::StreamCancelled).await;
                 }
-                self.pending_steers.clear();
+                self.discard_pending_steers().await;
                 if let Some(cancel_token) = self.current_cancel.take() {
                     cancel_token.cancel();
                 }
                 let tool_was_running = self.current_tool_cancel.is_some();
                 if let Some(tool_cancel) = self.current_tool_cancel.take() {
                     tool_cancel.cancel();
+                }
+                if let Some(interrupt) = &self.wait_interrupt {
+                    interrupt.clear();
                 }
                 if self.mode == AgentMode::ClarifyPending {
                     if let Some(pending) = self.pending_tools.pop_front() {
@@ -1069,7 +1080,7 @@ impl RunState {
                 }
             }
             AgentCommand::ClearContext => {
-                self.status_pacing.clear();
+                self.poll_pacing.clear();
                 self.clarify_started_at = None;
                 self.request_waiting_for_startup_checks = false;
                 self.clear_temporary_grants();
@@ -1095,6 +1106,9 @@ impl RunState {
                 }
                 if let Some(tool_cancel) = self.current_tool_cancel.take() {
                     tool_cancel.cancel();
+                }
+                if let Some(interrupt) = &self.wait_interrupt {
+                    interrupt.clear();
                 }
                 if let Some(manager) = self.subagent_manager.as_mut() {
                     for cancelled in manager.cancel_all().await {

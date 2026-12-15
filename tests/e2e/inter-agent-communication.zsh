@@ -82,11 +82,14 @@ seperator
 #         the bubble shows the message
 ylva << '__EOT__'
 Spawn a subagent to analyse the current implementation of ylva: it should read
-every Rust file under src/agent and summarize each module. After spawning it, do
-your own work meanwhile instead of waiting: read docs/implementation-notes.md
-and list its main sections. Then steer the subagent with steer_subagent to
-summarize only src/agent/tool_queue.rs and src/agent/runtime.rs from now on, and
-report its final result.
+every Rust file under `src/agent` and summarize each module.
+
+After spawning it, do your own work meanwhile instead of waiting:
+read docs/implementation-notes.md and list its main sections.
+
+Then steer the subagent with steer_subagent to summarize only
+`src/agent/tool_queue.rs` and `src/agent/runtime.rs` from now on,
+and report its final result.
 __EOT__
 
 seperator

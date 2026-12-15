@@ -42,7 +42,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
     compaction_boundary: Option<usize>,
     model_changes: &[ModelChangeRecord],
 ) -> Vec<ChatEntry> {
-    let tool_calls = messages
+    let calls_by_id = messages
         .iter()
         .filter_map(|message| match message {
             Message::Assistant { tool_calls, .. } => Some(tool_calls),
@@ -50,13 +50,16 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
         })
         .flatten()
         .map(|call| {
+            let mut title_arguments = call.title_arguments();
+            super::label_subagent_recipient(&call.name, &mut title_arguments, |run_id| {
+                subagent_runs
+                    .iter()
+                    .find(|run| run.run_id == run_id)
+                    .map(|run| run.label.clone())
+            });
             (
                 call.id,
-                (
-                    call.name.clone(),
-                    call.arguments.clone(),
-                    call.title_arguments(),
-                ),
+                (call.name.clone(), call.arguments.clone(), title_arguments),
             )
         })
         .collect::<HashMap<_, _>>();
@@ -88,6 +91,16 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                 state: UserMessageState::Sent,
             }),
             Message::User {
+                kind: UserMessageKind::AgentMessage { sender, text },
+                ..
+            } => entries.push(ChatEntry::AgentMessage {
+                id: Uuid::new_v4(),
+                from: sender.role().to_string(),
+                subject: sender.subject(),
+                text: text.clone(),
+                collapsed: true,
+            }),
+            Message::User {
                 kind: UserMessageKind::ImplicitToolNote | UserMessageKind::ParentMessage,
                 ..
             }
@@ -110,7 +123,10 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                         state: Box::new(ToolCallState::Running {
                             arguments: call.arguments.clone(),
                             content_sections: vec![],
-                            title_arguments: call.title_arguments(),
+                            title_arguments: calls_by_id
+                                .get(&call.id)
+                                .map(|(_, _, title_arguments)| title_arguments.clone())
+                                .unwrap_or_default(),
                             progress_arguments: vec![],
                         }),
                         collapsed: call.name != crate::agent::tools::clarify::ClarifyTool::NAME,
@@ -132,7 +148,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                         ..
                     },
             } => {
-                let (arguments, title_arguments) = tool_calls
+                let (arguments, title_arguments) = calls_by_id
                     .get(id)
                     .map(|(_, arguments, title_arguments)| {
                         (arguments.clone(), title_arguments.clone())
@@ -209,7 +225,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
                 content_sections,
                 ..
             } => {
-                let (arguments, title_arguments) = tool_calls
+                let (arguments, title_arguments) = calls_by_id
                     .get(id)
                     .map(|(_, arguments, title_arguments)| {
                         (arguments.clone(), title_arguments.clone())
@@ -243,7 +259,7 @@ pub(in crate::tui_reducer_state) fn project_messages_with_subagent_runs(
         if subagent_run.call_id.is_nil() {
             continue;
         }
-        let (name, arguments, title_arguments) = tool_calls
+        let (name, arguments, title_arguments) = calls_by_id
             .get(&subagent_run.call_id)
             .cloned()
             .unwrap_or_else(|| {
@@ -377,6 +393,22 @@ fn replace_or_append_tool_bubble(
     });
 }
 
+fn apply_message_expansion_config(entries: &mut [ChatEntry], config: &crate::config::TuiConfig) {
+    for entry in entries {
+        match entry {
+            ChatEntry::ToolBubble {
+                name, collapsed, ..
+            } if super::tools::is_inter_agent_message_tool(name) => {
+                *collapsed = super::tools::tool_arrives_collapsed(config, name);
+            }
+            ChatEntry::AgentMessage { collapsed, .. } => {
+                *collapsed = !config.auto_expand_inter_agent_messages;
+            }
+            _ => {}
+        }
+    }
+}
+
 impl AppState {
     /// Replace the root view-model with a projection of a hydrated session.
     /// Persisted user messages also seed input history, while implicit
@@ -400,6 +432,7 @@ impl AppState {
             compaction_boundary,
             model_changes,
         );
+        apply_message_expansion_config(&mut self.chat_entries, &self.tui_config);
         self.input_history = messages
             .iter()
             .filter_map(|message| match message {
@@ -455,6 +488,7 @@ impl AppState {
                     compaction_boundary,
                     model_changes,
                 );
+                apply_message_expansion_config(&mut conversation.messages, &self.tui_config);
                 conversation.needs_lazy_load = false;
             }
         }

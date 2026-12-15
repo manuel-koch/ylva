@@ -216,6 +216,24 @@ pub(crate) fn status_popup_render_state(
     }
 }
 
+/// Snapshot of the board popup for one frame; empty unless it is shown.
+pub(crate) fn board_popup_render_state(
+    state: &AppState,
+) -> crate::tui_render_state::BoardPopupRenderState {
+    if !matches!(state.focus, crate::tui_reducer_state::Focus::BoardPopup) {
+        return Default::default();
+    }
+    crate::tui_render_state::BoardPopupRenderState {
+        snapshot: state.board_popup.snapshot.clone(),
+        scroll_offset: state.board_popup.scroll_offset,
+        popup_rect: state.layout.board_popup.rect,
+        visible_rows: state.layout.board_popup.visible_rows,
+        content_area: state.layout.board_popup.content_area,
+        rendered_lines: Vec::new(),
+        selection: state.board_popup.selection,
+    }
+}
+
 /// Project the canonical [`AppState`] to the legacy [`TuiState`] snapshot
 /// required by [`crate::tui_widgets::draw`].
 ///
@@ -458,6 +476,7 @@ fn project_snapshot(state: &AppState, include_content: bool) -> TuiState {
         },
         agents_popup: agents_popup_render_state(state),
         status_popup: status_popup_render_state(state),
+        board_popup: board_popup_render_state(state),
         grant_dialog: state.visible_grant_dialog().cloned(),
         grant_dialog_layout: state.layout.grant_dialog.clone(),
         clarify_banner_state: crate::tui_render_state::ClarifyBannerState {
@@ -567,6 +586,11 @@ fn sync_from_draw(state: &mut AppState, rendered: TuiState, button_areas: Option
     state.layout.status_popup.content_area = rendered.status_popup.content_area;
     state.status_popup.scroll_offset = rendered.status_popup.scroll_offset;
     state.status_popup.rendered_lines = rendered.status_popup.rendered_lines;
+    state.layout.board_popup.rect = rendered.board_popup.popup_rect;
+    state.layout.board_popup.visible_rows = rendered.board_popup.visible_rows;
+    state.layout.board_popup.content_area = rendered.board_popup.content_area;
+    state.board_popup.scroll_offset = rendered.board_popup.scroll_offset;
+    state.board_popup.rendered_lines = rendered.board_popup.rendered_lines;
     state.layout.grant_dialog = rendered.grant_dialog_layout;
     state.layout.help_popup.rect = rendered.help_popup.help_popup_rect;
     state.layout.help_popup.content_area = rendered.help_popup.help_content_area;

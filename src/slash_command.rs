@@ -28,6 +28,7 @@ pub const COMPACT_COMMAND_NAME: &str = "/compact";
 pub const SESSION_COMMAND_NAME: &str = "/session";
 pub const AGENTS_COMMAND_NAME: &str = "/agents";
 pub const STATUS_COMMAND_NAME: &str = "/status";
+pub const BOARD_COMMAND_NAME: &str = "/board";
 
 /// A recognized slash command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub enum SlashCommand {
     Agents,
     /// Open the status popup: engine, agent type and context usage by origin.
     Status,
+    /// Open the read-only popup listing the agents' shared board.
+    Board,
 }
 
 /// Static description of one entry in the slash-command allowlist.
@@ -115,6 +118,13 @@ pub const SLASH_COMMANDS: &[SlashCommandInfo] = &[
         aliases: &[],
         description: "Show engine, agent type and context usage",
         command: SlashCommand::Status,
+        accepts_argument: false,
+    },
+    SlashCommandInfo {
+        name: BOARD_COMMAND_NAME,
+        aliases: &[],
+        description: "Show the board shared by all agents",
+        command: SlashCommand::Board,
         accepts_argument: false,
     },
 ];
@@ -204,6 +214,7 @@ mod tests {
             ("/compact", SlashCommand::Compact),
             ("/agents", SlashCommand::Agents),
             ("/status", SlashCommand::Status),
+            ("/board", SlashCommand::Board),
         ] {
             assert_eq!(parse_slash_command(name), Some(command));
             assert_eq!(parse_slash_command(&format!("{name} \n")), Some(command));
@@ -269,7 +280,10 @@ mod tests {
         let suggestions = slash_command_suggestions("/");
         assert_eq!(
             suggestions.iter().map(|info| info.name).collect::<Vec<_>>(),
-            ["/clear", "/models", "/compact", "/session", "/agents", "/status", "/reset"]
+            [
+                "/clear", "/models", "/compact", "/session", "/agents", "/status", "/board",
+                "/reset"
+            ]
         );
         for suggestion in suggestions {
             assert_eq!(
@@ -284,6 +298,13 @@ mod tests {
         let suggestions = slash_command_suggestions("/st");
         assert_eq!(suggestions.len(), 1);
         assert_eq!(suggestions[0].command, SlashCommand::Status);
+    }
+
+    #[test]
+    fn a_board_prefix_suggests_only_board() {
+        let suggestions = slash_command_suggestions("/bo");
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].command, SlashCommand::Board);
     }
 
     #[test]
