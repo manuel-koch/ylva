@@ -52,7 +52,8 @@ audit:
 .PHONY: format-markdown
 format-markdown:
 	rumdl fmt --quiet $(REPO_ROOT)
-	[[ -d $(REPO_ROOT)/specs ]] && rumdl fmt --quiet --respect-gitignore=false $(REPO_ROOT)/specs
+	if [[ -d $(REPO_ROOT)/specs ]] ; then rumdl fmt --quiet --respect-gitignore=false $(REPO_ROOT)/specs ; fi
+	if [[ -d $(REPO_ROOT)/.specify/assessments ]] ; then rumdl fmt --quiet --respect-gitignore=false $(REPO_ROOT)/.specify/assessments ; fi
 
 # Run cargo fmt to enforce consistent formatting of Rust files
 .PHONY: format-rust
