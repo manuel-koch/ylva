@@ -531,6 +531,30 @@ fn bash_child_does_not_inherit_the_run_report_path() {
 }
 
 #[test]
+fn bash_child_does_not_inherit_the_request_dump_path() {
+    run_locked(async {
+        let name = crate::http::REQUEST_DUMP_PATH_ENVIRONMENT_VARIABLE;
+        std::env::set_var(name, "/home/user/dumps/request");
+        let result = run_bash(make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")), 10).await;
+        std::env::remove_var(name);
+        let result = result.expect("command should succeed");
+        assert_eq!(result.output.trim(), "[unset]");
+    });
+}
+
+#[test]
+fn bash_child_does_not_inherit_the_token_usage_dump_path() {
+    run_locked(async {
+        let name = crate::llm::token_usage::TOKEN_USAGE_DUMP_PATH_ENVIRONMENT_VARIABLE;
+        std::env::set_var(name, "/home/user/dumps/token_usage.jsonl");
+        let result = run_bash(make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")), 10).await;
+        std::env::remove_var(name);
+        let result = result.expect("command should succeed");
+        assert_eq!(result.output.trim(), "[unset]");
+    });
+}
+
+#[test]
 fn bash_child_sees_the_calling_session_id_and_never_an_inherited_one() {
     run_locked(async {
         let name = crate::active_session::SESSION_ID_ENVIRONMENT_VARIABLE;

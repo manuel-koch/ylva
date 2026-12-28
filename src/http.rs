@@ -173,10 +173,17 @@ impl RequestConcurrencyLimiter {
             .map_err(|_| anyhow::anyhow!("HTTP request concurrency limiter is closed"))
     }
 }
+/// Environment variable naming the request-dump path template.
+///
+/// Single source of truth for the name: [`RequestDumpSource`] resolves it from
+/// the process environment, and the `bash` tool removes it from the child
+/// environment so nested `ylva` runs cannot write into this run's dumps.
+pub(crate) const REQUEST_DUMP_PATH_ENVIRONMENT_VARIABLE: &str = "YLVA_REQUEST_DUMP_PATH";
+
 /// Source for a request-dump path template.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum RequestDumpSource {
-    /// Resolve `YLVA_REQUEST_DUMP_PATH` when the request starts.
+    /// Resolve [`REQUEST_DUMP_PATH_ENVIRONMENT_VARIABLE`] when the request starts.
     #[default]
     Environment,
     /// Use this explicit template instead of the process environment.
@@ -192,7 +199,7 @@ impl RequestDumpSource {
     fn template_path(&self) -> Option<PathBuf> {
         match self {
             RequestDumpSource::Environment => {
-                std::env::var_os("YLVA_REQUEST_DUMP_PATH").map(PathBuf::from)
+                std::env::var_os(REQUEST_DUMP_PATH_ENVIRONMENT_VARIABLE).map(PathBuf::from)
             }
             RequestDumpSource::Template(path) => Some(path.clone()),
         }

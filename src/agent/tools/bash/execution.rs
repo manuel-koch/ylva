@@ -65,6 +65,11 @@ pub async fn run_bash(args: BashInputArgs, timeout_secs: u64) -> Result<BashResu
         .arg(&args.command)
         // Nested `ylva` runs must not overwrite this run's report.
         .env_remove(crate::run_report::RUN_REPORT_PATH_ENVIRONMENT_VARIABLE)
+        // Nested `ylva` runs and other child HTTP clients must not write into
+        // this run's request dumps.
+        .env_remove(crate::http::REQUEST_DUMP_PATH_ENVIRONMENT_VARIABLE)
+        // Nested `ylva` runs must not append to this run's token-usage log.
+        .env_remove(crate::llm::token_usage::TOKEN_USAGE_DUMP_PATH_ENVIRONMENT_VARIABLE)
         .process_group(0)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

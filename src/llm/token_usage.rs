@@ -19,6 +19,13 @@ use std::sync::Mutex;
 use serde::Serialize;
 use uuid::Uuid;
 
+/// Environment variable naming the token-usage dump file.
+///
+/// Single source of truth for the name: [`TokenUsageDumpSource`] resolves it
+/// from the process environment, and the `bash` tool removes it from the child
+/// environment so nested `ylva` runs cannot append to this run's log.
+pub(crate) const TOKEN_USAGE_DUMP_PATH_ENVIRONMENT_VARIABLE: &str = "YLVA_TOKEN_USAGE_DUMP_PATH";
+
 /// Source for the opt-in metadata-only token observation log.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum TokenUsageDumpSource {
@@ -48,7 +55,7 @@ impl TokenUsageDumpSource {
 fn resolve_token_usage_dump_path(
     lookup: impl FnOnce(&str) -> Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
-    lookup("YLVA_TOKEN_USAGE_DUMP_PATH").map(PathBuf::from)
+    lookup(TOKEN_USAGE_DUMP_PATH_ENVIRONMENT_VARIABLE).map(PathBuf::from)
 }
 
 /// One local estimate paired with usage returned by that same model request.
