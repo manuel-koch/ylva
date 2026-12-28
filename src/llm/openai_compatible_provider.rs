@@ -307,6 +307,8 @@ pub struct OpenAiCompatibleProvider {
     extra_headers: Vec<(&'static str, &'static str)>,
     /// Interprets the backend's `/models` body and endpoint routing.
     model_catalog: std::sync::Arc<dyn ModelCatalog>,
+    /// Serializes provider-specific fields onto Responses requests too.
+    responses_request_body_customizer: Option<RequestBodyCustomizer>,
 }
 
 /// Translates a backend's `GET /models` body into [`ModelInfo`]s and tells
@@ -489,6 +491,7 @@ impl OpenAiCompatibleProvider {
             request_authorizer: None,
             extra_headers: Vec::new(),
             model_catalog: std::sync::Arc::new(DefaultModelCatalog),
+            responses_request_body_customizer: None,
         }
     }
 
@@ -521,6 +524,16 @@ impl OpenAiCompatibleProvider {
         model_catalog: std::sync::Arc<dyn ModelCatalog>,
     ) -> Self {
         self.model_catalog = model_catalog;
+        self
+    }
+
+    /// Apply the provider's custom fields to Responses requests. This is
+    /// opt-in because Responses uses different field names from Chat.
+    pub(crate) fn with_responses_request_body_customizer(
+        mut self,
+        request_body_customizer: RequestBodyCustomizer,
+    ) -> Self {
+        self.responses_request_body_customizer = Some(request_body_customizer);
         self
     }
 
@@ -748,6 +761,7 @@ impl Provider for OpenAiCompatibleProvider {
         let api_key = self.api_key.clone();
         let client = self.client.clone();
         let request_body_customizer = self.request_body_customizer;
+        let responses_request_body_customizer = self.responses_request_body_customizer;
         let request_body_redactor = self.request_body_redactor;
         let content_part_format = self.content_part_format;
         let provider_kind = self.provider_kind;
@@ -783,14 +797,18 @@ impl Provider for OpenAiCompatibleProvider {
                 content_part_format,
             );
             let request_body = if use_responses {
-                crate::llm::openai_responses::responses_request_body(
+                let mut request_body = crate::llm::openai_responses::responses_request_body(
                     &runtime_config.model,
                     &serialized_messages,
                     &tools,
                     runtime_config.temperature,
                     runtime_config.reasoning_effort.as_deref(),
                     runtime_config.max_output_tokens,
-                )
+                );
+                if let Some(customizer) = responses_request_body_customizer {
+                    customizer(&mut request_body, &runtime_config, session_id);
+                }
+                request_body
             } else {
                 let mut request_body = serde_json::json!({
                     "model": runtime_config.model,

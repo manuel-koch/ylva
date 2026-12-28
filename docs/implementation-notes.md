@@ -50,6 +50,11 @@ module inventories, constants or field lists; read the source.
 - Tracing: `Store` owns an immutable session span; handlers snapshot it per
   async scope and spawned work instruments its own future, so rollover never
   mutates an existing span. Each admitted subagent run keeps its parent store.
+- Provider request identity is distinct from transcript identity: root,
+  subagent, title and compaction calls use the root conversation UUID, while a
+  subagent transcript keeps its own session UUID. A subagent store derives the
+  request identity from its persisted `parent_session`, including after resume;
+  `/clear` and clones deliberately start new root identities.
 - Manual compaction is a typed outer-loop command. Candidates are estimated
   before mutating/persisting the live view and must strictly reduce it. The
   presenter rejects it in a subagent view before Enter suppression, so it
@@ -582,14 +587,19 @@ See [features](./features.md#cli-mode).
 - `MockProvider::with_reported_cost` scripts a cost for tests.
 - `OpenRouterProvider` sets its app attribution headers via the shared
   `extra_headers` (lowercase names: `HeaderName::from_static` panics on
-  uppercase). The referer comes from `CARGO_PKG_REPOSITORY`.
+  uppercase). The referer comes from `CARGO_PKG_REPOSITORY`. Its request-body
+  customizers add the root conversation UUID as `session_id` to both Chat
+  Completions and Responses for Logs → Sessions grouping and sticky routing.
+  Responses customization is opt-in because its standard fields differ from
+  Chat; Copilot therefore does not inherit OpenRouter's field.
 - `EdenAiProvider` sends one `x-edenai-tags: app=ylva,version=<version>`
   header the same way (built with `concat!`/`env!`, so pre-release versions
   must keep satisfying EdenAI's tag value rules, which a unit test checks).
   It is a usage label, not attribution, and no other provider sends it.
   Its request-body customizer (which, like every customizer, also receives the
   per-chat session id) sets the body `session_id` when one is known, for
-  EdenAI's cache-affine sticky routing.
+  EdenAI's cache-affine sticky routing. Like OpenRouter, it receives the root
+  conversation identity shared by subagent, title and compaction calls.
 
 ### Model usage token ledger
 

@@ -239,6 +239,7 @@ impl Store {
     #[expect(clippy::too_many_arguments)]
     pub(super) fn spawn_writer(
         session_id: Uuid,
+        root_conversation_id: Uuid,
         project_key: String,
         chats_root: PathBuf,
         path: PathBuf,
@@ -273,6 +274,7 @@ impl Store {
         Store {
             inner: Arc::new(StoreInner {
                 session_id,
+                root_conversation_id,
                 project_key,
                 chats_root,
                 path,

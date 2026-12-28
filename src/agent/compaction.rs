@@ -556,7 +556,7 @@ fn engine_with_raised_output_limit(
 async fn generate_summary(
     engine: Arc<dyn Engine>,
     request: Vec<Message>,
-    session_id: Option<uuid::Uuid>,
+    root_conversation_id: Option<uuid::Uuid>,
     cancellation_token: CancellationToken,
     request_dump_failure_handler: crate::http::RequestDumpFailureHandler,
     notice_sender: Option<(mpsc::Sender<super::UiUpdate>, Option<Uuid>)>,
@@ -573,7 +573,7 @@ async fn generate_summary(
     match stream_summary(
         engine.as_ref(),
         &request,
-        session_id,
+        root_conversation_id,
         &cancellation_token,
         &request_dump_failure_handler,
     )
@@ -596,7 +596,7 @@ enum SummaryStream {
 async fn stream_summary(
     engine: &dyn Engine,
     request: &[Message],
-    session_id: Option<uuid::Uuid>,
+    root_conversation_id: Option<uuid::Uuid>,
     cancellation_token: &CancellationToken,
     request_dump_failure_handler: &crate::http::RequestDumpFailureHandler,
 ) -> anyhow::Result<SummaryStream> {
@@ -605,7 +605,7 @@ async fn stream_summary(
             request.to_vec(),
             Vec::new(),
             cancellation_token.clone(),
-            session_id,
+            root_conversation_id,
             Box::new(|_, _| Box::pin(async {})),
             Some(request_dump_failure_handler.clone()),
         )
@@ -647,7 +647,7 @@ async fn stream_summary(
 pub(crate) async fn generate_summary_attempt(
     engine: Arc<dyn Engine>,
     request: Vec<Message>,
-    session_id: Option<uuid::Uuid>,
+    root_conversation_id: Option<uuid::Uuid>,
     generation: u64,
     boundary: usize,
     timeout: Duration,
@@ -661,7 +661,7 @@ pub(crate) async fn generate_summary_attempt(
         generate_summary(
             engine,
             request,
-            session_id,
+            root_conversation_id,
             cancellation_token.clone(),
             request_dump_failure_handler.clone(),
             notice_sender,
@@ -1330,7 +1330,7 @@ impl CompactionRuntime {
         };
         let prefix = context.summary_source(boundary);
         let request = build_summary_request(&prefix, &self.summary_prompt);
-        let session_id = context.store().map(|store| store.session_id());
+        let root_conversation_id = context.root_conversation_id();
         let timeout = self.summary_timeout;
         let request_dump_failure_handler = crate::http::RequestDumpFailureHandler::default();
         self.summary_in_flight = true;
@@ -1360,7 +1360,7 @@ impl CompactionRuntime {
                 let mut outcome = generate_summary_attempt(
                     engine,
                     request,
-                    session_id,
+                    root_conversation_id,
                     generation,
                     boundary,
                     timeout,

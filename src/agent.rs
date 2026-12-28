@@ -201,8 +201,8 @@ pub struct SubagentRoleConfig {
     pub run_id: Uuid,
     /// The parent's `spawn_subagent` tool-call id this run is tied to.
     pub call_id: Uuid,
-    /// Persisted parent conversation associated with this subagent's requests.
-    pub session_id: Option<Uuid>,
+    /// Root conversation identity shared by this subagent's model requests.
+    pub root_conversation_id: Option<Uuid>,
     /// Optional context/background injected as an additional system message
     /// ahead of the subagent's task.
     pub briefing: Option<String>,
@@ -298,9 +298,9 @@ pub struct AgentLoop {
     /// Set via [`AgentLoop::with_finished_status_registry`] for a subagent:
     /// receives the loop's final status snapshot when it finishes.
     finished_status: Option<FinishedStatusRegistry>,
-    /// Session identity attached to model requests, including subagent requests
-    /// that are attributed to their persisted parent conversation.
-    session_id: Option<Uuid>,
+    /// Root conversation identity attached to model requests, including
+    /// subagent, title and compaction requests.
+    root_conversation_id: Option<Uuid>,
     /// Shared with the running loop so drivers observe the successor store
     /// after `AgentCommand::ClearContext` rolls the session over.
     current_store: Arc<Mutex<Option<Store>>>,
@@ -351,7 +351,7 @@ impl AgentLoop {
             agent_type: None,
             store: None,
             finished_status: None,
-            session_id: None,
+            root_conversation_id: None,
             current_store,
         };
         (agent, ui_rx)
@@ -384,7 +384,7 @@ impl AgentLoop {
         self.parent_cancel = Some(config.parent_cancel);
         self.briefing = config.briefing;
         self.own_run_id = Some(config.run_id);
-        self.session_id = config.session_id;
+        self.root_conversation_id = config.root_conversation_id;
         self.parent_link = config.parent_link;
         self.board = config.board;
         self
@@ -601,7 +601,7 @@ impl AgentLoop {
             .current_store
             .lock()
             .expect("current store mutex is not poisoned") = Some(store.clone());
-        self.session_id = Some(store.session_id());
+        self.root_conversation_id = Some(store.root_conversation_id());
         self.store = Some(store);
         self
     }

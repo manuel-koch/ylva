@@ -91,6 +91,19 @@ simply show no cached part.
   `X-OpenRouter-Categories: cli-agent,personal-agent`. They are always sent
   and cannot be disabled; they identify the application only and contain no
   user data or secrets. No other provider sends them.
+- Chat Completions and Responses requests carry the root Ylva session UUID as
+  the top-level body field `session_id` when known. Root, subagent, title and
+  compaction requests for one root conversation share that UUID; `/clear`
+  starts a new one. OpenRouter groups them in
+  [Logs → Sessions](https://openrouter.ai/logs?tab=sessions), not in the
+  Activity/API-key overviews, which group by Model, API Key or Creator.
+- `session_id` also activates OpenRouter sticky routing on any successful request, replacing
+  message-derived routing keys and potentially improving prompt-cache reuse. Router models can
+  additionally reuse their resolved model on a best-effort basis. OpenRouter does not forward the
+  raw UUID upstream, but depending on the provider/model it can forward a hash derived from the
+  account and session ID for session affinity or prompt-cache keys. The UUID is random, contains no
+  user data and is below OpenRouter's 256-character limit. See
+  [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching#using-session_id-for-sticky-sessions).
 - Bursts of parallel requests (root, subagents, title generation) can make
   OpenRouter answer `429` with `limit_source: openrouter_admission_control`
   ("could not verify available credits in time") and a `Retry-After` header
@@ -115,7 +128,8 @@ simply show no cached part.
   which only labels the user's own usage in their EdenAI dashboard and does
   not advertise Ylva. It is always sent, contains no user data, and no other
   provider sends it.
-- Chat requests carry the Ylva session id as the body field `session_id` (when known).
+- Chat requests carry the root Ylva conversation id as the body field `session_id`
+  (when known), shared with subagent, title and compaction requests.
   EdenAI uses it as the sticky-routing key so requests for unprefixed model
   names stay on the provider holding the prompt cache; it is never forwarded to
   the provider. Models addressed as `provider/model` are pinned already.

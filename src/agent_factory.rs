@@ -681,6 +681,10 @@ impl AgentFactory {
             }
             agent_loop = agent_loop.with_board(board);
         }
+        let root_conversation_id = subagent_role_config.as_ref().map_or_else(
+            || store.as_ref().map(Store::root_conversation_id),
+            |config| config.root_conversation_id,
+        );
         if let Some(subagent_role_config) = subagent_role_config {
             agent_loop = agent_loop.with_subagent_role(subagent_role_config);
         } else if can_spawn {
@@ -696,6 +700,7 @@ impl AgentFactory {
                 system_prompt,
                 grant_state,
                 board,
+                root_conversation_id,
             );
             if let Some(store) = store.clone() {
                 manager.manager = manager.manager.with_store(store);
@@ -832,6 +837,7 @@ impl AgentFactory {
         system_prompt: Option<SystemPromptOrigins>,
         grant_state: Option<crate::grants::SharedGrantState>,
         board: Option<Blackboard>,
+        root_conversation_id: Option<uuid::Uuid>,
     ) -> BuiltSubagentManager {
         let (finish_tx, finish_rx) = mpsc::unbounded_channel::<FinishResult>();
         let (subagent_ui_tx, subagent_ui_rx) = mpsc::unbounded_channel::<UiUpdate>();
@@ -861,11 +867,13 @@ impl AgentFactory {
                     resolve_engine_name(&profile, &request.agent_type).to_string();
                 let run_id = request.run_id;
                 let call_id = request.call_id;
-                let session_id = parent_store.as_ref().map(Store::session_id);
+                let root_conversation_id = root_conversation_id
+                    .or_else(|| parent_store.as_ref().map(Store::root_conversation_id));
                 let subagent_span = tracing::info_span!(
                     "subagent",
                     run_id = %run_id,
-                    parent_session_id = session_id.map(|identity| identity.to_string()).as_deref(),
+                    parent_session_id = parent_store.as_ref().map(|store| store.session_id().to_string()).as_deref(),
+                    root_conversation_id = root_conversation_id.map(|identity| identity.to_string()).as_deref(),
                 );
                 let inherited_engine =
                     (subagent_engine_name == parent_engine_name).then_some(parent_engine);
@@ -877,7 +885,7 @@ impl AgentFactory {
                 let subagent_role_config = SubagentRoleConfig {
                     run_id,
                     call_id,
-                    session_id,
+                    root_conversation_id,
                     briefing: request.briefing.clone(),
                     parent_cancel: cancel.clone(),
                     subagent_ui_tx: forward_ui_tx.clone(),

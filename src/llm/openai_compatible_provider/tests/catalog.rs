@@ -101,6 +101,87 @@ impl ModelCatalog for StubCatalog {
 }
 
 #[test]
+fn responses_request_customizer_receives_the_session_id() {
+    crate::test_support::run_locked(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 2048];
+            let request_body = loop {
+                let bytes_read = stream.read(&mut buffer).await.expect("read");
+                assert!(bytes_read > 0);
+                request.extend_from_slice(&buffer[..bytes_read]);
+                let Some(header_end) = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .map(|position| position + 4)
+                else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                assert!(headers.starts_with("POST /responses HTTP/1.1"));
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().expect("content length"))
+                    })
+                    .expect("content length");
+                if request.len() >= header_end + content_length {
+                    break serde_json::from_slice::<serde_json::Value>(
+                        &request[header_end..header_end + content_length],
+                    )
+                    .expect("request JSON");
+                }
+            };
+            let body = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.expect("write");
+            request_body
+        });
+        let provider = OpenAiCompatibleProvider::new(
+            "stub".to_string(),
+            format!("http://{address}"),
+            "any-model".to_string(),
+            None,
+        )
+        .with_model_catalog(Arc::new(StubCatalog {
+            loaded: AtomicBool::new(true),
+            parse_calls: AtomicUsize::new(0),
+        }))
+        .with_responses_request_body_customizer(
+            |request_body, _runtime_config, session_id| {
+                if let Some(session_id) = session_id {
+                    request_body["session_id"] = serde_json::json!(session_id.to_string());
+                }
+            },
+        );
+        let session_id = uuid::Uuid::nil();
+        let mut events = provider
+            .chat_with_session_id(
+                Vec::new(),
+                Vec::new(),
+                CancellationToken::new(),
+                Some(session_id),
+            )
+            .await
+            .expect("chat");
+        while events.recv().await.is_some() {}
+
+        assert_eq!(
+            server.await.expect("server")["session_id"],
+            session_id.to_string()
+        );
+    });
+}
+
+#[test]
 fn unloaded_catalog_is_listed_once_before_chat_and_selects_the_responses_endpoint() {
     crate::test_support::run_locked(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

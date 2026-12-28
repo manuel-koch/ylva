@@ -124,7 +124,7 @@ fn root_subagent_and_storeless_factory_copies_keep_independent_catalogs() {
                     board: None,
                     run_id: Uuid::new_v4(),
                     call_id: Uuid::new_v4(),
-                    session_id: None,
+                    root_conversation_id: None,
                     briefing: None,
                     parent_cancel: CancellationToken::new(),
                     subagent_ui_tx,

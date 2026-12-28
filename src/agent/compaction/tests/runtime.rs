@@ -14,6 +14,78 @@
 
 use super::*;
 
+#[test]
+fn subagent_compaction_uses_the_root_conversation_session_id() {
+    crate::test_support::run_locked(async {
+        let root_session_id = Uuid::new_v4();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parent_store = crate::store::Store::create(
+            &temp.path().join("chats"),
+            temp.path(),
+            root_session_id,
+            "mock",
+            "test-model",
+            None,
+        )
+        .expect("parent store created");
+        let subagent_store = parent_store
+            .write_subagent_transcript_for_run_store(Uuid::new_v4(), &Default::default(), &[], &[])
+            .await
+            .expect("subagent store created");
+        assert_ne!(subagent_store.session_id(), root_session_id);
+        let subagent_store = {
+            let subagent_session_id = subagent_store.session_id();
+            let chats_root = subagent_store.chats_root().to_path_buf();
+            let cwd = temp.path().to_path_buf();
+            drop(subagent_store);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            crate::store::Store::resume(&chats_root, &cwd, subagent_session_id)
+                .expect("subagent store resumed")
+        };
+        assert_eq!(subagent_store.root_conversation_id(), root_session_id);
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let engine: Arc<dyn Engine> = Arc::new(crate::llm::EngineImpl::new(
+            Arc::new(RecordingSummaryProvider {
+                recorded: Arc::clone(&recorded),
+                reply: "A summary.".to_string(),
+            }),
+            crate::llm::EngineConfig {
+                provider_connection: "mock".to_string(),
+                model: "compact-model".to_string(),
+                max_output_tokens: None,
+                temperature: None,
+                context_length: Some(16_000),
+                api_base_url: None,
+                api_key: None,
+                reasoning: None,
+                compact_target_ratio: 0.5,
+                soft_compaction_threshold: 0.7,
+                hard_compaction_threshold: 0.9,
+            },
+        ));
+        let (mut runtime, mut outcomes) = CompactionRuntime::new(
+            Some(engine),
+            COMPACTION_SUMMARY_PROMPT.to_string(),
+            Duration::from_secs(1),
+        );
+        let mut context = Context::new();
+        context.set_store(subagent_store);
+        context.push_user("Summarize this.".to_string());
+        runtime.start_summary(&context, 16_000, 8_000, 0, |context, _| {
+            Some(context.messages().len())
+        });
+        tokio::time::timeout(Duration::from_secs(1), outcomes.recv())
+            .await
+            .expect("summary finishes")
+            .expect("summary outcome");
+
+        let requests = recorded.lock().expect("recording mutex is not poisoned");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].session_id, Some(root_session_id));
+    });
+}
+
 #[tokio::test]
 async fn compaction_failure_notice_includes_nested_provider_http_cause() {
     struct NestedErrorProvider;

@@ -243,7 +243,7 @@ pub(super) async fn advance_tool_queue(
     own_run_id: Option<Uuid>,
     pending_subagent_finish_reprompt: &mut bool,
     iteration_cap_exceeded: &mut Option<String>,
-    session_id: Option<Uuid>,
+    root_conversation_id: Option<Uuid>,
     mut compaction: Option<&mut compaction::CompactionRuntime>,
 ) {
     // `spawn_subagent` and auto-denied tools resolve synchronously within
@@ -328,7 +328,7 @@ pub(super) async fn advance_tool_queue(
                     agent_tx,
                     generation,
                     own_run_id,
-                    session_id,
+                    root_conversation_id,
                 ));
                 return;
             }
@@ -455,7 +455,7 @@ pub(super) async fn advance_tool_queue(
                             agent_tx.clone(),
                             generation,
                             max_output_tokens,
-                            own_run_id.or(session_id),
+                            own_run_id.or(root_conversation_id),
                         ));
                         let _ = ui_tx
                             .send(UiUpdate::ToolStart {

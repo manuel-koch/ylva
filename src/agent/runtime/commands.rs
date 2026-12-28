@@ -144,7 +144,7 @@ impl RunState {
                 self.agent_tx.clone(),
                 self.generation,
                 allowance,
-                self.own_run_id.or(self.session_id),
+                self.own_run_id.or(self.context.root_conversation_id()),
             ));
             let _ = self
                 .ui_tx
@@ -1147,7 +1147,6 @@ impl RunState {
                     }
                 }
                 self.context = fresh_context;
-                self.session_id = self.context.store().map(|store| store.session_id());
                 self.store_for_commands = self.context.store();
                 if let Some(manager) = self.subagent_manager.as_mut() {
                     manager.set_store(self.context.store());

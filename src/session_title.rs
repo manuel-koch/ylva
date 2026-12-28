@@ -119,6 +119,7 @@ impl TitleAttempt {
         title_update_tx: Option<mpsc::UnboundedSender<SessionTitleUpdate>>,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let session_id = store.session_id();
+        let root_conversation_id = store.root_conversation_id();
         let session_span = store.span();
         let _session_scope = session_span.enter();
         {
@@ -162,8 +163,13 @@ impl TitleAttempt {
                     prompt_chars,
                     "session title utility request started"
                 );
-                match generate_title_within(TITLE_REQUEST_TIMEOUT, engine, prompt, Some(session_id))
-                    .await
+                match generate_title_within(
+                    TITLE_REQUEST_TIMEOUT,
+                    engine,
+                    prompt,
+                    Some(root_conversation_id),
+                )
+                .await
                 {
                     Ok(title) => {
                         let title_chars = title.chars().count();
@@ -379,7 +385,7 @@ mod tests {
     use crate::llm::MockProvider;
     use crate::llm::{ModelInfo, ToolSchema};
 
-    type RecordedRequest = (Vec<Message>, Vec<ToolSchema>);
+    type RecordedRequest = (Vec<Message>, Vec<ToolSchema>, Option<uuid::Uuid>);
 
     struct RecordingEngine {
         request: Arc<Mutex<Option<RecordedRequest>>>,
@@ -393,7 +399,18 @@ mod tests {
             tools: Vec<ToolSchema>,
             cancel: CancellationToken,
         ) -> BoxFuture<'a, anyhow::Result<mpsc::Receiver<StreamEvent>>> {
-            *self.request.lock().expect("request mutex is not poisoned") = Some((messages, tools));
+            self.chat_with_session_id(messages, tools, cancel, None)
+        }
+
+        fn chat_with_session_id<'a>(
+            &'a self,
+            messages: Vec<Message>,
+            tools: Vec<ToolSchema>,
+            cancel: CancellationToken,
+            session_id: Option<uuid::Uuid>,
+        ) -> BoxFuture<'a, anyhow::Result<mpsc::Receiver<StreamEvent>>> {
+            *self.request.lock().expect("request mutex is not poisoned") =
+                Some((messages, tools, session_id));
             let response = self.response.clone();
             Box::pin(async move {
                 assert!(!cancel.is_cancelled());
@@ -481,11 +498,12 @@ mod tests {
                 .expect("title generated"),
             "A title"
         );
-        let (messages, tools) = request
+        let (messages, tools, session_id) = request
             .lock()
             .expect("request mutex is not poisoned")
             .take()
             .expect("utility request was recorded");
+        assert_eq!(session_id, None);
         assert!(tools.is_empty());
         assert_eq!(
             messages,
@@ -494,6 +512,65 @@ mod tests {
                 kind: UserMessageKind::Explicit,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn subagent_title_uses_its_root_conversation_session_id() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let parent_store = Store::create(
+            &temp.path().join("chats"),
+            temp.path(),
+            uuid::Uuid::new_v4(),
+            "mock",
+            "title-model",
+            None,
+        )
+        .expect("parent store created");
+        let subagent_store = parent_store
+            .write_subagent_transcript_for_run_store(
+                uuid::Uuid::new_v4(),
+                &Default::default(),
+                &[],
+                &[],
+            )
+            .await
+            .expect("subagent store created");
+        subagent_store.record_message(&Message::User {
+            content: "Explain the sky".to_string(),
+            kind: UserMessageKind::Explicit,
+        });
+        subagent_store.record_message(&Message::Assistant {
+            content: "Light scatters in the atmosphere.".to_string(),
+            status: AssistantStatus::Complete,
+            tool_calls: Vec::new(),
+        });
+        subagent_store.flush().await;
+        let subagent_store = {
+            let subagent_session_id = subagent_store.session_id();
+            let chats_root = subagent_store.chats_root().to_path_buf();
+            let cwd = temp.path().to_path_buf();
+            drop(subagent_store);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Store::resume(&chats_root, &cwd, subagent_session_id).expect("subagent store resumed")
+        };
+
+        let request = Arc::new(Mutex::new(None));
+        let engine: Arc<dyn Engine> = Arc::new(RecordingEngine {
+            request: Arc::clone(&request),
+            response: "A title".to_string(),
+        });
+        TitleAttempt::default()
+            .trigger_with_engine(subagent_store, engine)
+            .expect("title task starts")
+            .await
+            .expect("title task completes");
+
+        let (_, _, session_id) = request
+            .lock()
+            .expect("request mutex is not poisoned")
+            .take()
+            .expect("utility request was recorded");
+        assert_eq!(session_id, Some(parent_store.session_id()));
     }
 
     #[tokio::test]

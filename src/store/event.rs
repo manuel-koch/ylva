@@ -301,6 +301,11 @@ pub struct SessionMeta {
     /// sessions' header shape is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<Uuid>,
+    /// Root conversation shared by provider requests across the delegation
+    /// tree. Independent of `parent_session`, which names the immediate
+    /// transcript parent. Older subagent headers fall back to their parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_conversation_id: Option<Uuid>,
     /// The root agent type resolved for this session at creation time (or
     /// when `/clear` started its replacement session). `None` for sessions
     /// written before this field existed — those read back as the `default`

@@ -97,6 +97,7 @@ impl Store {
             session_id: clone_id,
             title: source_meta.title.clone(),
             parent_session: None,
+            root_conversation_id: None,
             agent_type: agent_type
                 .map(str::to_string)
                 .or_else(|| source_meta.agent_type.clone()),
@@ -174,6 +175,7 @@ impl Store {
         };
         let title_snapshot = title_snapshot(&clone_meta, &messages);
         Ok(Store::spawn_writer(
+            clone_id,
             clone_id,
             project_key,
             chats_root.to_path_buf(),

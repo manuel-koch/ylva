@@ -300,7 +300,6 @@ fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
             max_tool_iterations: DEFAULT_MAX_TOOL_USE_ITERATIONS,
             batch_cap: MAX_EXECUTED_TOOL_CALLS_PER_BATCH,
             agent_type: None,
-            session_id: None,
             current_store: Arc::new(Mutex::new(None)),
             store_for_commands: None,
             spawn_content_sections: HashMap::new(),

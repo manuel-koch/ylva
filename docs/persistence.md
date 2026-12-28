@@ -165,7 +165,7 @@ A subagent's own session file also carries `parent_session` in its header:
 | `provider_connection` / `model` | The provider connection and model chosen at creation. Ylva never updates them. `model_changed` events record later changes. |
 | `session_id` | The session's UUID. It matches the file name. |
 | `title` | A short title that your configured `utility_engine` generates from the conversation. See [Session titles](#session-titles). |
-| `parent_session` | Only in a subagent's own session file. The `session_id` of the session that started it. Absent for root sessions and for sessions that `/clear` starts. |
+| `parent_session` | Only in a subagent's own session file. The `session_id` of the session that started it. Absent for root sessions and for sessions that `/clear` starts. Provider requests also use this as the subagent work's root-conversation identity, so its chat, title and compaction calls group with the root conversation. |
 | `agent_type` | The agent type the session started with. A `/clear` replacement session gets the current type, and a clone copies its source's type. Sessions created before this field existed count as the `default` agent type. `agent_type_changed` events record later selections. Absent while unset. |
 | `allowed_tools` | Only in a subagent's own session file. The tools that subagent could use. Absent in older transcripts. |
 | `cloned_from` | Only in a session created with `--clone`. The `session_id` of the source. The link goes one way, and the source never records its clones. Absent otherwise. |

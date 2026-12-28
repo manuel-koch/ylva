@@ -246,6 +246,9 @@ pub struct Context {
     /// persistence is enabled. `None` for subagents and
     /// for runs started without a store.
     store: Option<Store>,
+    /// Root conversation identity shared by model requests throughout this
+    /// agent tree, including agents without a live transcript store.
+    root_conversation_id: Option<Uuid>,
     /// Notices already written to the store, awaiting a complete tool batch.
     deferred_harness_notices: Vec<(Message, String, usize)>,
 }
@@ -306,6 +309,7 @@ impl Context {
     pub fn with_system_prompt(system_prompt: impl Into<String>) -> Self {
         let mut context = Context {
             store: None,
+            root_conversation_id: None,
             deferred_harness_notices: Vec::new(),
             entries: Vec::new(),
             estimator: crate::llm::TokenEstimator::default(),
@@ -387,7 +391,13 @@ impl Context {
                 "could not replay persisted messages"
             ),
         }
+        self.root_conversation_id = Some(store.root_conversation_id());
         self.store = Some(store);
+    }
+
+    /// Set the root conversation identity inherited from this agent's parent.
+    pub fn set_root_conversation_id(&mut self, root_conversation_id: Option<Uuid>) {
+        self.root_conversation_id = root_conversation_id;
     }
 
     /// Load committed messages without writing them back. Notices persisted
@@ -497,6 +507,11 @@ impl Context {
     /// startup — because it reads whichever store `set_store` last attached.
     pub fn store(&self) -> Option<Store> {
         self.store.clone()
+    }
+
+    /// Root conversation identity supplied to model-provider requests.
+    pub fn root_conversation_id(&self) -> Option<Uuid> {
+        self.root_conversation_id
     }
 
     /// The single commit point for the conversation: every message enters the

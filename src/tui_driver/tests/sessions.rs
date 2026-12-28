@@ -230,6 +230,7 @@ fn write_session(
         session_id: identity,
         title: String::new(),
         parent_session,
+        root_conversation_id: None,
         agent_type: agent_type.map(str::to_owned),
         cloned_from: None,
         allowed_tools: None,

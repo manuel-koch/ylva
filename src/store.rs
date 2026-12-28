@@ -134,6 +134,7 @@ pub struct Store {
 
 struct StoreInner {
     session_id: Uuid,
+    root_conversation_id: Uuid,
     project_key: String,
     chats_root: PathBuf,
     path: PathBuf,
@@ -187,6 +188,7 @@ impl Store {
                 session_id,
                 title: String::new(),
                 parent_session: None,
+                root_conversation_id: None,
                 agent_type: agent_type.map(str::to_string),
                 cloned_from: None,
                 allowed_tools: None,
@@ -197,6 +199,7 @@ impl Store {
             None
         };
         Ok(Store::spawn_writer(
+            session_id,
             session_id,
             project_key,
             chats_root.to_path_buf(),
@@ -228,9 +231,13 @@ impl Store {
         }
         let mut file = open_locked_session_file(&path, session_id, true)?;
         repair_trailing_corruption(&mut file, &path)?;
-        let (meta_awaiting_title, title_snapshot, has_messages) =
+        let (root_conversation_id, meta_awaiting_title, title_snapshot, has_messages) =
             match read_meta_line_with_length(&path)? {
                 Some((meta, meta_line_len)) => {
+                    let root_conversation_id = meta
+                        .root_conversation_id
+                        .or(meta.parent_session)
+                        .unwrap_or(session_id);
                     let messages = Store::read_messages(&path)?;
                     let snapshot = title_snapshot(&meta, &messages);
                     let title_state = if meta.title.is_empty() {
@@ -238,13 +245,19 @@ impl Store {
                     } else {
                         None
                     };
-                    (title_state, snapshot, !messages.is_empty())
+                    (
+                        root_conversation_id,
+                        title_state,
+                        snapshot,
+                        !messages.is_empty(),
+                    )
                 }
                 // An unreadable header is never treated as an empty shell.
-                None => (None, TitleSnapshot::default(), true),
+                None => (session_id, None, TitleSnapshot::default(), true),
             };
         Ok(Store::spawn_writer(
             session_id,
+            root_conversation_id,
             project_key,
             chats_root.to_path_buf(),
             path,
@@ -291,6 +304,11 @@ impl Store {
         let path = directory.join(format!("{session_id}.jsonl"));
         let _coordination = lock_project(&directory)?;
         let mut file = open_locked_session_file(&path, session_id, false)?;
+        let root_conversation_id = if parent_session.is_some() {
+            self.inner.root_conversation_id
+        } else {
+            session_id
+        };
         let meta = SessionMeta {
             version: EVENT_VERSION,
             created_at: now_timestamp(),
@@ -302,6 +320,7 @@ impl Store {
             session_id,
             title: String::new(),
             parent_session,
+            root_conversation_id: parent_session.map(|_| root_conversation_id),
             agent_type: agent_type.map(str::to_string),
             cloned_from: None,
             allowed_tools,
@@ -309,6 +328,7 @@ impl Store {
         let meta_line_len = write_meta_line(&mut file, &path, &meta)?;
         Ok(Store::spawn_writer(
             session_id,
+            root_conversation_id,
             self.inner.project_key.clone(),
             self.inner.chats_root.clone(),
             path,
@@ -323,6 +343,12 @@ impl Store {
 
     pub fn session_id(&self) -> Uuid {
         self.inner.session_id
+    }
+
+    /// Root conversation identity shared by every model request in this
+    /// conversation, including subagent work and its title/compaction calls.
+    pub fn root_conversation_id(&self) -> Uuid {
+        self.inner.root_conversation_id
     }
 
     pub(crate) fn span(&self) -> tracing::Span {

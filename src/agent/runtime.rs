@@ -36,7 +36,6 @@ struct RunState {
     max_tool_iterations: usize,
     batch_cap: usize,
     agent_type: Option<String>,
-    session_id: Option<Uuid>,
     current_store: Arc<Mutex<Option<Store>>>,
     store_for_commands: Option<Store>,
     spawn_content_sections: HashMap<Uuid, Vec<tools::Section>>,
@@ -198,6 +197,7 @@ impl RunState {
             .map(|store| store.span())
             .unwrap_or_else(|| self.execution_span.clone());
         let _scope = span.enter();
+        let root_conversation_id = self.context.root_conversation_id();
         self.current_cancel = Some(start_request(
             &mut self.context,
             Some(&mut self.compaction),
@@ -207,7 +207,7 @@ impl RunState {
             self.agent_tx.clone(),
             self.generation,
             self.own_run_id,
-            self.session_id,
+            root_conversation_id,
         ));
     }
 
@@ -222,6 +222,7 @@ impl RunState {
             .store()
             .map(|store| store.span())
             .unwrap_or_else(|| self.execution_span.clone());
+        let root_conversation_id = self.context.root_conversation_id();
         advance_tool_queue(
             &mut self.pending_tools,
             &mut self.context,
@@ -245,7 +246,7 @@ impl RunState {
             self.own_run_id,
             &mut self.pending_subagent_finish_reprompt,
             &mut self.iteration_cap_exceeded,
-            self.session_id,
+            root_conversation_id,
             Some(&mut self.compaction),
         )
         .instrument(session_span)
@@ -285,6 +286,7 @@ impl AgentLoop {
             .take()
             .expect("AgentLoop run() must not be called more than once");
         let parent_cancel = self.parent_cancel.take();
+        let root_conversation_id = self.root_conversation_id;
         let briefing = self.briefing.take();
         let system_prompt = self.system_prompt.clone();
         let own_run_id = self.own_run_id.take();
@@ -309,7 +311,6 @@ impl AgentLoop {
         // session's lock alive after `AgentCommand::ClearContext` rolls over.
         let store = self.store.take();
         let finished_status = self.finished_status.take();
-        let session_id = self.session_id;
         let current_store = Arc::clone(&self.current_store);
         // Retained past `Context::set_store` so `AgentCommand::ClearContext`
         // can roll the session over to a fresh file on the same store root.
@@ -345,6 +346,8 @@ impl AgentLoop {
             if let Some(store) = store {
                 initial_span.in_scope(|| context.set_store(store));
             }
+            context
+                .set_root_conversation_id(context.root_conversation_id().or(root_conversation_id));
             let (mut compaction, mut compaction_rx) = compaction::CompactionRuntime::new(
                 compaction_engine.clone(),
                 compaction_summary_prompt.clone(),
@@ -477,7 +480,6 @@ impl AgentLoop {
                 max_tool_iterations,
                 batch_cap,
                 agent_type,
-                session_id,
                 current_store,
                 store_for_commands,
                 spawn_content_sections,

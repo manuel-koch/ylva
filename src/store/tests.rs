@@ -443,10 +443,26 @@ async fn subagent_transcript_is_written_to_its_own_session_file() {
         assistant_message("done"),
     ];
 
-    let subagent_session_id = store
-        .write_subagent_transcript(Some(("ollama", "llama3")), &context_messages)
+    let subagent_store = store
+        .write_subagent_transcript_for_run_store(
+            Uuid::new_v4(),
+            &crate::store::SubagentSessionHeader {
+                provider_connection_and_model: Some(("ollama".to_string(), "llama3".to_string())),
+                ..Default::default()
+            },
+            &context_messages,
+            &[],
+        )
         .await
         .expect("subagent transcript written");
+    let subagent_session_id = subagent_store.session_id();
+    assert_eq!(subagent_store.root_conversation_id(), store.session_id());
+    assert_eq!(store.root_conversation_id(), store.session_id());
+    drop(subagent_store);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let resumed_subagent =
+        Store::resume(&chats_root, temp.path(), subagent_session_id).expect("subagent resumed");
+    assert_eq!(resumed_subagent.root_conversation_id(), store.session_id());
 
     let subagent_path = session_path(&chats_root, store.project_key(), subagent_session_id);
     let events = read_events(&subagent_path);
@@ -483,6 +499,40 @@ async fn subagent_transcript_is_written_to_its_own_session_file() {
         })
         .collect();
     assert_eq!(persisted_messages, context_messages);
+}
+
+#[tokio::test]
+async fn nested_subagent_transcript_preserves_root_conversation_id() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let chats_root = temp.path().join("chats");
+    let root_id = Uuid::new_v4();
+    let root = Store::create(&chats_root, temp.path(), root_id, "mock", "model", None)
+        .expect("root store created");
+    let child = root
+        .write_subagent_transcript_for_run_store(Uuid::new_v4(), &Default::default(), &[], &[])
+        .await
+        .expect("child transcript written");
+    let grandchild = child
+        .write_subagent_transcript_for_run_store(Uuid::new_v4(), &Default::default(), &[], &[])
+        .await
+        .expect("grandchild transcript written");
+
+    assert_eq!(grandchild.root_conversation_id(), root_id);
+    let grandchild = {
+        let grandchild_id = grandchild.session_id();
+        drop(grandchild);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        Store::resume(&chats_root, temp.path(), grandchild_id).expect("grandchild resumed")
+    };
+    assert_eq!(grandchild.root_conversation_id(), root_id);
+    assert_eq!(
+        Store::read_session_meta(grandchild.path())
+            .expect("grandchild metadata reads")
+            .expect("grandchild metadata exists")
+            .parent_session,
+        Some(child.session_id()),
+        "the immediate parent remains the transcript parent"
+    );
 }
 
 #[tokio::test]

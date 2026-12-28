@@ -15,6 +15,29 @@
 use super::*;
 
 #[test]
+fn legacy_subagent_header_without_root_conversation_id_still_reads() {
+    let session_id = Uuid::new_v4();
+    let parent_session = Uuid::new_v4();
+    let meta: SessionMeta = serde_json::from_value(serde_json::json!({
+        "type": "meta",
+        "version": EVENT_VERSION,
+        "created_at": now_timestamp(),
+        "schema_version": SCHEMA_VERSION,
+        "app_version": "test",
+        "project_key": "project",
+        "provider_connection": "mock",
+        "model": "model",
+        "session_id": session_id,
+        "title": "",
+        "parent_session": parent_session,
+    }))
+    .expect("legacy subagent metadata reads");
+
+    assert_eq!(meta.root_conversation_id, None);
+    assert_eq!(meta.parent_session, Some(parent_session));
+}
+
+#[test]
 fn subagent_duration_distinguishes_legacy_unknown_and_measured_zero() {
     let run_id = Uuid::new_v4();
     let parent_session = Uuid::new_v4();

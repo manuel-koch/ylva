@@ -124,6 +124,7 @@ impl OpenRouterProvider {
                 super::openai_compatible_provider::redact_chat_completion_request_body,
             )
             .with_provider_kind("openrouter")
+            .with_responses_request_body_customizer(Self::customize_responses_request_body)
             .with_model_catalog(std::sync::Arc::new(OpenRouterModelCatalog))
             .with_usage_cost_parser(parse_reported_cost)
             .with_extra_headers(vec![
@@ -137,15 +138,32 @@ impl OpenRouterProvider {
         }
     }
 
+    /// Responses already carries the standard reasoning shape; only the
+    /// OpenRouter session grouping field needs to be added.
+    fn customize_responses_request_body(
+        request_body: &mut serde_json::Value,
+        _runtime_config: &EngineRuntimeConfig,
+        session_id: Option<uuid::Uuid>,
+    ) {
+        if let Some(session_id) = session_id {
+            request_body["session_id"] = serde_json::json!(session_id.to_string());
+        }
+    }
+
+    /// OpenRouter uses the body `session_id` for Logs → Sessions grouping and
+    /// as its sticky-routing key. It does not forward the raw value upstream.
     fn customize_request_body(
         request_body: &mut serde_json::Value,
         runtime_config: &EngineRuntimeConfig,
-        _session_id: Option<uuid::Uuid>,
+        session_id: Option<uuid::Uuid>,
     ) {
         if let Some(reasoning_effort) = runtime_config.reasoning_effort.as_deref() {
             request_body["reasoning"] = serde_json::json!({
                 "effort": reasoning_effort,
             });
+        }
+        if let Some(session_id) = session_id {
+            request_body["session_id"] = serde_json::json!(session_id.to_string());
         }
     }
 }
@@ -467,6 +485,137 @@ mod tests {
             .await
             .expect("delegated request must complete promptly");
         });
+    }
+
+    #[test]
+    fn serialized_chat_request_carries_session_id_only_when_known() {
+        crate::test_support::run_locked(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            for (session_id, expected_session_id) in [
+                (Some(uuid::Uuid::nil()), Some(uuid::Uuid::nil().to_string())),
+                (None, None),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("loopback server");
+                let address = listener.local_addr().expect("server address");
+                let server = tokio::spawn(async move {
+                    let (mut stream, _) = listener.accept().await.expect("provider request");
+                    let mut request = Vec::new();
+                    let mut buffer = [0_u8; 2048];
+                    let request_body = loop {
+                        let bytes_read = stream.read(&mut buffer).await.expect("read request");
+                        assert!(bytes_read > 0, "request must include its complete body");
+                        request.extend_from_slice(&buffer[..bytes_read]);
+                        let Some(header_end) = request
+                            .windows(4)
+                            .position(|window| window == b"\r\n\r\n")
+                            .map(|position| position + 4)
+                        else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&request[..header_end]);
+                        assert!(headers.starts_with("POST /api/v1/chat/completions HTTP/1.1"));
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().expect("content length"))
+                            })
+                            .expect("request content length");
+                        if request.len() >= header_end + content_length {
+                            break serde_json::from_slice::<serde_json::Value>(
+                                &request[header_end..header_end + content_length],
+                            )
+                            .expect("request JSON");
+                        }
+                    };
+                    let body = "data: [DONE]\n\n";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream
+                        .write_all(response.as_bytes())
+                        .await
+                        .expect("SSE response");
+                    request_body
+                });
+
+                let provider = OpenRouterProvider::new(
+                    "openrouter".to_string(),
+                    format!("http://{address}"),
+                    "some/model".to_string(),
+                    Some("test-key".to_string()),
+                );
+                let mut events = provider
+                    .chat_with_session_id(
+                        Vec::new(),
+                        Vec::new(),
+                        CancellationToken::new(),
+                        session_id,
+                    )
+                    .await
+                    .expect("delegated chat");
+                while events.recv().await.is_some() {}
+                let request_body = server.await.expect("server completed");
+                assert_eq!(
+                    request_body
+                        .get("session_id")
+                        .and_then(serde_json::Value::as_str),
+                    expected_session_id.as_deref()
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn responses_customizer_adds_only_session_id() {
+        let session_id = uuid::Uuid::nil();
+        let mut request_body = serde_json::json!({
+            "model": "some/model",
+            "reasoning": {"effort": "high", "summary": "auto"},
+            "store": false,
+        });
+        let runtime_config = crate::llm::engine::EngineRuntimeConfig {
+            model_info: None,
+            context_length_override: None,
+            model: "some/model".to_string(),
+            temperature: None,
+            context_length: crate::llm::engine::DEFAULT_CONTEXT_LENGTH,
+            reasoning_effort: Some("high".to_string()),
+            input_modalities: None,
+            max_output_tokens: None,
+            max_output_tokens_override: None,
+        };
+
+        OpenRouterProvider::customize_responses_request_body(
+            &mut request_body,
+            &runtime_config,
+            Some(session_id),
+        );
+
+        assert_eq!(request_body["session_id"], session_id.to_string());
+        assert_eq!(
+            request_body["reasoning"],
+            serde_json::json!({"effort": "high", "summary": "auto"})
+        );
+        assert_eq!(request_body["store"], false);
+
+        let mut body_without_session = request_body.clone();
+        body_without_session
+            .as_object_mut()
+            .expect("request body object")
+            .remove("session_id");
+        OpenRouterProvider::customize_responses_request_body(
+            &mut body_without_session,
+            &runtime_config,
+            None,
+        );
+        assert!(body_without_session.get("session_id").is_none());
     }
 
     #[test]

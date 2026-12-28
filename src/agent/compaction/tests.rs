@@ -135,6 +135,7 @@ fn capacity_test_engine(context_length: Option<usize>) -> Arc<dyn Engine> {
 struct RecordedRequest {
     messages: Vec<Message>,
     tools: Vec<ToolSchema>,
+    session_id: Option<Uuid>,
 }
 
 /// Records every request it receives and answers with a canned summary.
@@ -158,12 +159,26 @@ impl crate::llm::Provider for RecordingSummaryProvider {
         &'a self,
         messages: Vec<Message>,
         tools: Vec<ToolSchema>,
+        cancel: CancellationToken,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<mpsc::Receiver<StreamEvent>>> {
+        self.chat_with_session_id(messages, tools, cancel, None)
+    }
+
+    fn chat_with_session_id<'a>(
+        &'a self,
+        messages: Vec<Message>,
+        tools: Vec<ToolSchema>,
         _cancel: CancellationToken,
+        session_id: Option<Uuid>,
     ) -> futures::future::BoxFuture<'a, anyhow::Result<mpsc::Receiver<StreamEvent>>> {
         self.recorded
             .lock()
             .expect("recording mutex is not poisoned")
-            .push(RecordedRequest { messages, tools });
+            .push(RecordedRequest {
+                messages,
+                tools,
+                session_id,
+            });
         let reply = self.reply.clone();
         Box::pin(async move {
             let (tx, rx) = mpsc::channel(4);

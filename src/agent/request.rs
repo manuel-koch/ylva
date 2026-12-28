@@ -93,7 +93,7 @@ pub(super) fn start_request(
     agent_tx: mpsc::Sender<(u64, AgentEvent)>,
     generation: u64,
     own_run_id: Option<Uuid>,
-    session_id: Option<Uuid>,
+    root_conversation_id: Option<Uuid>,
 ) -> CancellationToken {
     let cancel = CancellationToken::new();
     let mut notices = Vec::new();
@@ -264,7 +264,7 @@ pub(super) fn start_request(
                     messages.clone(),
                     request_tools.clone(),
                     inner_cancel.clone(),
-                    session_id,
+                    root_conversation_id,
                     on_estimate,
                     Some(failure_handler),
                 )
