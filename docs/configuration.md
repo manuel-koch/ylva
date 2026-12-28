@@ -1273,7 +1273,7 @@ names, and duplicates are ignored.
   non-default port, such as `https://docs.example:8443`, is a distinct origin.
   Redirects can reach other public origins, while deny and private-address
   checks still apply to every hop.
-- `web_search`, `spawn_subagent`: no `rule` or `name`.
+- `web_search`, `spawn_subagent`, `get_subagent_status`: no `rule` or `name`.
 - `bash`: `rule` is one simple command; arguments and, except for `./` rules described below,
   program tokens match literally by whole argument (`make test` does not match `make tests`). A
   trailing `*` matches **one or more** further arguments, unlike configured

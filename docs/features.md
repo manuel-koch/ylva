@@ -699,22 +699,21 @@ for the full mechanics.
 Parents and their direct subagents can talk while the subagents run. Three tools
 cover it; each message travels in-process and never cancels running work.
 
-- `get_subagent_status` (parent): reports each direct subagent's `run_id`, label,
-  state (`queued`, `running`, `waiting_for_reply`, `finished`, `failed`,
-  `cancelled`), turn and tool-call counts, runtime in seconds and last activity.
-  Pass `run_id` for one subagent. It is approved like `spawn_subagent`. A parent's first
-  schema-valid, approved call runs immediately. Later approved calls of the parent share one
-  poll pacer with `board_read`: the delay before the next call grows 5, 10, 20, 40, then 60
-  seconds per call that returned nothing new, and restarts at 5 seconds after a call whose
-  result differs from the previous one of its kind. A status snapshot is compared without
-  elapsed runtime; a board read is compared by selector and board revision. Targeted and list
-  calls share the pacer, including calls with a malformed or unknown ID and calls returning an
-  empty list. `board_wait` is not paced. Denied and schema-invalid calls do not consume the
-  interval. When necessary, a call waits asynchronously and reads fresh data after the
-  delay; the wait is cancellable and subagent completion remains responsive. Stopping
-  cancels a pending call without resetting the ladder; clearing the conversation resets it.
-  Pacing reduces polling rather than eliminating it; completion
-  notices still arrive automatically.
+- `get_subagent_status` (parent): reports each direct subagent's `run_id`, label, state (`queued`,
+  `running`, `waiting_for_reply`, `finished`, `failed`, `cancelled`), turn and tool-call counts,
+  runtime in seconds and last activity. Pass `run_id` for one subagent. It is approved like
+  `spawn_subagent` and can be granted like `web_search` and `spawn_subagent` (an unconditional row
+  in the grant dialog). A parent's first schema-valid, approved call runs immediately. Later
+  approved calls of the parent share one poll pacer with `board_read`: the delay before the next
+  call grows 5, 10, 20, 40, then 60 seconds per call that returned nothing new, and restarts at 5
+  seconds after a call whose result differs from the previous one of its kind. A status snapshot is
+  compared without elapsed runtime; a board read is compared by selector and board revision.
+  Targeted and list calls share the pacer, including calls with a malformed or unknown ID and calls
+  returning an empty list. `board_wait` is not paced. Denied and schema-invalid calls do not consume
+  the interval. When necessary, a call waits asynchronously and reads fresh data after the delay;
+  the wait is cancellable and subagent completion remains responsive. Stopping cancels a pending
+  call without resetting the ladder; clearing the conversation resets it. Pacing reduces polling
+  rather than eliminating it; completion notices still arrive automatically.
 - `steer_subagent` (parent): sends `message` to the running direct subagent `run_id`. The
   subagent receives it at its next safe point, as a labelled notice after the
   current tool result. A target that has ended is reported with its terminal state.

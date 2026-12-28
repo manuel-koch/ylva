@@ -302,8 +302,12 @@ mod tests {
     #[test]
     fn an_unconditional_tool_proposes_an_any_grant() {
         let subjects = GrantSubjects::Single(GrantSubject::Unconditional);
-        let grants = propose(GrantTool::WebSearch, &subjects).unwrap().grants;
-        assert_eq!(grants[0].matcher, GrantMatcher::Any);
+        for tool in [GrantTool::WebSearch, GrantTool::GetSubagentStatus] {
+            assert_eq!(
+                propose(tool, &subjects).unwrap().grants[0].matcher,
+                GrantMatcher::Any
+            );
+        }
     }
 
     #[test]

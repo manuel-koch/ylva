@@ -72,12 +72,13 @@ pub enum GrantTool {
     WebFetch,
     WebSearch,
     SpawnSubagent,
+    GetSubagentStatus,
     SteerSubagent,
     MessageParent,
 }
 
 impl GrantTool {
-    pub const ALL: [GrantTool; 12] = [
+    pub const ALL: [GrantTool; 13] = [
         GrantTool::Read,
         GrantTool::Write,
         GrantTool::Edit,
@@ -88,6 +89,7 @@ impl GrantTool {
         GrantTool::WebFetch,
         GrantTool::WebSearch,
         GrantTool::SpawnSubagent,
+        GrantTool::GetSubagentStatus,
         GrantTool::SteerSubagent,
         GrantTool::MessageParent,
     ];
@@ -105,6 +107,7 @@ impl GrantTool {
             GrantTool::WebFetch => "web_fetch",
             GrantTool::WebSearch => "web_search",
             GrantTool::SpawnSubagent => "spawn_subagent",
+            GrantTool::GetSubagentStatus => "get_subagent_status",
             GrantTool::SteerSubagent => "steer_subagent",
             GrantTool::MessageParent => "message_parent",
         }
@@ -132,6 +135,7 @@ impl GrantTool {
             self,
             GrantTool::WebSearch
                 | GrantTool::SpawnSubagent
+                | GrantTool::GetSubagentStatus
                 | GrantTool::SteerSubagent
                 | GrantTool::MessageParent
         )

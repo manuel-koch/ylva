@@ -26,8 +26,8 @@ grants during a run, but does not bypass validation when establishing trust.
 File-tool rules match resolved paths; ./ anchors them at the workspace root.
 write and edit grants permit later content changes, not just the current content.
 load_skill matches name and source path; web_fetch matches the initial URL's
-origin (redirects may reach other public origins); web_search and
-spawn_subagent grants are unconditional.
+origin (redirects may reach other public origins); web_search, spawn_subagent
+and get_subagent_status grants are unconditional.
 
 Bash grants match one simple command and whole arguments literally. A trailing
 * matches one or more additional arguments; ** is invalid. Each simple command

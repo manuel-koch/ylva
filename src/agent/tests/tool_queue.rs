@@ -851,6 +851,45 @@ fn grant_state_for_current_directory() -> crate::grants::SharedGrantState {
     ))
 }
 
+/// A registry with a `get_subagent_status` that requires user approval, as in
+/// a TUI run without `--auto-approve-spawn`, plus a pending call of it.
+fn get_subagent_status_registry(
+    grant_state: Option<crate::grants::SharedGrantState>,
+) -> (Arc<ToolRegistry>, Box<dyn tools::ToolCall>) {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(
+        tools::get_subagent_status::GetSubagentStatusTool::new(false),
+    ));
+    let registry = Arc::new(registry.with_grant_state(grant_state));
+    let call = registry
+        .create_call("get_subagent_status", Uuid::new_v4(), serde_json::json!({}))
+        .expect("get_subagent_status registered");
+    (registry, call)
+}
+
+#[test]
+fn grant_covers_a_pending_get_subagent_status_call() {
+    let grant_state = grant_state_for_current_directory();
+    let (registry, call) = get_subagent_status_registry(Some(Arc::clone(&grant_state)));
+    let evaluation = evaluate_call_approval(&registry, call.as_ref());
+    assert_eq!(
+        evaluation.check.verdict,
+        crate::sandbox::ApprovalVerdict::UserApprovalRequired
+    );
+    assert!(evaluation.grants.is_none(), "nothing granted yet");
+
+    // Regression (ylva-ao5): an unconditional get_subagent_status grant must
+    // cover the call instead of the dialog refusing to propose one.
+    grant_state.add_temporary(
+        crate::grants::Grant::from_stored(crate::grants::GrantTool::GetSubagentStatus, None, None)
+            .expect("valid grant"),
+    );
+    let evaluation = evaluate_call_approval(&registry, call.as_ref());
+    let grants = evaluation.grants.expect("grant covers the call");
+    assert_eq!(grants.len(), 1);
+    assert!(grants[0].as_str().starts_with("temporary:"));
+}
+
 #[test]
 fn grant_covers_only_the_matching_call_without_rewriting_policy() {
     let grant_state = grant_state_for_current_directory();
