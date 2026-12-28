@@ -1155,6 +1155,7 @@ async fn confirming_a_picked_model_switches_the_engine_and_records_the_change() 
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
     let effects = presenter::update(
         &mut state,
@@ -1583,6 +1584,7 @@ async fn gateway_shortcut_after_catalog_failure_applies_enter_without_acknowledg
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
     let first_enter = presenter::update(
         &mut state,
@@ -1716,6 +1718,7 @@ async fn gateway_shortcut_escape_keeps_profile_effort_and_default_reset_applies(
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
     let escape = presenter::update(
         &mut state,

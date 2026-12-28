@@ -373,6 +373,7 @@ fn empty_textarea_context() -> ylva::TextareaContext {
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..ylva::TextareaContext::default()
     }
 }
 
@@ -620,11 +621,15 @@ fn bash_label_command_sections() -> Vec<ylva::agent::tools::Section> {
 mod bubbles;
 #[path = "tui_render_state/cache.rs"]
 mod cache;
+#[path = "tui_render_state/inline_completion.rs"]
+mod inline_completion;
 #[path = "tui_render_state/overlays.rs"]
 mod overlays;
 #[path = "tui_render_state/roundtrip.rs"]
 mod roundtrip;
 #[path = "tui_render_state/selection.rs"]
 mod selection;
+#[path = "tui_render_state/skill_completion_benchmark.rs"]
+mod skill_completion_benchmark;
 #[path = "tui_render_state/subagent_views.rs"]
 mod subagent_views;

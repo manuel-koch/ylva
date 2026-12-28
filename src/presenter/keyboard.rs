@@ -645,6 +645,28 @@ fn handle_escape_main(state: &mut AppState, textarea: &TextareaContext) -> Vec<E
         return vec![Effect::ClearTextarea];
     }
 
+    if matches!(state.active_view, ConversationView::Root)
+        && state.history_index.is_none()
+        && !state.slash_overlay.is_visible()
+        && !state.focus.is_modal()
+        && !matches!(state.focus, Focus::ToolApproval { .. })
+        && !matches!(state.mode, TuiMode::ClarifyPending { .. })
+        && state.grant_dialog.is_none()
+        && state.completion.as_ref().is_some_and(|completion_state| {
+            completion_state.visibility == crate::tui_reducer_state::CompletionVisibility::Visible
+                && !completion_state.query.dismissed
+        })
+    {
+        if let Some(completion_state) = state.completion.as_mut() {
+            completion_state.dismiss();
+        }
+        state.layout.inline_completion = Default::default();
+        state.inline_completion_drag_start = None;
+        state.inline_completion_drag_end = None;
+        state.completion_click = None;
+        return vec![];
+    }
+
     let mode_is_idle = matches!(effective_mode(&state.mode), TuiMode::Idle);
 
     if mode_is_idle {
@@ -1006,6 +1028,57 @@ fn handle_key_main(
     if matches!(state.slash_overlay, SlashOverlay::ModelPicker { .. }) {
         if let Some(effects) = handle_model_picker_key(state, key_event) {
             return effects;
+        }
+    }
+
+    let completion_owner = crate::tui_driver::inline_completion::completion_owner_eligible(state);
+    let selected_completion_row = state
+        .completion
+        .as_ref()
+        .and_then(|completion_state| completion_state.selected_name.as_deref());
+    let completion_row_is_usable = state
+        .layout
+        .inline_completion
+        .selected_row_is_usable(selected_completion_row);
+    if completion_owner
+        && state.layout.inline_completion.is_usable()
+        && key_event.modifiers.is_empty()
+    {
+        match key_event.code {
+            KeyCode::Up | KeyCode::Down => {
+                if let Some(completion_state) = state.completion.as_mut() {
+                    if completion_state.can_capture_keys(true) {
+                        let previous_selection = completion_state.selected_name.clone();
+                        completion_state.navigate(if key_event.code == KeyCode::Up {
+                            -1
+                        } else {
+                            1
+                        });
+                        if completion_state.selected_name != previous_selection {
+                            state.inline_completion_drag_start = None;
+                            state.inline_completion_drag_end = None;
+                        }
+                        return vec![];
+                    }
+                }
+            }
+            KeyCode::Tab | KeyCode::Enter if completion_row_is_usable => {
+                let contract = crate::tui_driver::inline_completion::draft_snapshot(textarea)
+                    .and_then(|draft| {
+                        state.completion.as_ref().and_then(|completion_state| {
+                            completion_state.acceptance(
+                                &draft,
+                                &state.skill_completion_catalog,
+                                state.completion_revision,
+                                true,
+                            )
+                        })
+                    });
+                if let Some(contract) = contract {
+                    return vec![Effect::ReplaceInlineCompletionSpan(contract)];
+                }
+            }
+            _ => {}
         }
     }
 

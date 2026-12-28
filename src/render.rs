@@ -464,6 +464,30 @@ fn project_snapshot(state: &AppState, include_content: bool) -> TuiState {
         slash_overlay: state.slash_overlay.clone(),
         slash_overlay_drag: state.slash_overlay_drag_selection(),
         slash_overlay_layout: state.layout.slash_overlay.clone(),
+        inline_completion: crate::tui_render_state::InlineCompletionRenderState {
+            candidates: state
+                .completion
+                .as_ref()
+                .map_or_else(Vec::new, |completion| {
+                    if completion.visibility
+                        == crate::tui_reducer_state::CompletionVisibility::Visible
+                    {
+                        completion.candidates.clone()
+                    } else {
+                        Vec::new()
+                    }
+                }),
+            selected_name: state
+                .completion
+                .as_ref()
+                .and_then(|completion| completion.selected_name.clone()),
+            first_visible_row: state
+                .completion
+                .as_ref()
+                .map_or(0, |completion| completion.first_visible_row),
+            drag_selection: state.inline_completion_drag_selection(),
+            layout: state.layout.inline_completion.clone(),
+        },
         help_popup: crate::tui_render_state::HelpPopupState {
             show_help: state.show_help(),
             help_scroll_offset: state.help_popup.help_scroll_offset,
@@ -595,6 +619,17 @@ fn sync_from_draw(state: &mut AppState, rendered: TuiState, button_areas: Option
     state.layout.help_popup.rect = rendered.help_popup.help_popup_rect;
     state.layout.help_popup.content_area = rendered.help_popup.help_content_area;
     state.layout.slash_overlay = rendered.slash_overlay_layout;
+    if state.layout.inline_completion.detail_area != rendered.inline_completion.layout.detail_area
+        || state.layout.inline_completion.detail_rows
+            != rendered.inline_completion.layout.detail_rows
+    {
+        state.inline_completion_drag_start = None;
+        state.inline_completion_drag_end = None;
+    }
+    state.layout.inline_completion = rendered.inline_completion.layout;
+    if let Some(completion_state) = state.completion.as_mut() {
+        completion_state.first_visible_row = rendered.inline_completion.first_visible_row;
+    }
     if let Some(buttons) = button_areas {
         state.layout.approve_button = buttons.approve;
         state.layout.deny_button = buttons.deny;
@@ -807,6 +842,7 @@ mod tests {
                     text: String::new(),
                     cursor_screen_row: 0,
                     screen_row_is_last: true,
+                    ..Default::default()
                 },
             );
             assert_eq!(state.pending_bubble_expansion, None);
@@ -917,6 +953,7 @@ mod tests {
                     text: String::new(),
                     cursor_screen_row: 0,
                     screen_row_is_last: true,
+                    ..Default::default()
                 },
             );
             assert!(effects.is_empty());
@@ -936,6 +973,7 @@ mod tests {
                     text: String::new(),
                     cursor_screen_row: 0,
                     screen_row_is_last: true,
+                    ..Default::default()
                 },
             );
             assert!(effects.is_empty());

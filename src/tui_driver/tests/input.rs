@@ -698,6 +698,7 @@ fn reset_is_selectable_from_the_bare_slash_popup_and_clears_the_conversation() {
             text: "/".to_string(),
             cursor_screen_row: 0,
             screen_row_is_last: true,
+            ..TextareaContext::default()
         },
     );
     assert_eq!(
@@ -877,6 +878,7 @@ fn command_suggestions_navigate_with_up_and_down_and_tab_completes_the_selection
         text: "/".to_string(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
 
     let down = presenter::update(
@@ -936,6 +938,7 @@ fn suggestion_selection_survives_the_driver_per_action_recompute() {
         text: "/".to_string(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
     let highlighted = |state: &AppState| state.selected_slash_command().map(|command| command.name);
 
@@ -976,6 +979,7 @@ fn tab_completes_the_only_matching_command_and_is_normal_input_without_suggestio
             text: "/re".to_string(),
             cursor_screen_row: 0,
             screen_row_is_last: true,
+            ..TextareaContext::default()
         },
     );
     assert_eq!(completion, vec![Effect::SetInputText("/reset".to_string())]);
@@ -990,6 +994,7 @@ fn tab_completes_the_only_matching_command_and_is_normal_input_without_suggestio
             text: String::new(),
             cursor_screen_row: 0,
             screen_row_is_last: true,
+            ..TextareaContext::default()
         },
     );
     assert_eq!(

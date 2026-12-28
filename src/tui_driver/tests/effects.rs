@@ -13,6 +13,14 @@
 // limitations under the License.
 
 use super::*;
+use std::collections::BTreeMap;
+
+use ratatui::layout::Rect;
+use ratatui_textarea::CursorMove;
+
+use super::super::input::completion_textarea_context;
+use crate::skills::policy::{EligibleSkill, SkillCompletionCatalog};
+use crate::tui_reducer_state::{DraftPreservationContract, InlineCompletionLayout};
 
 #[tokio::test]
 async fn terminal_updates_preserve_duration_availability_into_bubbles() {
@@ -1353,4 +1361,473 @@ async fn steer_keeps_the_running_turn_outcome() {
         crate::ExitCode::ApprovalDenied,
         "a steer joins the running turn, so its outcome must stay"
     );
+}
+
+// ── inline skill-completion acceptance ───────────────────────────────
+
+fn completion_catalog(names: &[&str]) -> SkillCompletionCatalog {
+    SkillCompletionCatalog::from_eligible_skills(
+        names
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_string(),
+                    EligibleSkill::new(*name, format!("{name} description")),
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
+    )
+}
+
+fn completion_textarea(lines: &[&str], row: usize, column: usize) -> TextArea<'static> {
+    let mut textarea = TextArea::from(lines.to_vec());
+    configure_textarea(&mut textarea);
+    textarea.move_cursor(CursorMove::Jump(
+        u16::try_from(row).expect("test row fits u16"),
+        u16::try_from(column).expect("test column fits u16"),
+    ));
+    textarea
+}
+
+fn usable_completion_geometry(candidate_name: &str) -> InlineCompletionLayout {
+    InlineCompletionLayout {
+        panel_area: Rect::new(0, 0, 40, 4),
+        content_area: Rect::new(1, 1, 38, 2),
+        row_hitboxes: vec![(Rect::new(1, 1, 38, 1), candidate_name.to_string())],
+        first_visible_row: 0,
+        visible_rows: 1,
+        ..Default::default()
+    }
+}
+
+async fn run_completion_effects(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    command_tx: &mpsc::Sender<AgentCommand>,
+    effects: Vec<Effect>,
+) {
+    let outcome = execute_effects(
+        state,
+        textarea,
+        command_tx,
+        effects,
+        &mut MouseDrag::default(),
+        &mut NoopClipboard,
+        &mut PendingRunIds::default(),
+    )
+    .await;
+    assert_eq!(outcome, ActionOutcome::Continue);
+}
+
+/// Type a fresh token through the real effect executor, one key at a time.
+async fn type_completion_query(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    command_tx: &mpsc::Sender<AgentCommand>,
+    query: &str,
+) {
+    for character in query.chars() {
+        run_completion_effects(
+            state,
+            textarea,
+            command_tx,
+            vec![Effect::TextareaKey(key_event(KeyCode::Char(character)))],
+        )
+        .await;
+    }
+}
+
+/// Produce Tab's acceptance effect through the real Presenter, then return
+/// both the effect and its contract for stale-identity mutation.
+fn tab_acceptance(
+    state: &mut AppState,
+    textarea: &TextArea<'_>,
+) -> (Effect, DraftPreservationContract) {
+    let context = completion_textarea_context(state, textarea);
+    let effects = presenter::update(
+        state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Tab))),
+        &context,
+    );
+    assert_eq!(
+        effects.len(),
+        1,
+        "unexpected acceptance effects: {effects:?}"
+    );
+    let effect = effects.into_iter().next().expect("acceptance effect");
+    let contract = match &effect {
+        Effect::ReplaceInlineCompletionSpan(contract) => contract.clone(),
+        _ => panic!("expected span replacement, got {effect:?}"),
+    };
+    (effect, contract)
+}
+
+async fn assert_acceptance_rejected_without_side_effects(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    command_tx: &mpsc::Sender<AgentCommand>,
+    command_rx: &mut mpsc::Receiver<AgentCommand>,
+    effect: Effect,
+) {
+    let before_lines = textarea.lines().to_vec();
+    let before_cursor = textarea.cursor();
+    let before_selection = textarea.selection_range();
+    let before_blobs = state.pasted_blobs.clone();
+
+    run_completion_effects(state, textarea, command_tx, vec![effect]).await;
+
+    assert_eq!(textarea.lines(), before_lines, "rejected text changed");
+    assert_eq!(textarea.cursor(), before_cursor, "rejected caret moved");
+    assert_eq!(
+        textarea.selection_range(),
+        before_selection,
+        "rejected selection changed"
+    );
+    assert_eq!(state.pasted_blobs, before_blobs, "rejected blobs changed");
+    assert!(
+        command_rx.try_recv().is_err(),
+        "rejected acceptance emitted an agent command"
+    );
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StaleAcceptanceIdentity {
+    Revision,
+    Range,
+    RawToken,
+    CatalogGeneration,
+    MissingFromCatalog,
+    NoLongerMatching,
+    NotSelected,
+}
+
+#[tokio::test]
+async fn skill_acceptance_rejects_each_stale_preservation_identity() {
+    for identity in [
+        StaleAcceptanceIdentity::Revision,
+        StaleAcceptanceIdentity::Range,
+        StaleAcceptanceIdentity::RawToken,
+        StaleAcceptanceIdentity::CatalogGeneration,
+        StaleAcceptanceIdentity::MissingFromCatalog,
+        StaleAcceptanceIdentity::NoLongerMatching,
+        StaleAcceptanceIdentity::NotSelected,
+    ] {
+        let catalog = completion_catalog(&["code-review", "code-review-helpers"]);
+        let (mut state, _unused_textarea, command_tx, mut command_rx) = setup();
+        state.skill_completion_catalog = catalog;
+        let mut textarea = completion_textarea(&["Please use  now"], 0, 11);
+        type_completion_query(&mut state, &mut textarea, &command_tx, "@code").await;
+        state.layout.inline_completion = usable_completion_geometry("code-review");
+        let (_effect, mut contract) = tab_acceptance(&mut state, &textarea);
+
+        match identity {
+            StaleAcceptanceIdentity::Revision => {
+                state.completion_revision = state.completion_revision.wrapping_add(1);
+            }
+            StaleAcceptanceIdentity::Range => contract.expected_range.start.column += 1,
+            StaleAcceptanceIdentity::RawToken => contract.expected_raw = "@cod".to_string(),
+            StaleAcceptanceIdentity::CatalogGeneration => {
+                state.skill_completion_catalog = completion_catalog(&["code-review"]);
+            }
+            StaleAcceptanceIdentity::MissingFromCatalog => {
+                // Keep the stale candidate in the completion state and all generation
+                // identities current: only current catalog membership fails.
+                state
+                    .completion
+                    .as_mut()
+                    .expect("completion state")
+                    .selected_name = Some("code-review-helpers".to_string());
+                state.layout.inline_completion = usable_completion_geometry("code-review-helpers");
+                let (_effect, helpers_contract) = tab_acceptance(&mut state, &textarea);
+                contract = helpers_contract;
+                state.skill_completion_catalog = completion_catalog(&["code-review"]);
+                contract.expected_catalog_generation = state.skill_completion_catalog.generation();
+                state
+                    .completion
+                    .as_mut()
+                    .expect("completion state")
+                    .query
+                    .catalog_generation = contract.expected_catalog_generation;
+            }
+            StaleAcceptanceIdentity::NoLongerMatching => {
+                // Make the current raw token/range/caret internally consistent
+                // while retaining a selected candidate that no longer matches.
+                textarea = completion_textarea(&["Please use @helpers now"], 0, 19);
+                contract.expected_range.end.column = 19;
+                contract.expected_raw = "@helpers".to_string();
+                let completion_state = state.completion.as_mut().expect("completion state");
+                completion_state.query.range = contract.expected_range;
+                completion_state.query.raw = contract.expected_raw.clone();
+                completion_state.query.terms = vec!["helpers".to_string()];
+                completion_state.query.draft_revision = contract.expected_revision;
+            }
+            StaleAcceptanceIdentity::NotSelected => {
+                state
+                    .completion
+                    .as_mut()
+                    .expect("completion state")
+                    .selected_name = Some("code-review-helpers".to_string());
+                state.layout.inline_completion = InlineCompletionLayout {
+                    row_hitboxes: vec![
+                        (Rect::new(1, 1, 38, 1), "code-review".to_string()),
+                        (Rect::new(1, 2, 38, 1), "code-review-helpers".to_string()),
+                    ],
+                    visible_rows: 2,
+                    ..usable_completion_geometry("code-review")
+                };
+            }
+        }
+
+        assert_acceptance_rejected_without_side_effects(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            &mut command_rx,
+            Effect::ReplaceInlineCompletionSpan(contract),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn skill_acceptance_rejects_text_raw_token_or_caret_changes_after_the_contract() {
+    for mutation in ["text", "raw", "caret"] {
+        let catalog = completion_catalog(&["code-review"]);
+        let (mut state, _unused_textarea, command_tx, mut command_rx) = setup();
+        state.skill_completion_catalog = catalog;
+        let mut textarea = completion_textarea(&["Please use  now"], 0, 11);
+        type_completion_query(&mut state, &mut textarea, &command_tx, "@code").await;
+        state.layout.inline_completion = usable_completion_geometry("code-review");
+        let (effect, _contract) = tab_acceptance(&mut state, &textarea);
+
+        match mutation {
+            "text" => {
+                textarea.insert_str("x");
+            }
+            "raw" => {
+                textarea.move_cursor(CursorMove::Back);
+                textarea.delete_next_char();
+                textarea.insert_str("E");
+                assert_eq!(textarea.cursor(), (0, 16));
+            }
+            "caret" => {
+                textarea.move_cursor(CursorMove::Back);
+            }
+            _ => unreachable!(),
+        }
+
+        assert_acceptance_rejected_without_side_effects(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            &mut command_rx,
+            effect,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn skill_acceptance_preserves_multiline_unicode_prefix_suffix_and_caret() {
+    let catalog = completion_catalog(&["code-review"]);
+    let (mut state, _unused_textarea, command_tx, mut command_rx) = setup();
+    state.skill_completion_catalog = catalog;
+    let mut textarea = completion_textarea(
+        &["first 🦀", "α Please use  now, @other", "last line"],
+        1,
+        "α Please use ".chars().count(),
+    );
+    type_completion_query(&mut state, &mut textarea, &command_tx, "@code").await;
+    assert_eq!(
+        textarea.lines(),
+        &["first 🦀", "α Please use @code now, @other", "last line"]
+    );
+    state.layout.inline_completion = usable_completion_geometry("code-review");
+    let (effect, contract) = tab_acceptance(&mut state, &textarea);
+    assert_eq!(contract.expected_range.start.row, 1);
+    assert_eq!(contract.expected_raw, "@code");
+
+    run_completion_effects(&mut state, &mut textarea, &command_tx, vec![effect]).await;
+
+    assert_eq!(
+        textarea.lines(),
+        &[
+            "first 🦀",
+            "α Please use skill code-review now, @other",
+            "last line"
+        ]
+    );
+    assert_eq!(
+        textarea.cursor(),
+        (1, "α Please use skill code-review".chars().count())
+    );
+    assert!(state.completion.is_none());
+    assert!(command_rx.try_recv().is_err());
+}
+
+#[derive(Default)]
+struct RecordingCompletionClipboard {
+    writes: Vec<String>,
+}
+
+impl crate::tui_driver::ClipboardSink for RecordingCompletionClipboard {
+    fn write_text(&mut self, text: String) -> bool {
+        self.writes.push(text);
+        true
+    }
+}
+
+#[tokio::test]
+async fn skill_acceptance_emits_only_replacement_and_has_no_observed_side_effects() {
+    for key_code in [KeyCode::Tab, KeyCode::Enter] {
+        let (mut state, _initial_textarea, command_tx, mut command_rx) = setup();
+        state.skill_completion_catalog = completion_catalog(&["code-review"]);
+        let mut textarea = completion_textarea(&["Please use  now"], 0, 11);
+        type_completion_query(&mut state, &mut textarea, &command_tx, "@code").await;
+        state.layout.inline_completion = usable_completion_geometry("code-review");
+
+        let initial_chat_entries = state.chat_entries.len();
+        let initial_history = state.input_history.clone();
+        let initial_blobs = state.pasted_blobs.clone();
+        let context = completion_textarea_context(&state, &textarea);
+        let effects = presenter::update(
+            &mut state,
+            TuiEvent::Input(InputEvent::KeyInput(key_event(key_code))),
+            &context,
+        );
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::ReplaceInlineCompletionSpan(contract)]
+                    if contract.candidate_name == "code-review"
+                        && contract.replacement == "skill code-review"
+            ),
+            "{key_code:?} acceptance must contain only the validated text replacement: {effects:?}"
+        );
+
+        let mut clipboard = RecordingCompletionClipboard::default();
+        let outcome = execute_effects(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            effects,
+            &mut MouseDrag::default(),
+            &mut clipboard,
+            &mut PendingRunIds::default(),
+        )
+        .await;
+
+        assert_eq!(outcome, ActionOutcome::Continue);
+        assert_eq!(textarea.lines(), &["Please use skill code-review now"]);
+        assert_eq!(textarea.cursor(), (0, 28));
+        assert!(
+            command_rx.try_recv().is_err(),
+            "{key_code:?} sent an agent command"
+        );
+        assert!(
+            clipboard.writes.is_empty(),
+            "{key_code:?} touched the clipboard"
+        );
+        assert_eq!(state.chat_entries.len(), initial_chat_entries);
+        assert_eq!(state.input_history, initial_history);
+        assert_eq!(state.pasted_blobs, initial_blobs);
+        assert!(state.queued_steer_texts.is_empty());
+        assert!(state.queued_agent_messages.is_empty());
+        assert_eq!(state.mode, TuiMode::Idle);
+        assert_eq!(state.focus, Focus::MainInput);
+        assert!(state.pending_tool_approval().is_none());
+        assert!(state.grant_dialog.is_none());
+        assert!(state.completion.is_none());
+    }
+}
+
+#[tokio::test]
+async fn skill_acceptance_preserves_collapsed_markers_and_their_blob_store() {
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Modifier;
+
+    for key_code in [KeyCode::Tab, KeyCode::Enter] {
+        let (mut state, mut textarea, command_tx, mut command_rx) = setup();
+        state.skill_completion_catalog = completion_catalog(&["code-review"]);
+
+        // Create a real collapsed paste, then put a suffix after the caret so
+        // the rendered caret must cover that suffix, not the end of the line.
+        run_completion_effects(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            vec![Effect::Paste("🦀".repeat(1_001))],
+        )
+        .await;
+        assert_eq!(
+            textarea.lines(),
+            &["[Pasted text #1: 1 lines, 1,001 chars]"]
+        );
+        assert!(!state.pasted_blobs.is_empty());
+        let blobs_before = state.pasted_blobs.clone();
+        type_completion_query(&mut state, &mut textarea, &command_tx, " !").await;
+        run_completion_effects(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            vec![Effect::TextareaKey(key_event(KeyCode::Left))],
+        )
+        .await;
+        type_completion_query(&mut state, &mut textarea, &command_tx, "@code").await;
+        assert_eq!(
+            textarea.lines(),
+            &["[Pasted text #1: 1 lines, 1,001 chars] @code!"]
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("test terminal");
+        let registry = crate::ToolRegistry::default();
+        terminal
+            .draw(|frame| render::render(frame, &mut state, &mut textarea, None, None, &registry))
+            .expect("draw completion frame");
+        assert!(state
+            .layout
+            .inline_completion
+            .selected_row_is_usable(Some("code-review")));
+        let context = completion_textarea_context(&state, &textarea);
+        let effects = presenter::update(
+            &mut state,
+            TuiEvent::Input(InputEvent::KeyInput(key_event(key_code))),
+            &context,
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::ReplaceInlineCompletionSpan(contract)] if contract.candidate_name == "code-review"
+        ));
+        run_completion_effects(&mut state, &mut textarea, &command_tx, effects).await;
+
+        let visible_after = textarea.lines().join("\n");
+        assert_eq!(
+            visible_after,
+            "[Pasted text #1: 1 lines, 1,001 chars] skill code-review!"
+        );
+        assert_eq!(textarea.cursor(), (0, 56), "{key_code:?} logical caret");
+        assert_eq!(state.pasted_blobs, blobs_before);
+        assert_eq!(
+            state.pasted_blobs.expand(&visible_after),
+            format!("{} skill code-review!", "🦀".repeat(1_001))
+        );
+        assert!(state.completion.is_none());
+        assert!(command_rx.try_recv().is_err());
+
+        terminal
+            .draw(|frame| render::render(frame, &mut state, &mut textarea, None, None, &registry))
+            .expect("draw accepted frame");
+        let input_area = state.layout.input_area.rect;
+        let buffer = terminal.backend().buffer();
+        let reversed_cells = (input_area.y..input_area.bottom())
+            .flat_map(|row| (input_area.x..input_area.right()).map(move |column| (column, row)))
+            .filter(|position| buffer[*position].modifier.contains(Modifier::REVERSED))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reversed_cells,
+            vec![(57, 21)],
+            "{key_code:?} rendered caret"
+        );
+        assert_eq!(buffer[(57, 21)].symbol(), "!");
+    }
 }

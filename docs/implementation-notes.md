@@ -5,6 +5,18 @@ explain them: cross-module interactions, constraints or workarounds, and design
 decisions behind behavior described in [features](./features.md). Do not add
 module inventories, constants or field lists; read the source.
 
+## Inline completion ownership and reconciliation
+
+Completion states belong to an input context and remain separate from candidate-source policy. For
+example, the skill reference source projects metadata from the same resolved callable snapshot used
+by the loader; it does not create a second eligibility or permission source. Driver reconciliation
+compares post-effect draft snapshots with input provenance so paste and history cannot create
+completion states. The completion state independently tracks visibility, dismissal, parking,
+suppression, unmatched queries, and incomplete escapes. Higher-priority input owners may park a
+completion state; when ownership returns, reconciliation revalidates its identity and current draft
+before restoring it. Candidate source-generation changes also require revalidation, and acceptance
+checks the current candidate, draft, and render geometry again.
+
 ## Session lifecycle ownership
 
 - Session discovery/preparation runs as blocking tasks scoped by initiating
@@ -868,15 +880,14 @@ not user-facing workflows, planned features, or exhaustive generated inventories
   `module` are Rust modules, not structs. Members are selective and signatures
   omit async/channel wrappers. `RunState`, not the retained `AgentLoop` handle,
   owns the running context; shared handles use aggregation.
-- [Reducer state diagram](diagrams/tui-reducer-state-diagram.mmd): separate projections
-  of `TuiMode` and `Focus`, not an exhaustive product of valid combinations.
-  `ConversationView`, `SlashOverlay`, compaction activity, and per-subagent
-  state are independent dimensions. The `/status` and `/agents` popups are
-  `Focus` states reached from `MainInput` (or, for the status popup, from the
-  `StatusSnapshot` domain event); both close back through the outstanding
-  approval or the main input. An idle root mode does not imply that
-  all subagents have finished. Edges describe the current presenter, including
-  immediate ctrl-c denial in approval focus.
+- [Reducer state diagram](diagrams/tui-reducer-state-diagram.mmd): separate projections of
+  `TuiMode`, `Focus`, and the completion state, not an exhaustive product of valid combinations.
+  `ConversationView`, `SlashOverlay`, compaction activity, and per-subagent state are independent
+  dimensions. The `/status` and `/agents` popups are `Focus` states reached from `MainInput` (or,
+  for the status popup, from the `StatusSnapshot` domain event); both close back through the
+  outstanding approval or the main input. An idle root mode does not imply that all subagents have
+  finished. Edges describe the current presenter, including immediate ctrl-c denial in approval
+  focus.
 - [Turn-execution sequence](diagrams/turn-execution-sequence.mmd): model requests,
   serial tool advancement, approval/error paths, and safe steer injection.
 - [Subagent lifecycle](diagrams/subagent-lifecycle-sequence.mmd): admission versus
@@ -893,7 +904,8 @@ not user-facing workflows, planned features, or exhaustive generated inventories
   composition, and approval enforcement, including the loader's empty-rules
   default and independent sidecar read policy.
 - [TUI event flow](diagrams/tui-event-flow.mmd): driver orchestration, pure
-  reduction, ordered effects, asynchronous result handling, and render feedback.
+  reduction, ordered effects, completion reconciliation and validated replacement, asynchronous
+  result handling, and render feedback including completion hitboxes.
 
 All Mermaid sources live in `docs/diagrams/` and are authoritative. See
 [diagram rendering](development-workflow.md#diagram-rendering) for generating

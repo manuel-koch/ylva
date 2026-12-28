@@ -34,6 +34,7 @@ mod effects;
 mod event_loop;
 mod favorites;
 mod frame;
+pub(crate) mod inline_completion;
 mod input;
 mod leader;
 mod models;

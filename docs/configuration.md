@@ -99,10 +99,12 @@ inheriting the ordinary dot/outside floor. Discovery reads the snapshot before
 this delivery policy is applied: loader rules are not discovery-I/O guards.
 There is no loader auto-approval CLI flag.
 
-Auto-denied skills are not advertised. Approval-required skills are annotated
-in TUI mode and omitted headlessly. Explicitly selecting denied or headlessly
-unapprovable skills is a startup error. Filtering never falls back to a
-shadowed source. Disabled/empty loaders advertise nothing.
+Auto-denied skills are not advertised. Approval-required skills are annotated in the model-facing
+advertisement in TUI mode and omitted headlessly. The inline completion popup shows no approval
+label; selecting a suggestion only inserts ordinary prompt text and does not approve or perform a
+later load. Explicitly selecting denied or
+headlessly unapprovable skills is a startup error. Filtering never falls back to a shadowed source.
+Disabled/empty loaders advertise nothing.
 
 ### Skill sidecar reads
 

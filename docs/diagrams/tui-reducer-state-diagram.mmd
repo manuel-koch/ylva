@@ -87,10 +87,61 @@ stateDiagram-v2
 
             note right of Streaming
                 Main-input busy CtrlC/Esc with a non-empty draft
-                clears it without interrupting.
-                Help, approvals, clarify, slash overlays, and
-                subagent navigation take routing priority.
+                clears it without interrupting, unless completion owns Esc.
+                Active completion handles Esc first. Help, approvals,
+                clarify, slash overlays, and subagent navigation
+                take routing priority.
                 Tool approval changes Focus, not TuiMode.
+            end note
+        }
+
+        --
+
+        state "Independent inline completion state" as Completion {
+            [*] --> NoCompletion
+            NoCompletion --> Active : eligible fresh typed @ with matches
+            Active --> Dismissed : Escape preserves draft
+            Dismissed --> Active : edit token with matches or caret away and back
+            Dismissed --> HiddenNoMatch : valid edit without matches
+            Dismissed --> PendingEscape : typed trailing backslash
+            Active --> NoMatch : valid query has no matches
+            NoMatch --> Active : edit restores matches
+            NoMatch --> PendingEscape : typed trailing backslash
+            HiddenNoMatch --> Active : edit restores matches
+            HiddenNoMatch --> PendingEscape : typed trailing backslash
+            HiddenNoMatch --> Parked : higher-priority owner
+            NoMatch --> Parked : higher-priority owner
+            NoMatch --> Suppressed : enter subagent view
+            NoMatch --> NoCompletion : invalidation / catalog replacement with no matches
+            Active --> PendingEscape : typed trailing backslash
+            PendingEscape --> Active : complete a valid escape with matches
+            PendingEscape --> NoMatch : complete a valid escape without matches
+            PendingEscape --> Parked : higher-priority owner
+            PendingEscape --> Suppressed : enter subagent view
+            Active --> Parked : higher-priority owner
+            Dismissed --> Parked : higher-priority owner
+            Parked --> Active : owner ends / revalidate active query
+            Parked --> Dismissed : owner ends / revalidate dismissed query
+            Parked --> HiddenNoMatch : owner ends / revalidate dismissed query without matches
+            Parked --> NoMatch : owner ends / revalidate unmatched query
+            Parked --> PendingEscape : owner ends / revalidate incomplete escape
+            Active --> Suppressed : enter subagent view
+            Dismissed --> Suppressed : enter subagent view
+            Parked --> Suppressed : enter subagent view
+            Active --> NoCompletion : acceptance / invalidation / catalog replacement with no matches
+            Dismissed --> NoCompletion : invalidation / no matches
+            Parked --> NoCompletion : failed revalidation
+            HiddenNoMatch --> Parked : higher-priority owner
+            HiddenNoMatch --> NoCompletion : invalidation / catalog replacement
+            PendingEscape --> NoCompletion : invalid edit / catalog replacement
+            Suppressed --> NoCompletion : clear, replacement, or fresh root query
+            note right of Suppressed
+                Returning to root alone never reopens the old completion state;
+                a fresh query starts a new completion state from NoCompletion.
+            end note
+            note right of PendingEscape
+                Hidden, non-capturing provenance only;
+                invalid text remains ordinary input.
             end note
         }
 

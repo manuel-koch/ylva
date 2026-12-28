@@ -14,6 +14,303 @@
 
 use super::*;
 
+struct SubagentCompletionRun {
+    actions: mpsc::Sender<AppAction>,
+    updates: mpsc::Sender<ylva::UiUpdate>,
+    last_buffer: Arc<std::sync::Mutex<Buffer>>,
+    provider: Arc<GatedProvider>,
+    handle: tokio::task::JoinHandle<ylva::TuiState>,
+}
+
+impl SubagentCompletionRun {
+    fn new() -> Self {
+        let provider = Arc::new(GatedProvider {
+            request_started: tokio::sync::Semaphore::new(0),
+            release_request: tokio::sync::Semaphore::new(0),
+            release_response: Arc::new(tokio::sync::Semaphore::new(0)),
+            requests: AtomicUsize::new(0),
+        });
+        let engine = Arc::new(EngineImpl::new(
+            Arc::clone(&provider) as Arc<dyn ylva::Provider>,
+            common::test_engine_config(),
+        ));
+        let directory = tempfile::tempdir().expect("skill fixture directory");
+        let skill_directory = directory.path().join(".ylva/skills/code-review");
+        std::fs::create_dir_all(&skill_directory).expect("create skill fixture");
+        std::fs::write(
+            skill_directory.join("SKILL.md"),
+            "---\nname: code-review\ndescription: Distinct completion hint\n---\nExample instructions",
+        )
+        .expect("write skill fixture");
+        let catalog = ylva::skills::SkillCatalog::discover(None, directory.path(), None, None)
+            .expect("discover skill fixture");
+        let factory = ylva::AgentFactory::new(std::collections::HashMap::from([(
+            "default".to_string(),
+            engine as Arc<dyn ylva::Engine>,
+        )]))
+        .with_skill_catalog(Arc::new(catalog), true);
+        let (agent, agent_updates) = factory
+            .create(&ylva::ProfileConfig::default(), "default", ylva::Role::Root)
+            .expect("create root agent");
+        let (updates, update_receiver) = mpsc::channel(64);
+        let (actions, action_receiver) = mpsc::channel(64);
+        let (backend, last_buffer, _) = InspectableTestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        let handle = tokio::spawn(async move {
+            let _agent_updates = agent_updates;
+            tui_driver::run_tui(
+                &mut terminal,
+                agent,
+                update_receiver,
+                None,
+                action_receiver,
+                &mut NoopClipboard,
+            )
+            .await
+            .expect("run_tui completed")
+        });
+        Self {
+            actions,
+            updates,
+            last_buffer,
+            provider,
+            handle,
+        }
+    }
+
+    async fn send(&self, action: AppAction) {
+        self.actions
+            .send(action)
+            .await
+            .expect("action channel open");
+    }
+
+    async fn key(&self, code: KeyCode) {
+        self.send(AppAction::KeyInput(KeyEvent::new(code, KeyModifiers::NONE)))
+            .await;
+    }
+
+    async fn type_text(&self, text: &str) {
+        for character in text.chars() {
+            self.key(KeyCode::Char(character)).await;
+        }
+    }
+
+    async fn wait_for(&self, predicate: impl Fn(&str) -> bool) -> String {
+        let buffer = wait_for_frame(&self.last_buffer, |buffer| {
+            predicate(&rendered_text(buffer))
+        })
+        .await;
+        rendered_text(&buffer)
+    }
+
+    async fn start_subagent(&self) -> uuid::Uuid {
+        let run_id = uuid::Uuid::new_v4();
+        let call_id = uuid::Uuid::new_v4();
+        self.updates
+            .send(ylva::UiUpdate::ToolStart {
+                id: call_id,
+                name: "spawn_subagent".into(),
+                arguments: serde_json::json!({"label": "Review task"}),
+                content_sections: vec![],
+                title_arguments: vec![("label".into(), serde_json::json!("Review task"))],
+                run_id: None,
+            })
+            .await
+            .expect("send spawn update");
+        self.updates
+            .send(ylva::UiUpdate::SubagentStarted {
+                run_id,
+                call_id,
+                agent_type: "reviewer".into(),
+                task: "Review task".into(),
+                label: "Review task".into(),
+            })
+            .await
+            .expect("send subagent start");
+        self.wait_for(|text| text.contains("Review task")).await;
+        run_id
+    }
+
+    async fn close(self) -> ylva::TuiState {
+        drop(self.actions);
+        tokio::time::timeout(Duration::from_secs(5), self.handle)
+            .await
+            .expect("TUI shutdown completed")
+            .expect("TUI task joined")
+    }
+}
+
+#[tokio::test]
+async fn manual_subagent_view_suppresses_completion_and_preserves_input_behavior() {
+    let run = SubagentCompletionRun::new();
+    run.start_subagent().await;
+    run.type_text("@code").await;
+    run.wait_for(|text| text.contains("Distinct completion hint"))
+        .await;
+
+    run.send(AppAction::LeaderAgents).await;
+    run.wait_for(|text| text.contains("Agents") && text.contains("Review task"))
+        .await;
+    run.key(KeyCode::Down).await;
+    run.key(KeyCode::Enter).await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+
+    run.key(KeyCode::Enter).await;
+    run.type_text("-").await;
+    run.send(AppAction::Paste("review".into())).await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code-review")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.send(AppAction::Escape).await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && !text.contains("@code-review")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.type_text("@code").await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.key(KeyCode::Tab).await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code")
+            && !text.contains("skill code-review")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.type_text("!").await;
+    run.wait_for(|text| {
+        text.contains("@code")
+            && text.contains('!')
+            && !text.contains("skill code-review")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.key(KeyCode::Enter).await;
+    run.type_text("?").await;
+    run.wait_for(|text| {
+        text.contains("@code")
+            && text.contains('?')
+            && !text.contains("skill code-review")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    assert_eq!(run.provider.requests.load(Ordering::SeqCst), 0);
+    let state = run.close().await;
+    assert!(state.inline_completion.candidates.is_empty());
+}
+
+#[tokio::test]
+async fn automatic_subagent_view_suppresses_root_completion_during_approval() {
+    let run = SubagentCompletionRun::new();
+    let run_id = run.start_subagent().await;
+    run.type_text("@code").await;
+    run.wait_for(|text| text.contains("Distinct completion hint"))
+        .await;
+    let tool_id = uuid::Uuid::new_v4();
+    run.updates
+        .send(ylva::UiUpdate::ToolPending {
+            id: tool_id,
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: vec![],
+            run_id: Some(run_id),
+        })
+        .await
+        .expect("send subagent approval");
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("Approve")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.updates
+        .send(ylva::UiUpdate::ToolKilled {
+            id: tool_id,
+            run_id: Some(run_id),
+        })
+        .await
+        .expect("resolve subagent approval");
+    run.wait_for(|text| {
+        text.contains("@code")
+            && !text.contains("Back")
+            && !text.contains("Approve")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+
+    // A root-owned approval temporarily switches away from a manually viewed
+    // subagent, then returns to it without resurrecting the root session.
+    run.send(AppAction::LeaderAgents).await;
+    run.wait_for(|text| text.contains("Agents") && text.contains("Review task"))
+        .await;
+    run.key(KeyCode::Down).await;
+    run.key(KeyCode::Enter).await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    let root_tool_id = uuid::Uuid::new_v4();
+    run.updates
+        .send(ylva::UiUpdate::ToolPending {
+            id: root_tool_id,
+            name: "write".into(),
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: vec![],
+            run_id: None,
+        })
+        .await
+        .expect("send root approval");
+    run.wait_for(|text| {
+        !text.contains("Back")
+            && text.contains("Approve")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.updates
+        .send(ylva::UiUpdate::ToolKilled {
+            id: root_tool_id,
+            run_id: None,
+        })
+        .await
+        .expect("resolve root approval");
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code")
+            && !text.contains("Approve")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    run.type_text("!").await;
+    run.wait_for(|text| {
+        text.contains("Back")
+            && text.contains("@code!")
+            && !text.contains("Distinct completion hint")
+    })
+    .await;
+    assert_eq!(run.provider.requests.load(Ordering::SeqCst), 0);
+    let state = run.close().await;
+    assert!(state.inline_completion.candidates.is_empty());
+}
+
 #[test]
 fn exact_and_suggested_subagent_compact_refuse_and_session_remains_available() {
     use ylva::tui_reducer_state::{Effect, InputEvent};

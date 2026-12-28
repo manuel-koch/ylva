@@ -59,6 +59,21 @@ impl PastedBlobs {
         })
     }
 
+    /// Visible half-open scalar ranges of markers still present verbatim on
+    /// one logical line. Bodies are never inspected or expanded.
+    pub(crate) fn visible_marker_ranges(&self, line: &str) -> Vec<(usize, usize)> {
+        self.blobs
+            .iter()
+            .flat_map(|blob| {
+                line.match_indices(&blob.marker)
+                    .map(|(byte_start, marker)| {
+                        let start = line[..byte_start].chars().count();
+                        (start, start + marker.chars().count())
+                    })
+            })
+            .collect()
+    }
+
     pub fn clear(&mut self) {
         self.blobs.clear();
     }
@@ -105,6 +120,22 @@ mod tests {
             blobs.expand(&format!("a {first} b {second}")),
             "a first text b second text"
         );
+    }
+
+    #[test]
+    fn visible_marker_ranges_use_logical_scalar_columns() {
+        let mut blobs = PastedBlobs::default();
+        let marker = blobs.collapse("secret body", 3).unwrap();
+        let line = format!("α {marker} @review");
+        let start = 2;
+        assert_eq!(
+            blobs.visible_marker_ranges(&line),
+            vec![(start, start + marker.chars().count())]
+        );
+        assert!(blobs.visible_marker_ranges("second line").is_empty());
+        assert!(blobs
+            .visible_marker_ranges(&marker.replace("#1", "#9"))
+            .is_empty());
     }
 
     #[test]

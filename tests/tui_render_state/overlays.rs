@@ -143,6 +143,7 @@ fn session_picker_buttons_use_rendered_hit_targets_and_activate_on_click() {
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..ylva::TextareaContext::default()
     };
     for (width, height) in [(120, 40), (60, 15), (30, 9)] {
         for action in SessionAction::ALL {
@@ -2846,4 +2847,523 @@ fn gateway_reasoning_parameter_row_renders_unverified_and_default_reset() {
     assert!(text.contains("Reasoning effort:"), "{text}");
     assert!(text.contains("default"), "{text}");
     assert!(!text.contains("(unverified)"), "{text}");
+}
+
+fn skill_completion_state(
+    skills: &[(&str, &str)],
+) -> (ylva::AppState, ylva::skills::policy::SkillCompletionCatalog) {
+    use std::collections::BTreeMap;
+    use ylva::skills::policy::{EligibleSkill, SkillCompletionCatalog};
+    use ylva::tui_reducer_state::{
+        CompletionState, DraftSnapshot, LogicalDraftPosition, QueryOrigin,
+    };
+
+    let catalog = SkillCompletionCatalog::from_eligible_skills(
+        skills
+            .iter()
+            .map(|(name, description)| {
+                ((*name).to_string(), EligibleSkill::new(*name, *description))
+            })
+            .collect::<BTreeMap<_, _>>(),
+    );
+    let draft = DraftSnapshot {
+        lines: vec!["@".to_string()],
+        caret: LogicalDraftPosition { row: 0, column: 1 },
+        marker_ranges: Vec::new(),
+        selection_active: false,
+    };
+    let mut state = ylva::AppState::new();
+    state.skill_completion_catalog = catalog.clone();
+    state.completion = CompletionState::create(1, 0, &draft, &catalog, QueryOrigin::FreshTypedAt);
+    (state, catalog)
+}
+
+fn skill_completion_draft() -> ylva::tui_reducer_state::DraftSnapshot {
+    use ylva::tui_reducer_state::{DraftSnapshot, LogicalDraftPosition};
+    DraftSnapshot {
+        lines: vec!["@".to_string()],
+        caret: LogicalDraftPosition { row: 0, column: 1 },
+        marker_ranges: Vec::new(),
+        selection_active: false,
+    }
+}
+
+fn skill_completion_row_text(buffer: &Buffer, state: &ylva::AppState, row: usize) -> String {
+    let area = state.layout.inline_completion.row_hitboxes[row].0;
+    (area.x..area.right())
+        .map(|column| buffer[(column, area.y)].symbol())
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn skill_completion_catalog_reconciliation_redraws_removed_selection_and_empty_snapshot() {
+    let (mut state, _) =
+        skill_completion_state(&[("alpha", "old alpha hint"), ("beta", "old beta hint")]);
+    state.completion.as_mut().unwrap().selected_name = Some("beta".into());
+    let before = render_offline(&mut state, 80, 20);
+    let old_beta_area = state
+        .layout
+        .inline_completion
+        .row_hitboxes
+        .iter()
+        .find(|(_, name)| name == "beta")
+        .expect("beta was rendered")
+        .0;
+    assert!(rendered_text(&before).contains("▸ beta"));
+
+    let (_, replacement) =
+        skill_completion_state(&[("alpha", "updated alpha hint"), ("gamma", "new gamma hint")]);
+    assert!(state.completion.as_mut().unwrap().reconcile_catalog(
+        0,
+        &skill_completion_draft(),
+        &replacement,
+    ));
+    state.skill_completion_catalog = replacement;
+    let after = render_offline(&mut state, 80, 20);
+    let text = rendered_text(&after);
+    assert!(text.contains("▸ alpha"), "{text}");
+    assert!(text.contains("gamma"), "{text}");
+    assert!(text.contains("updated alpha hint"), "{text}");
+    assert!(!text.contains("new gamma hint"), "{text}");
+    assert!(
+        !text.contains("beta") && !text.contains("old alpha hint"),
+        "{text}"
+    );
+    assert!(state
+        .layout
+        .inline_completion
+        .row_hitboxes
+        .iter()
+        .all(|(_, name)| name != "beta"));
+    assert_ne!(
+        state
+            .layout
+            .inline_completion
+            .candidate_name_at(old_beta_area.x, old_beta_area.y),
+        Some("beta"),
+    );
+
+    let (_, empty) = skill_completion_state(&[]);
+    assert!(!state.completion.as_mut().unwrap().reconcile_catalog(
+        0,
+        &skill_completion_draft(),
+        &empty,
+    ));
+    state.skill_completion_catalog = empty;
+    let cleared = render_offline(&mut state, 80, 20);
+    assert!(!rendered_text(&cleared).contains(" Completion "));
+    assert!(state.layout.inline_completion.row_hitboxes.is_empty());
+    assert_eq!(
+        state
+            .layout
+            .inline_completion
+            .candidate_name_at(old_beta_area.x, old_beta_area.y),
+        None
+    );
+}
+
+#[test]
+fn skill_completion_preserves_long_verbatim_name_without_approval_label() {
+    let name = "example-skill-with-a-verbatim-name-that-must-not-be-cut";
+    let (mut state, _) = skill_completion_state(&[(
+        name,
+        "a description hint that is deliberately much longer than the available row",
+    )]);
+
+    let buffer = render_offline(&mut state, 105, 20);
+    let layout = &state.layout.inline_completion;
+    assert_eq!(layout.row_hitboxes.len(), 1, "{}", rendered_text(&buffer));
+    let row = skill_completion_row_text(&buffer, &state, 0);
+    assert!(
+        row.contains(&format!("▸ {name}")),
+        "verbatim name must survive: {row:?}"
+    );
+    assert!(
+        !row.contains("requires user approval"),
+        "completion must not display tool approval policy: {row:?}"
+    );
+    assert!(
+        !row.contains("description hint"),
+        "candidate rows contain only names: {row:?}"
+    );
+
+    assert_eq!(layout.panel_area.x, state.layout.input_area.rect.x);
+    assert_eq!(layout.panel_area.width, state.layout.input_area.rect.width);
+    assert_eq!(layout.panel_area.bottom(), state.layout.input_area.rect.y);
+    for column in layout.content_area.x..layout.content_area.right() {
+        let cell = &buffer[(column, layout.row_hitboxes[0].0.y)];
+        assert_eq!(cell.bg, ratatui::style::Color::Reset);
+        assert!(!cell.modifier.contains(ratatui::style::Modifier::REVERSED));
+    }
+}
+
+#[test]
+fn skill_completion_popup_has_generic_title_and_a_skills_section_heading() {
+    let (mut state, _) = skill_completion_state(&[("alpha", "first"), ("beta", "second")]);
+
+    let buffer = render_offline(&mut state, 60, 20);
+    let text = rendered_text(&buffer);
+    let layout = &state.layout.inline_completion;
+    let panel = layout.panel_area;
+
+    // The frame title names the generic feature, not one candidate source.
+    let title_row = (panel.x..panel.right())
+        .map(|column| buffer[(column, panel.y)].symbol())
+        .collect::<String>();
+    assert!(title_row.contains(" Completion "), "{title_row:?}");
+    assert!(!title_row.contains("Skills"), "{title_row:?}");
+
+    // The source names itself once, above its candidates.
+    let heading_row = (panel.x..panel.right())
+        .map(|column| buffer[(column, panel.y + 1)].symbol())
+        .collect::<String>();
+    assert!(heading_row.contains("Skills"), "{heading_row:?}");
+    assert_eq!(text.matches("Skills").count(), 1, "{text}");
+    let heading_column = panel.x + heading_row.find("Skills").expect("heading text") as u16;
+    let heading_cell = &buffer[(heading_column, panel.y + 1)];
+    assert!(heading_cell
+        .modifier
+        .contains(ratatui::style::Modifier::BOLD));
+    let candidate_cell = &buffer[(layout.row_hitboxes[0].0.x + 2, layout.row_hitboxes[0].0.y)];
+    assert_ne!(
+        heading_cell.fg, candidate_cell.fg,
+        "the heading must not read like a candidate row"
+    );
+
+    // Candidate rows sit below the heading, never on it.
+    assert_eq!(layout.row_hitboxes.len(), 2);
+    assert!(layout
+        .row_hitboxes
+        .iter()
+        .all(|(area, _)| area.y > panel.y + 1));
+}
+
+#[test]
+fn skill_completion_details_are_sanitized_and_preserve_unicode() {
+    let (mut state, _) = skill_completion_state(&[(
+        "example-skill",
+        "first\nsecond\u{1b}[31m\te\u{301}😀 trailing words",
+    )]);
+    let buffer = render_offline(&mut state, 61, 30);
+    let row = skill_completion_row_text(&buffer, &state, 0);
+    let text = rendered_text(&buffer);
+    assert!(!row.contains("first"), "{row:?}");
+    assert!(
+        text.contains("first second\\u{1b}[31m e\u{301}😀"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}') && !text.contains('\t'), "{text}");
+    assert!(!text.contains('\u{fffd}'), "{text}");
+}
+
+#[test]
+fn skill_completion_rows_are_names_only_and_details_follow_selection() {
+    let (mut state, _) = skill_completion_state(&[
+        ("alpha", "alpha description unique"),
+        ("beta", "beta description unique"),
+    ]);
+    let buffer = render_offline(&mut state, 60, 30);
+    let layout = &state.layout.inline_completion;
+    assert_eq!(layout.row_hitboxes.len(), 2);
+    for index in 0..2 {
+        let row = skill_completion_row_text(&buffer, &state, index);
+        assert!(!row.contains("description"), "{row:?}");
+    }
+    let text = rendered_text(&buffer);
+    assert!(text.contains("alpha description unique"), "{text}");
+    assert!(!text.contains("beta description unique"), "{text}");
+    let description_row = text
+        .lines()
+        .position(|row| row.contains("alpha description unique"))
+        .unwrap() as u16;
+    assert!(layout
+        .row_hitboxes
+        .iter()
+        .all(|(area, _)| area.y + 1 < description_row));
+    let divider = (layout.panel_area.x + 1..layout.panel_area.right() - 1)
+        .map(|column| buffer[(column, description_row - 1)].symbol())
+        .collect::<String>();
+    assert!(divider.starts_with("────"), "{divider:?}");
+    for column in layout.panel_area.x..layout.panel_area.right() {
+        assert_eq!(layout.candidate_name_at(column, description_row), None);
+    }
+
+    state.completion.as_mut().unwrap().selected_name = Some("beta".into());
+    let text = rendered_text(&render_offline(&mut state, 60, 30));
+    assert!(text.contains("beta description unique"), "{text}");
+    assert!(!text.contains("alpha description unique"), "{text}");
+}
+
+#[test]
+fn skill_completion_long_details_wrap_to_at_most_three_rows() {
+    let description = "descriptionword ".repeat(80);
+    let (mut state, _) = skill_completion_state(&[("alpha", &description)]);
+    let buffer = render_offline(&mut state, 42, 30);
+    let text = rendered_text(&buffer);
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|row| row.contains("descriptionword"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    assert!(
+        rows[2].contains("descriptionword descriptionword descrip…"),
+        "the last row must use available columns before ellipsis: {text}"
+    );
+    let layout = &state.layout.inline_completion;
+    for (row_index, row) in text.lines().enumerate() {
+        if row.contains("descriptionword") {
+            assert_eq!(
+                layout.candidate_name_at(layout.panel_area.x + 1, row_index as u16),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn skill_completion_details_yield_to_candidates_on_small_screens() {
+    let (mut state, _) = skill_completion_state(&[
+        ("alpha", "a long description ".repeat(30).as_str()),
+        ("beta", "other details"),
+    ]);
+    for (width, height) in [(60, 10), (30, 8), (12, 4), (5, 3)] {
+        let buffer = render_offline(&mut state, width, height);
+        let layout = &state.layout.inline_completion;
+        for (area, name) in &layout.row_hitboxes {
+            assert!(area.right() <= width && area.bottom() <= height);
+            assert_eq!(
+                layout.candidate_name_at(area.x, area.y),
+                Some(name.as_str())
+            );
+        }
+        assert!(!rendered_text(&buffer).contains('\u{fffd}'));
+    }
+}
+
+#[test]
+fn skill_completion_mixed_width_rows_expose_only_complete_names() {
+    let long_name = "z-a-name-too-long-for-this-terminal-width";
+    let (mut state, _) =
+        skill_completion_state(&[("alpha", "short hint"), (long_name, "long hint")]);
+    state.completion.as_mut().unwrap().selected_name = Some(long_name.to_string());
+    let buffer = render_offline(&mut state, 36, 20);
+    let text = rendered_text(&buffer);
+    let layout = &state.layout.inline_completion;
+    assert_eq!(layout.row_hitboxes.len(), 1, "{text}");
+    assert_eq!(layout.row_hitboxes[0].1, "alpha");
+    assert!(!layout.selected_row_is_usable(Some(long_name)));
+    assert!(text.contains("Widen for the complete name"), "{text}");
+    assert!(!text.contains("tab/enter accept"), "{text}");
+}
+
+#[test]
+fn skill_completion_unusable_rows_have_no_stale_acceptance_hitboxes() {
+    let (mut state, _) =
+        skill_completion_state(&[("example-skill-with-a-name-too-wide-for-this-popup", "hint")]);
+    state.layout.inline_completion.row_hitboxes = vec![(
+        ratatui::layout::Rect::new(0, 0, 20, 1),
+        "example-skill-with-a-name-too-wide-for-this-popup".to_string(),
+    )];
+
+    let buffer = render_offline(&mut state, 40, 20);
+    let layout = &state.layout.inline_completion;
+    assert!(layout.row_hitboxes.is_empty(), "{:?}", layout.row_hitboxes);
+    assert!(!layout.is_usable());
+    assert_eq!(layout.candidate_name_at(1, 1), None);
+    assert!(
+        rendered_text(&buffer).contains("Widen the terminal"),
+        "unusable rows should explain the resize instead of looking actionable: {}",
+        rendered_text(&buffer)
+    );
+
+    let buffer = render_offline(&mut state, 12, 4);
+    assert!(state.layout.inline_completion.row_hitboxes.is_empty());
+    assert!(!state.layout.inline_completion.is_usable());
+    assert!(!rendered_text(&buffer).contains("requires user approval"));
+    let narrow = render_offline(&mut state, 24, 4);
+    let narrow_text = rendered_text(&narrow);
+    assert!(
+        narrow_text.contains("Widen"),
+        "tiny terminal should show resize guidance: {narrow_text}"
+    );
+    assert!(!narrow_text.contains("tab/enter accept"));
+    let very_narrow = render_offline(&mut state, 12, 4);
+    let tiny_text = rendered_text(&very_narrow);
+    assert!(
+        tiny_text.contains("Widen"),
+        "tiny footer should prioritize resize guidance: {tiny_text}"
+    );
+    assert!(!tiny_text.contains("tab/enter"));
+}
+
+#[test]
+fn skill_completion_resize_restores_scrolled_selection_and_usable_footer() {
+    let (mut state, _) = skill_completion_state(&[
+        ("alpha", "first"),
+        ("beta", "second"),
+        ("gamma", "third"),
+        ("delta", "fourth"),
+        ("epsilon", "fifth"),
+    ]);
+    state.completion.as_mut().unwrap().selected_name = Some("epsilon".into());
+    render_offline(&mut state, 60, 8);
+    assert!(state.layout.inline_completion.first_visible_row > 0);
+    assert!(state
+        .layout
+        .inline_completion
+        .row_hitboxes
+        .iter()
+        .any(|(_, name)| name == "epsilon"));
+
+    let expanded = render_offline(&mut state, 80, 20);
+    let text = rendered_text(&expanded);
+    assert_eq!(state.layout.inline_completion.first_visible_row, 0);
+    assert_eq!(state.layout.inline_completion.row_hitboxes.len(), 5);
+    assert!(text.contains("▸ epsilon"), "{text}");
+    assert!(text.contains("tab/enter accept"), "{text}");
+    assert!(!text.contains("Widen for selected name"), "{text}");
+}
+
+#[test]
+fn skill_completion_unusable_selection_footer_does_not_advertise_acceptance() {
+    let name = "a-skill-name-that-is-deliberately-longer-than-the-available-terminal-width-xxxxxxxxxxxxxxxx";
+    let (mut state, _) = skill_completion_state(&[(name, "hint")]);
+    let buffer = render_offline(&mut state, 80, 20);
+    let text = rendered_text(&buffer);
+    assert!(!state.layout.inline_completion.is_usable());
+    assert!(
+        text.contains("Widen for selected name; esc dismisses, enter sends"),
+        "{text}"
+    );
+    assert!(!text.contains("tab/enter accept"), "{text}");
+}
+
+#[test]
+fn skill_completion_wheel_scroll_remains_visible_after_redraw() {
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+    use ylva::presenter::{TextareaContext, TuiEvent};
+    let skills = [
+        ("alpha", "first"),
+        ("beta", "second"),
+        ("delta", "third"),
+        ("gamma", "fourth"),
+    ];
+    let (mut state, _) = skill_completion_state(&skills);
+    render_offline(&mut state, 60, 8);
+    let panel = state.layout.inline_completion.panel_area;
+    assert!(state.layout.inline_completion.visible_rows < skills.len());
+    let context = TextareaContext {
+        text: "@".into(),
+        is_empty: false,
+        cursor_screen_row: 0,
+        screen_row_is_last: true,
+        logical_caret: Some((0, 1)),
+        selection_active: false,
+        marker_ranges: vec![],
+    };
+    ylva::presenter::update(
+        &mut state,
+        TuiEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: panel.x + 1,
+            row: panel.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &context,
+    );
+    assert_eq!(state.completion.as_ref().unwrap().first_visible_row, 1);
+    render_offline(&mut state, 60, 8);
+    assert_eq!(
+        state.layout.inline_completion.first_visible_row, 1,
+        "wheel position must survive frame feedback"
+    );
+    assert_eq!(
+        state.completion.as_ref().unwrap().selected_name.as_deref(),
+        Some("beta")
+    );
+    for _ in 0..8 {
+        ylva::presenter::update(
+            &mut state,
+            TuiEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: panel.x + 1,
+                row: panel.y + 1,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &context,
+        );
+        render_offline(&mut state, 60, 8);
+    }
+    let layout = &state.layout.inline_completion;
+    assert_eq!(layout.first_visible_row, skills.len() - layout.visible_rows);
+    assert!(
+        layout.selected_row_is_usable(state.completion.as_ref().unwrap().selected_name.as_deref())
+    );
+    for _ in 0..8 {
+        ylva::presenter::update(
+            &mut state,
+            TuiEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: panel.x + 1,
+                row: panel.y + 1,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &context,
+        );
+        render_offline(&mut state, 60, 8);
+    }
+    assert_eq!(state.layout.inline_completion.first_visible_row, 0);
+    assert!(state
+        .layout
+        .inline_completion
+        .selected_row_is_usable(state.completion.as_ref().unwrap().selected_name.as_deref()));
+}
+
+#[test]
+fn skill_completion_selected_row_is_foreground_only_and_scrolling_stays_name_keyed() {
+    let skills = [
+        ("alpha", "first hint"),
+        ("beta", "second hint"),
+        ("gamma", "third hint"),
+        ("delta", "fourth hint"),
+    ];
+    let (mut state, _) = skill_completion_state(&skills);
+    let completion_state = state.completion.as_mut().expect("completion state");
+    completion_state.selected_name = Some("delta".to_string());
+    completion_state.first_visible_row = usize::MAX;
+
+    // One more terminal row than the candidate window alone needs, so the
+    // section heading leaves room for two candidates.
+    let buffer = render_offline(&mut state, 60, 10);
+    let layout = state.layout.inline_completion.clone();
+    assert!(layout.visible_rows > 0 && layout.visible_rows < skills.len());
+    assert!(layout.row_hitboxes.iter().any(|(_, name)| name == "delta"));
+    assert!(layout.first_visible_row <= skills.len() - layout.visible_rows);
+    let selected = layout
+        .row_hitboxes
+        .iter()
+        .find(|(_, name)| name == "delta")
+        .expect("selected hitbox");
+    assert_eq!(buffer[(selected.0.x, selected.0.y)].symbol(), "▸");
+    for row in layout.row_hitboxes.iter().map(|(area, _)| area.y) {
+        for column in layout.content_area.x..layout.content_area.right() {
+            let cell = &buffer[(column, row)];
+            assert_eq!(
+                cell.bg,
+                ratatui::style::Color::Reset,
+                "background at {column},{row}"
+            );
+            assert!(!cell.modifier.contains(ratatui::style::Modifier::REVERSED));
+        }
+    }
+    assert_eq!(
+        layout.candidate_name_at(selected.0.x, selected.0.y),
+        Some("delta")
+    );
+    assert_eq!(
+        layout.candidate_name_at(selected.0.x, selected.0.y + 100),
+        None
+    );
 }

@@ -210,6 +210,7 @@ fn dragging_across_logo_build_lines_copies_version_and_profile() {
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
     presenter::update(
         &mut state,
@@ -313,6 +314,7 @@ fn dragging_scrolled_help_popup_line_copies_rendered_text() {
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     };
 
     presenter::update(

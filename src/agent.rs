@@ -233,6 +233,8 @@ pub struct AgentLoop {
     configured_engine_name: Option<String>,
     inherits_parent_runtime: bool,
     registry: Arc<ToolRegistry>,
+    /// Metadata-only completion projection built once for this loop generation.
+    skill_completion_catalog: crate::skills::policy::SkillCompletionCatalog,
     cmd_tx: mpsc::Sender<AgentCommand>,
     cmd_rx: Option<mpsc::Receiver<AgentCommand>>,
     ui_tx: mpsc::Sender<UiUpdate>,
@@ -324,6 +326,10 @@ impl AgentLoop {
             #[cfg(test)]
             test_batch_cap: MAX_EXECUTED_TOOL_CALLS_PER_BATCH,
             registry,
+            skill_completion_catalog:
+                crate::skills::policy::SkillCompletionCatalog::from_callable_skills(
+                    &crate::skills::policy::CallableSkills::default(),
+                ),
             cmd_tx,
             cmd_rx: Some(cmd_rx),
             ui_tx,
@@ -500,6 +506,22 @@ impl AgentLoop {
     /// which tools ended up registered.
     pub(crate) fn registry(&self) -> &Arc<ToolRegistry> {
         &self.registry
+    }
+
+    /// Derive completion metadata from resolved callable skills without discovery or approval I/O.
+    /// Direct `AgentLoop::new` callers retain the empty default.
+    pub(crate) fn with_skill_completion_from_callable_skills(
+        mut self,
+        callable_skills: &crate::skills::policy::CallableSkills,
+    ) -> Self {
+        self.skill_completion_catalog =
+            crate::skills::policy::SkillCompletionCatalog::from_callable_skills(callable_skills);
+        self
+    }
+
+    /// The same metadata-only snapshot for the lifetime of this root loop generation.
+    pub fn skill_completion_catalog(&self) -> &crate::skills::policy::SkillCompletionCatalog {
+        &self.skill_completion_catalog
     }
 
     /// Wires this loop as a `Role::Root` agent that can spawn subagents.

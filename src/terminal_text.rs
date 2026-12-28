@@ -63,9 +63,83 @@ pub(crate) fn slice_by_display_columns(
     slice
 }
 
+/// Flatten untrusted metadata into one safe terminal row. Control characters,
+/// line/paragraph separators and bidirectional formatting controls cannot be
+/// allowed to inject terminal commands or additional visual rows.
+pub(crate) fn terminal_single_line(text: &str) -> String {
+    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::skills::terminal_safe(&flattened)
+}
+
+/// Prepare a description hint for one completion row and fit its display budget.
+pub(crate) fn completion_hint(description: &str, width: usize) -> String {
+    truncate_with_ellipsis(&terminal_single_line(description), width)
+}
+
+/// Truncate to a display-cell budget without splitting a grapheme cluster.
+/// The ellipsis itself is included in the budget. If even the ellipsis does
+/// not fit, return an empty string rather than a partial glyph.
+pub(crate) fn truncate_with_ellipsis(text: &str, width: usize) -> String {
+    if terminal_display_width(text) <= width {
+        return text.to_string();
+    }
+    const ELLIPSIS: &str = "…";
+    let ellipsis_width = terminal_display_width(ELLIPSIS);
+    if width < ellipsis_width {
+        return String::new();
+    }
+    let content_width = width - ellipsis_width;
+    let span = Span::raw(text);
+    let mut column = 0;
+    let mut truncated = String::new();
+    for grapheme in span.styled_graphemes(ratatui::style::Style::default()) {
+        let grapheme_width = Span::raw(grapheme.symbol).width();
+        if column + grapheme_width > content_width {
+            break;
+        }
+        truncated.push_str(grapheme.symbol);
+        column += grapheme_width;
+    }
+    while truncated.ends_with(char::is_whitespace) {
+        truncated.pop();
+    }
+    truncated.push_str(ELLIPSIS);
+    truncated
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{clarify_choice_rows, slice_by_display_columns, terminal_display_width};
+    use super::{
+        clarify_choice_rows, completion_hint, slice_by_display_columns, terminal_display_width,
+        terminal_single_line, truncate_with_ellipsis,
+    };
+
+    #[test]
+    fn completion_hints_are_single_line_and_ellipsize_without_splitting_graphemes() {
+        assert_eq!(
+            terminal_single_line("  first\nsecond\u{1b}[31m\u{2028}third\u{202e}  "),
+            "first second\\u{1b}[31m third\\u{202e}"
+        );
+        assert_eq!(completion_hint("e\u{301}😀日本語", 7), "e\u{301}😀日…");
+        assert_eq!(truncate_with_ellipsis("abc   def", 5), "abc…");
+        assert_eq!(completion_hint(" \n\t ", 10), "");
+    }
+
+    #[test]
+    fn ellipsis_respects_display_width_and_grapheme_boundaries() {
+        assert_eq!(truncate_with_ellipsis("abcdef", 4), "abc…");
+        assert_eq!(truncate_with_ellipsis("日本語", 5), "日本…");
+        assert_eq!(truncate_with_ellipsis("e\u{301}xyz", 3), "e\u{301}x…");
+        assert_eq!(truncate_with_ellipsis("😀😀", 3), "😀…");
+        assert_eq!(truncate_with_ellipsis("abc", 0), "");
+        assert_eq!(truncate_with_ellipsis("abc", 3), "abc");
+        for width in 0..12 {
+            assert!(
+                terminal_display_width(&truncate_with_ellipsis("a😀e\u{301}日本語", width))
+                    <= width
+            );
+        }
+    }
 
     #[test]
     fn clarify_rows_wrap_unicode_long_words_and_explicit_newlines() {

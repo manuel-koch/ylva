@@ -24,6 +24,8 @@ flowchart LR
         Execute["Execute ordered Effect values"]
         RuntimeSync["Apply current async results<br/>Picker / replay / engine / title synchronization"]
         Textarea["Textarea and input snapshots"]
+        Completion["Post-effect draft snapshot + provenance<br/>Reconcile completion state and root catalog"]
+        Validate["Validated completion span replacement<br/>revision / caret / token / catalog / geometry"]
         IO["Clipboard / terminal / task control"]
     end
 
@@ -60,12 +62,19 @@ flowchart LR
     Effects --> Execute
     Execute -->|"AgentCommand; wrap subagent replies in ForSubagent"| Agent
     Execute --> Textarea
+    Execute -->|"completion acceptance"| Validate --> Textarea
+    Execute -->|"post-effect"| Completion
+    Textarea --> Completion
+    Completion --> State
     Execute --> IO
     Execute -->|"local bubble / approval bookkeeping"| State
     Select -->|"non-reducer async results"| RuntimeSync --> State
+    Select -->|"action effects / action snapshot"| Completion
+    Select -->|"domain updates after routing"| Completion
+    Select -->|"timers / resize / top-of-loop pre-draw"| Completion
     State --> Render
     Textarea --> Render
     Render --> Widgets --> Frame
     Widgets -->|"draw geometry / moved selection buffers"| Render
-    Render -->|"synchronize layout and selection"| State
+    Render -->|"synchronize layout, completion hitboxes and selection"| State
     Frame -.->|"next input uses current hit-test geometry"| Map

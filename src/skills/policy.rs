@@ -15,6 +15,7 @@
 //! Per-agent callable catalogs, resolved from the immutable discovery snapshot.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::config::ProfileConfig;
@@ -33,6 +34,83 @@ pub struct CallableSkill {
 #[derive(Debug, Clone, Default)]
 pub struct CallableSkills {
     pub skills: BTreeMap<String, CallableSkill>,
+}
+
+/// Opaque identity of one root agent-loop's completion catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CatalogGeneration(u64);
+
+/// Metadata retained for inline completion; instruction bodies and source paths stay out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EligibleSkill {
+    name: String,
+    description: String,
+}
+
+impl EligibleSkill {
+    /// Inject metadata directly for pure and integration tests; performs no I/O.
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+}
+
+/// Immutable, metadata-only projection of one resolved callable catalog.
+#[derive(Debug, Clone)]
+pub struct SkillCompletionCatalog {
+    generation: CatalogGeneration,
+    skills: BTreeMap<String, EligibleSkill>,
+}
+
+impl SkillCompletionCatalog {
+    /// Construct an immutable metadata-only snapshot for an assembled test or
+    /// an embedding that already resolved its catalog. Production root loops
+    /// use [`Self::from_callable_skills`] instead.
+    pub fn from_eligible_skills(skills: BTreeMap<String, EligibleSkill>) -> Self {
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        Self {
+            generation: CatalogGeneration(generation),
+            skills,
+        }
+    }
+
+    /// Project the already-resolved policy snapshot without discovery or approval I/O.
+    /// Each call allocates a new generation; owners retain one snapshot per root loop.
+    pub fn from_callable_skills(callable: &CallableSkills) -> Self {
+        let skills = callable
+            .skills
+            .iter()
+            .map(|(name, entry)| {
+                let eligible =
+                    EligibleSkill::new(entry.skill.name.clone(), entry.skill.description.clone());
+                (name.clone(), eligible)
+            })
+            .collect();
+        Self::from_eligible_skills(skills)
+    }
+
+    pub fn generation(&self) -> CatalogGeneration {
+        self.generation
+    }
+
+    pub fn skills(&self) -> &BTreeMap<String, EligibleSkill> {
+        &self.skills
+    }
+
+    pub fn skill(&self, name: &str) -> Option<&EligibleSkill> {
+        self.skills.get(name)
+    }
 }
 
 impl CallableSkills {

@@ -258,6 +258,48 @@ pub(super) fn route_mouse(
                 state.scroll_grant_dialog(if scroll_up { -1 } else { 1 });
                 return vec![];
             }
+            if crate::tui_driver::inline_completion::completion_owner_eligible(state)
+                && state
+                    .completion
+                    .as_ref()
+                    .is_some_and(|completion_state| completion_state.can_capture_keys(true))
+                && state
+                    .layout
+                    .inline_completion
+                    .panel_area
+                    .contains((column, row).into())
+                && state.layout.inline_completion.is_usable()
+            {
+                state.inline_completion_drag_start = None;
+                state.inline_completion_drag_end = None;
+                if let Some(completion_state) = state.completion.as_mut() {
+                    completion_state.first_visible_row = if scroll_up {
+                        completion_state.first_visible_row.saturating_sub(1)
+                    } else {
+                        completion_state.first_visible_row.saturating_add(1).min(
+                            completion_state
+                                .candidates
+                                .len()
+                                .saturating_sub(state.layout.inline_completion.visible_rows),
+                        )
+                    };
+                    // Keep the highlighted candidate inside the scrolled viewport;
+                    // the renderer keeps the selection visible on every frame.
+                    let visible_end = completion_state.first_visible_row
+                        + state.layout.inline_completion.visible_rows;
+                    if let Some(selected_index) =
+                        completion_state.candidates.iter().position(|candidate| {
+                            Some(&candidate.name) == completion_state.selected_name.as_ref()
+                        })
+                    {
+                        let selected_index = selected_index
+                            .clamp(completion_state.first_visible_row, visible_end - 1);
+                        completion_state.selected_name =
+                            Some(completion_state.candidates[selected_index].name.clone());
+                    }
+                }
+                return vec![];
+            }
             if matches!(state.focus, Focus::HelpPopup) {
                 if scroll_up {
                     state.help_scroll_up(1);
@@ -546,6 +588,98 @@ pub(super) fn route_mouse(
                 }
             }
 
+            if state.layout.inline_completion.is_usable()
+                && crate::tui_driver::inline_completion::completion_owner_eligible(state)
+                && state
+                    .completion
+                    .as_ref()
+                    .is_some_and(|completion| completion.can_capture_keys(true))
+            {
+                let layout = &state.layout.inline_completion;
+                if layout.detail_area.contains((column, row).into()) {
+                    state.completion_click = None;
+                    if ((row - layout.detail_area.y) as usize) < layout.detail_rows.len() {
+                        state.inline_completion_drag_start = Some((column, row));
+                        state.inline_completion_drag_end = Some((column, row));
+                    }
+                    return vec![];
+                }
+                let clicked_name = state
+                    .layout
+                    .inline_completion
+                    .candidate_name_at(column, row)
+                    .map(str::to_owned);
+                if let Some(name) = clicked_name {
+                    let is_current_candidate =
+                        state.completion.as_ref().is_some_and(|completion_state| {
+                            completion_state.can_capture_keys(true)
+                                && completion_state
+                                    .candidates
+                                    .iter()
+                                    .any(|candidate| candidate.name == name)
+                        });
+                    if !is_current_candidate {
+                        state.completion_click = None;
+                        return vec![];
+                    }
+                    state.inline_completion_drag_start = None;
+                    state.inline_completion_drag_end = None;
+                    let completion_state = state
+                        .completion
+                        .as_mut()
+                        .expect("validated candidate has a completion state");
+                    completion_state.selected_name = Some(name.clone());
+                    let click_identity = (
+                        completion_state.query.state_id,
+                        completion_state.query.draft_revision,
+                        completion_state.query.catalog_generation,
+                        name,
+                    );
+                    let now = std::time::Instant::now();
+                    let double_click =
+                        state
+                            .completion_click
+                            .as_ref()
+                            .is_some_and(|(previous, clicked_at)| {
+                                *previous == click_identity
+                                    && now.duration_since(*clicked_at)
+                                        < crate::tui_reducer_state::DOUBLE_CLICK_WINDOW
+                            });
+                    state.completion_click = if double_click {
+                        None
+                    } else {
+                        Some((click_identity, now))
+                    };
+                    if double_click {
+                        let contract =
+                            crate::tui_driver::inline_completion::draft_snapshot(textarea)
+                                .and_then(|draft| {
+                                    state.completion.as_ref().and_then(|completion_state| {
+                                        completion_state.acceptance(
+                                            &draft,
+                                            &state.skill_completion_catalog,
+                                            state.completion_revision,
+                                            true,
+                                        )
+                                    })
+                                });
+                        if let Some(contract) = contract {
+                            return vec![Effect::ReplaceInlineCompletionSpan(contract)];
+                        }
+                    }
+                    return vec![];
+                }
+                if state
+                    .layout
+                    .inline_completion
+                    .panel_area
+                    .contains((column, row).into())
+                {
+                    state.completion_click = None;
+                    return vec![];
+                }
+            }
+
             if let Some(offset) = state.layout.chat_scrollbar.offset_at(column, row) {
                 state.conversation.scroll_offset = offset;
                 state.conversation.scroll_locked =
@@ -693,6 +827,16 @@ pub(super) fn route_mouse(
         }
 
         MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
+            if state.inline_completion_drag_start.is_some() {
+                if state.inline_completion_drag_selection().is_some() {
+                    let area = state.layout.inline_completion.detail_area;
+                    if !area.is_empty() {
+                        state.inline_completion_drag_end =
+                            Some(clamp_to_region(area, (column, row)));
+                    }
+                }
+                return vec![];
+            }
             if state.slash_overlay.is_visible() {
                 if let Some(start) = state.slash_overlay_drag_start {
                     let region = slash_overlay_drag_region(state, start);
@@ -760,6 +904,41 @@ pub(super) fn route_mouse(
         }
 
         MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
+            let selection = state.inline_completion_drag_selection();
+            if let Some(start) = state.inline_completion_drag_start.take() {
+                let end = state.inline_completion_drag_end.take();
+                if selection.is_some() {
+                    if let Some(end) = end {
+                        let layout = &state.layout.inline_completion;
+                        let text = extract_overlay_region_text(
+                            &layout.detail_rows,
+                            layout.detail_area,
+                            0,
+                            0,
+                            start,
+                            end,
+                        );
+                        if !text.is_empty() {
+                            return vec![Effect::CopyToClipboard(text)];
+                        }
+                    }
+                }
+                return vec![];
+            }
+            if state.layout.inline_completion.is_usable()
+                && crate::tui_driver::inline_completion::completion_owner_eligible(state)
+                && state
+                    .completion
+                    .as_ref()
+                    .is_some_and(|completion| completion.can_capture_keys(true))
+                && state
+                    .layout
+                    .inline_completion
+                    .panel_area
+                    .contains((column, row).into())
+            {
+                return vec![];
+            }
             if !state.slash_overlay.is_visible() {
                 state.slash_overlay_drag_start = None;
                 state.slash_overlay_drag_end = None;

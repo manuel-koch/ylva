@@ -181,6 +181,43 @@ Each agent type resolves its own
 callable catalog through tool permissions, `allowed_skills`, sandbox rules,
 and the host's approval capability.
 
+**Skill completion catalog**:
+The immutable root-callable skill names and descriptions used for inline completion. It is not a
+separate permission policy or a live filesystem view.
+
+**Inline completion**:
+A non-modal TUI aid that suggests plain-text insertions for a freshly typed
+eligible `@` query in the root conversation. Candidates come from candidate
+sources; accepting a candidate replaces the query with that candidate's
+insertion text without sending the prompt or running anything.
+_Avoid_: skill invocation, skill mention, snippet expansion
+
+**Candidate source**:
+The owner of one kind of inline-completion candidate: its entries, their hints
+and the text each entry inserts. Trigger, matching, key handling, dismissal and
+input ownership are shared across sources.
+_Avoid_: completion provider, completion backend
+
+**Skill reference**:
+The first candidate source: it offers the root agent's callable skills and
+inserts ordinary `skill <name>` prompt text. It does not load the skill, send the
+prompt or grant permission.
+_Avoid_: skill completion, skill autocomplete, skill suggestion source
+
+**Active reference query**:
+The freshly typed eligible `@` token through the caret, including its raw spelling,
+search terms and replacement range. It is transient and does not include text after the caret.
+
+**Completion candidate**:
+One insertable entry offered by a candidate source: its verbatim name, an
+optional hint and the text it inserts. Accepting it inserts text rather than
+invoking anything.
+
+**Completion state**:
+The transient inline-completion state joining at most one active reference query with its
+candidates, selection and visibility. It lives only in the TUI and is never persisted.
+_Avoid_: completion session
+
 **Sandbox**:
 The filesystem boundary that governs which paths tools may access and when user
 approval is required.

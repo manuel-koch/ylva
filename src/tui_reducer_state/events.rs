@@ -395,6 +395,9 @@ pub enum Effect {
     ParkSlashOverlay,
     /// Give back the overlay parked by `ParkSlashOverlay`.
     RestoreSlashOverlay,
+    /// Replace only a validated inline-completion token span. The Driver
+    /// rechecks every identity before mutating the textarea.
+    ReplaceInlineCompletionSpan(crate::tui_reducer_state::DraftPreservationContract),
     /// Replace the textarea content with the given text.
     SetInputText(String),
     /// Feed a key event into the textarea.

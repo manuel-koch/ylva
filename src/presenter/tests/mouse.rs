@@ -14,6 +14,329 @@
 
 use super::*;
 
+fn inline_completion_mouse_state() -> (AppState, TextareaContext) {
+    use crate::skills::policy::{EligibleSkill, SkillCompletionCatalog};
+    use crate::tui_reducer_state::{
+        CompletionState, DraftSnapshot, InlineCompletionLayout, LogicalDraftPosition, QueryOrigin,
+    };
+    use ratatui::layout::Rect;
+    let catalog = SkillCompletionCatalog::from_eligible_skills(
+        ["alpha", "beta", "gamma"]
+            .into_iter()
+            .map(|name| (name.to_string(), EligibleSkill::new(name, "description")))
+            .collect(),
+    );
+    let draft = DraftSnapshot {
+        lines: vec!["@".to_string()],
+        caret: LogicalDraftPosition { row: 0, column: 1 },
+        marker_ranges: Vec::new(),
+        selection_active: false,
+    };
+    let mut state = AppState::new();
+    state.completion = CompletionState::create(1, 0, &draft, &catalog, QueryOrigin::FreshTypedAt);
+    state.skill_completion_catalog = catalog;
+    state.layout.inline_completion = InlineCompletionLayout {
+        panel_area: Rect::new(0, 0, 40, 4),
+        content_area: Rect::new(1, 1, 38, 2),
+        row_hitboxes: vec![
+            (Rect::new(1, 1, 38, 1), "alpha".into()),
+            (Rect::new(1, 2, 38, 1), "beta".into()),
+        ],
+        first_visible_row: 0,
+        visible_rows: 2,
+        ..Default::default()
+    };
+    let context = TextareaContext {
+        text: "@".into(),
+        is_empty: false,
+        cursor_screen_row: 0,
+        screen_row_is_last: true,
+        logical_caret: Some((0, 1)),
+        selection_active: false,
+        marker_ranges: Vec::new(),
+    };
+    (state, context)
+}
+
+#[test]
+fn completion_detail_drag_copies_visible_rows_and_clamps() {
+    use ratatui::layout::Rect;
+    let (mut state, context) = inline_completion_mouse_state();
+    state.layout.inline_completion.panel_area = Rect::new(0, 0, 40, 7);
+    state.layout.inline_completion.detail_area = Rect::new(1, 4, 12, 2);
+    state.layout.inline_completion.detail_rows = vec!["hello world".into(), "second…".into()];
+    let mouse = |kind, column, row| {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let button = crossterm::event::MouseButton::Left;
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Down(button), 7, 5),
+        &context
+    )
+    .is_empty());
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Drag(button), 3, 4),
+        &context
+    )
+    .is_empty());
+    let selection = state.inline_completion_drag_selection().unwrap();
+    assert_eq!(
+        (
+            selection.start_col,
+            selection.start_row,
+            selection.end_col,
+            selection.end_row
+        ),
+        (3, 4, 7, 5)
+    );
+    let effects = update(
+        &mut state,
+        mouse(MouseEventKind::Up(button), 3, 4),
+        &context,
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::CopyToClipboard(text)] if text == "llo world\nsecond")
+    );
+    assert!(state.inline_completion_drag_selection().is_none());
+
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Down(button), 1, 4),
+        &context
+    )
+    .is_empty());
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Drag(button), 99, 99),
+        &context
+    )
+    .is_empty());
+    let effects = update(
+        &mut state,
+        mouse(MouseEventKind::Up(button), 99, 99),
+        &context,
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::CopyToClipboard(text)] if text == "hello world\nsecond…")
+    );
+}
+
+#[test]
+fn completion_detail_click_and_invalidated_drag_do_not_fall_through() {
+    use ratatui::layout::Rect;
+    let (mut state, context) = inline_completion_mouse_state();
+    state.layout.inline_completion.detail_area = Rect::new(1, 3, 10, 1);
+    state.layout.inline_completion.detail_rows = vec!["description".into()];
+    state.layout.input_area.rect = Rect::new(0, 0, 40, 5);
+    let mouse = |kind, column, row| {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let button = crossterm::event::MouseButton::Left;
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Down(button), 2, 3),
+        &context
+    )
+    .is_empty());
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Up(button), 2, 3),
+        &context
+    )
+    .is_empty());
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Down(button), 2, 3),
+        &context
+    )
+    .is_empty());
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Drag(button), 7, 3),
+        &context
+    )
+    .is_empty());
+    state.completion = None;
+    assert!(update(
+        &mut state,
+        mouse(MouseEventKind::Up(button), 7, 3),
+        &context
+    )
+    .is_empty());
+    assert!(state.inline_completion_drag_start.is_none());
+}
+
+#[test]
+fn completion_mouse_selects_and_accepts_the_named_row_after_reordering() {
+    let (mut state, context) = inline_completion_mouse_state();
+    let click = || {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert!(update(&mut state, click(), &context).is_empty());
+    assert_eq!(
+        state.completion.as_ref().unwrap().selected_name.as_deref(),
+        Some("beta")
+    );
+    state.completion.as_mut().unwrap().candidates.reverse();
+    let effects = update(&mut state, click(), &context);
+    assert!(
+        matches!(effects.as_slice(), [Effect::ReplaceInlineCompletionSpan(contract)] if contract.candidate_name == "beta")
+    );
+}
+
+#[test]
+fn completion_click_does_not_carry_into_a_new_completion_state() {
+    let (mut state, context) = inline_completion_mouse_state();
+    let click = || {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert!(update(&mut state, click(), &context).is_empty());
+    let mut replacement = state.completion.clone().unwrap();
+    replacement.query.state_id += 1;
+    state.completion = Some(replacement);
+    let effects = update(&mut state, click(), &context);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))),
+        "a click from an older completion state cannot complete the new completion state"
+    );
+}
+
+#[test]
+fn completion_click_does_not_carry_across_draft_revisions() {
+    let (mut state, context) = inline_completion_mouse_state();
+    let click = || {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert!(update(&mut state, click(), &context).is_empty());
+    state.completion_revision += 1;
+    state.completion.as_mut().unwrap().query.draft_revision = state.completion_revision;
+    let effects = update(&mut state, click(), &context);
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+}
+
+#[test]
+fn completion_click_does_not_carry_across_catalog_replacement() {
+    let (mut state, context) = inline_completion_mouse_state();
+    let click = || {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert!(update(&mut state, click(), &context).is_empty());
+    let replacement = crate::skills::policy::SkillCompletionCatalog::from_eligible_skills(
+        ["alpha", "beta", "gamma"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    crate::skills::policy::EligibleSkill::new(name, "description"),
+                )
+            })
+            .collect(),
+    );
+    state.completion.as_mut().unwrap().query.catalog_generation = replacement.generation();
+    state.skill_completion_catalog = replacement;
+    let effects = update(&mut state, click(), &context);
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+}
+
+#[test]
+fn completion_mouse_rejects_stale_name_and_geometry() {
+    let (mut state, context) = inline_completion_mouse_state();
+    let click = || {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    state.layout.inline_completion.row_hitboxes[1].1 = "removed".into();
+    assert!(update(&mut state, click(), &context).is_empty());
+    assert!(update(&mut state, click(), &context).is_empty());
+    assert_eq!(
+        state.completion.as_ref().unwrap().selected_name.as_deref(),
+        Some("alpha")
+    );
+    state.layout.inline_completion = Default::default();
+    assert!(!update(&mut state, click(), &context)
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+}
+
+#[test]
+fn completion_mouse_wheel_scrolls_within_candidate_bounds() {
+    let (mut state, context) = inline_completion_mouse_state();
+    let wheel = |kind| {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    for _ in 0..3 {
+        assert!(update(&mut state, wheel(MouseEventKind::ScrollDown), &context).is_empty());
+    }
+    assert_eq!(state.completion.as_ref().unwrap().first_visible_row, 1);
+    for _ in 0..3 {
+        assert!(update(&mut state, wheel(MouseEventKind::ScrollUp), &context).is_empty());
+    }
+    assert_eq!(state.completion.as_ref().unwrap().first_visible_row, 0);
+}
+
+#[test]
+fn completion_mouse_scroll_does_not_steal_help_popup_scroll() {
+    let (mut state, context) = inline_completion_mouse_state();
+    state.focus = Focus::HelpPopup;
+    state.help_popup.help_rendered_lines = vec!["line".to_string(); 20];
+    let wheel = TuiEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 2,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    update(&mut state, wheel, &context);
+    assert_eq!(state.completion.as_ref().unwrap().first_visible_row, 0);
+    assert_eq!(state.help_popup.help_scroll_offset, 1);
+}
+
 #[test]
 fn session_picker_drag_copies_list_and_footer_text() {
     use crate::tui_reducer_state::{SessionChoice, SessionPicker, SessionPickerPhase};

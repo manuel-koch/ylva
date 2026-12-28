@@ -55,6 +55,7 @@ use super::terminal::format_terminal_title;
 use crate::tui_reducer_state::InputEvent;
 
 mod effects;
+mod inline_completion;
 mod input;
 mod models;
 mod sessions;

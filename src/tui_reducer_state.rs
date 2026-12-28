@@ -39,6 +39,7 @@ mod engine_save;
 mod events;
 mod favorites;
 mod grant_dialog;
+mod inline_completion;
 mod input_history;
 mod layout;
 mod model_picker;
@@ -73,11 +74,16 @@ pub use grant_dialog::{
     GrantDialogFocus, GrantDialogRow, GrantDialogState, GrantFailure, GrantRowEdit,
     GrantRowSelection,
 };
+pub use inline_completion::{
+    ActiveReferenceQuery, CompletionCandidate, CompletionState, CompletionVisibility,
+    DraftPreservationContract, DraftSnapshot, LogicalDraftPosition, LogicalDraftRange, QueryOrigin,
+    RawReferenceQuery, CONTEXT_SCAN_PREFIX_SCALARS, MAX_QUERY_SCALARS, MAX_QUERY_TERMS,
+};
 pub use input_history::HistoryDirection;
 pub use layout::{
     AgentsPopupLayout, AppLayout, ChatArea, ChatScrollbarLayout, GrantDialogLayout,
-    HelpPopupLayout, InputArea, InputAreaLayout, ParameterGlyphHit, SlashOverlayLayout,
-    StatusPopupLayout,
+    HelpPopupLayout, InlineCompletionLayout, InputArea, InputAreaLayout, ParameterGlyphHit,
+    SlashOverlayLayout, StatusPopupLayout,
 };
 pub(crate) use model_picker::{
     engine_choice_parts, extract_models_filter, matching_model_indices, model_choice_parts,
@@ -104,7 +110,7 @@ const TOAST_DURATION: Duration = Duration::from_millis(1500);
 /// Maximum gap between two clicks on the same chat bubble's title row for
 /// the second click to count as a double-click (the drill-into-subagent
 /// gesture) rather than a second, independent single click (collapse toggle).
-pub(crate) const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(250);
+pub const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(250);
 
 /// Window for confirming the second press of a `ctrl-c`/`Esc` action.
 pub(crate) const CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);

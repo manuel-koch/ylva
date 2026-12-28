@@ -216,6 +216,15 @@ const IDLE_EMPTY_FOOTER_HINTS: &[FooterHint] = &[
     FooterHint::key("ctrl-c", "quit"),
     FooterHint::key("F1", "help"),
 ];
+const INLINE_COMPLETION_FOOTER_HINTS: &[FooterHint] = &[
+    FooterHint::key("↑/↓", "select"),
+    FooterHint::key("tab/enter", "accept"),
+    FooterHint::key("esc", "dismiss"),
+];
+const INLINE_COMPLETION_TINY_FOOTER_HINTS: &[FooterHint] = &[
+    FooterHint::alert("Widen for selected name; esc dismisses, enter sends"),
+    FooterHint::key("↑/↓", "select"),
+];
 
 /// Footer hints for normal views; once a subagent exists the agents popup
 /// hint is inserted before the trailing `F1` hint.
@@ -284,6 +293,14 @@ fn base_footer_keybinding_hints(state: &TuiState, input_is_empty: bool) -> &'sta
                 } else {
                     SUBAGENT_VIEW_IDLE_FOOTER_HINTS
                 }
+            } else if state
+                .inline_completion
+                .layout
+                .selected_row_is_usable(state.inline_completion.selected_name.as_deref())
+            {
+                INLINE_COMPLETION_FOOTER_HINTS
+            } else if !state.inline_completion.candidates.is_empty() {
+                INLINE_COMPLETION_TINY_FOOTER_HINTS
             } else if state.agent_mode != AgentMode::Idle && !input_is_empty {
                 BUSY_DRAFT_FOOTER_HINTS
             } else if state.agent_mode != AgentMode::Idle {

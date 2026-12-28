@@ -1230,3 +1230,107 @@ fn sidecar_rules_use_callable_canonical_boundaries_and_normal_ordering() {
         );
     }
 }
+
+#[test]
+fn completion_projection_contains_only_ordered_callable_metadata() {
+    let (temporary, catalog, profile) = policy_fixture();
+    let callable = resolve_policy(&catalog, &profile, temporary.path(), false).unwrap();
+    let snapshot = policy::SkillCompletionCatalog::from_callable_skills(&callable);
+
+    assert_eq!(
+        snapshot
+            .skills()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["alpha", "beta"]
+    );
+    let alpha = snapshot.skill("alpha").unwrap();
+    assert_eq!(alpha.name(), "alpha");
+    assert_eq!(alpha.description(), "Test skill");
+    assert!(snapshot.skill("missing").is_none());
+
+    let projection_debug = format!("{snapshot:?}");
+    for skill in catalog.skills.values() {
+        assert!(!projection_debug.contains(skill.body.as_str()));
+        let source_path = skill.source.canonical_path.to_string_lossy().into_owned();
+        assert!(!projection_debug.contains(source_path.as_str()));
+    }
+}
+
+#[test]
+fn completion_projection_preserves_empty_catalogs_and_allocates_generation_identities() {
+    let callable = policy::CallableSkills::default();
+    let empty = policy::SkillCompletionCatalog::from_callable_skills(&callable);
+    assert!(empty.skills().is_empty());
+    assert!(empty.skill("alpha").is_none());
+
+    let (temporary, catalog, profile) = policy_fixture();
+    let callable = resolve_policy(&catalog, &profile, temporary.path(), false).unwrap();
+    let first = policy::SkillCompletionCatalog::from_callable_skills(&callable);
+    let second = policy::SkillCompletionCatalog::from_callable_skills(&callable);
+    assert_ne!(first.generation(), second.generation());
+    assert_ne!(empty.generation(), first.generation());
+}
+
+#[test]
+fn completion_projection_supports_test_injection_and_stable_clone_identity() {
+    let skills = std::collections::BTreeMap::from([
+        (
+            "zeta".to_string(),
+            policy::EligibleSkill::new("zeta", "Zeta description"),
+        ),
+        (
+            "alpha".to_string(),
+            policy::EligibleSkill::new("alpha", "Alpha description"),
+        ),
+    ]);
+    let snapshot = policy::SkillCompletionCatalog::from_eligible_skills(skills);
+
+    assert_eq!(
+        snapshot
+            .skills()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["alpha", "zeta"]
+    );
+    assert_eq!(
+        snapshot.skill("zeta").unwrap().description(),
+        "Zeta description"
+    );
+    assert_eq!(snapshot.clone().generation(), snapshot.generation());
+
+    let replacement =
+        policy::SkillCompletionCatalog::from_eligible_skills(std::collections::BTreeMap::new());
+    assert_ne!(replacement.generation(), snapshot.generation());
+    assert!(replacement.skills().is_empty());
+}
+
+#[test]
+fn completion_projection_includes_skills_when_loading_requires_approval() {
+    let (temporary, catalog, mut profile) = policy_fixture();
+    profile.tools.insert(
+        "load_skill".into(),
+        crate::config::ToolConfig {
+            rules: Some(vec![crate::sandbox::SandboxRuleConfig::PathGlob {
+                pattern: "**".into(),
+                verdict: crate::sandbox::ApprovalVerdictConfig::UserApprovalRequired,
+                reason: None,
+            }]),
+            ..crate::config::ToolConfig::default()
+        },
+    );
+    let callable = resolve_policy(&catalog, &profile, temporary.path(), true).unwrap();
+    let snapshot = policy::SkillCompletionCatalog::from_callable_skills(&callable);
+
+    assert_eq!(snapshot.skills().len(), 2);
+    assert!(callable
+        .skills
+        .values()
+        .all(|skill| skill.requires_approval));
+    assert_eq!(
+        snapshot.skills().keys().collect::<Vec<_>>(),
+        callable.skills.keys().collect::<Vec<_>>()
+    );
+}

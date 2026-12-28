@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::keyboard::{grant_preview, model_picker_state, state_with_grant_dialog};
 use super::*;
+use crate::tui_reducer_state::{
+    CompletionState, CompletionVisibility, DraftSnapshot, InlineCompletionLayout,
+    LogicalDraftPosition, QueryOrigin,
+};
 
 #[test]
 fn route_domain_logs_event_kind_and_mode_transition_without_chunk_text() {
@@ -1454,4 +1459,403 @@ fn subagent_addressing_tool_titles_show_the_label_with_a_short_run_id() {
     assert_eq!(titles[0], expected);
     assert_eq!(titles[1], expected);
     assert_eq!(titles[2], unknown_run_id.to_string());
+}
+
+// Domain ownership and completion parking at the presenter/domain seam.
+
+fn domain_completion_catalog(names: &[&str]) -> crate::skills::policy::SkillCompletionCatalog {
+    crate::skills::policy::SkillCompletionCatalog::from_eligible_skills(
+        names
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_string(),
+                    crate::skills::policy::EligibleSkill::new(*name, format!("{name} description")),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn domain_completion_draft(text: &str) -> DraftSnapshot {
+    let lines = text.split('\n').map(str::to_owned).collect::<Vec<_>>();
+    let row = lines.len() - 1;
+    let column = lines[row].chars().count();
+    DraftSnapshot {
+        lines,
+        caret: LogicalDraftPosition { row, column },
+        marker_ranges: Vec::new(),
+        selection_active: false,
+    }
+}
+
+fn domain_completion_textarea(text: &str) -> TextareaContext {
+    TextareaContext {
+        is_empty: text.trim().is_empty(),
+        text: text.to_string(),
+        logical_caret: Some((0, text.chars().count())),
+        ..empty_textarea()
+    }
+}
+
+fn domain_completion_state(text: &str) -> AppState {
+    let catalog = domain_completion_catalog(&["code-review"]);
+    let completion_state = CompletionState::create(
+        1,
+        7,
+        &domain_completion_draft(text),
+        &catalog,
+        QueryOrigin::FreshTypedAt,
+    )
+    .expect("eligible completion state");
+    let mut state = AppState::new();
+    state.skill_completion_catalog = catalog;
+    state.completion_revision = 7;
+    state.completion = Some(completion_state);
+    state.layout.inline_completion = InlineCompletionLayout {
+        panel_area: ratatui::layout::Rect::new(0, 0, 40, 4),
+        content_area: ratatui::layout::Rect::new(1, 1, 38, 2),
+        row_hitboxes: vec![(
+            ratatui::layout::Rect::new(1, 1, 38, 1),
+            "code-review".to_string(),
+        )],
+        first_visible_row: 0,
+        visible_rows: 1,
+        ..Default::default()
+    };
+    state
+}
+
+fn park_domain_completion(state: &mut AppState) {
+    let owner_eligible = crate::tui_driver::inline_completion::completion_owner_eligible(state);
+    assert!(!owner_eligible, "fixture must have a higher-priority owner");
+    if let Some(completion_state) = state.completion.as_mut() {
+        completion_state.park();
+    }
+    state.layout.inline_completion = InlineCompletionLayout::default();
+}
+
+fn restore_domain_completion(state: &mut AppState, draft: &DraftSnapshot) -> bool {
+    let catalog = state.skill_completion_catalog.clone();
+    let root_view_eligible = crate::tui_driver::inline_completion::completion_owner_eligible(state);
+    let draft_revision = state.completion_revision;
+    let restored = state.completion.as_mut().is_some_and(|completion_state| {
+        completion_state.restore_parked(draft_revision, draft, &catalog, root_view_eligible)
+    });
+    if state
+        .completion
+        .as_ref()
+        .is_some_and(CompletionState::is_closed)
+    {
+        state.completion = None;
+    }
+    restored
+}
+
+#[test]
+fn domain_completion_owner_boundary_parks_active_and_dismissed_without_auto_reopening() {
+    for dismissed in [false, true] {
+        let text = "@code";
+        let mut state = domain_completion_state(text);
+        if dismissed {
+            state.completion.as_mut().unwrap().dismiss();
+        }
+        let approval_id = Uuid::new_v4();
+        let effects = update(
+            &mut state,
+            approval_pending_event(approval_id),
+            &domain_completion_textarea(text),
+        );
+        assert!(effects.contains(&Effect::ParkSlashOverlay));
+        assert!(
+            matches!(state.focus, Focus::ToolApproval { tool_id, .. } if tool_id == approval_id)
+        );
+
+        park_domain_completion(&mut state);
+        let completion_state = state.completion.as_ref().expect("parked completion state");
+        assert_eq!(completion_state.visibility, CompletionVisibility::Parked);
+        assert_eq!(completion_state.query.dismissed, dismissed);
+        assert_eq!(completion_state.query.origin, QueryOrigin::FreshTypedAt);
+        assert_eq!(
+            completion_state.query.draft_revision,
+            state.completion_revision
+        );
+        assert_eq!(
+            completion_state.query.catalog_generation,
+            state.skill_completion_catalog.generation()
+        );
+        assert!(state.layout.inline_completion.row_hitboxes.is_empty());
+
+        update(
+            &mut state,
+            TuiEvent::Domain(DomainEvent::ToolDenied { id: approval_id }),
+            &domain_completion_textarea(text),
+        );
+        assert_eq!(state.focus, Focus::MainInput);
+        assert!(restore_domain_completion(
+            &mut state,
+            &domain_completion_draft(text)
+        ));
+        let completion_state = state
+            .completion
+            .as_ref()
+            .expect("restored completion state");
+        assert_eq!(completion_state.query.dismissed, dismissed);
+        assert_eq!(completion_state.query.origin, QueryOrigin::FreshTypedAt);
+        assert_eq!(completion_state.query.raw, text);
+        assert_eq!(
+            completion_state.query.range.end,
+            domain_completion_draft(text).caret
+        );
+        assert_eq!(
+            completion_state.query.draft_revision,
+            state.completion_revision
+        );
+        assert_eq!(
+            completion_state.query.catalog_generation,
+            state.skill_completion_catalog.generation()
+        );
+        assert_eq!(
+            completion_state.visibility,
+            if dismissed {
+                CompletionVisibility::Hidden
+            } else {
+                CompletionVisibility::Visible
+            }
+        );
+    }
+}
+
+#[test]
+fn domain_clarify_completion_owner_boundary_preserves_prior_dismissal() {
+    for dismissed in [false, true] {
+        let text = "@code";
+        let mut state = domain_completion_state(text);
+        state.mode = TuiMode::Streaming;
+        if dismissed {
+            state.completion.as_mut().unwrap().dismiss();
+        }
+        let clarify_id = Uuid::new_v4();
+        let effects = update(
+            &mut state,
+            clarify_pending_event(clarify_id),
+            &domain_completion_textarea(text),
+        );
+        assert!(effects.contains(&Effect::ParkSlashOverlay));
+        assert!(matches!(state.mode, TuiMode::ClarifyPending { id, .. } if id == clarify_id));
+
+        park_domain_completion(&mut state);
+        assert_eq!(
+            state
+                .completion
+                .as_ref()
+                .map(|completion_state| completion_state.visibility),
+            Some(CompletionVisibility::Parked)
+        );
+
+        state.mode = TuiMode::Pending;
+        update(
+            &mut state,
+            clarify_done_event(clarify_id),
+            &domain_completion_textarea(text),
+        );
+        assert!(restore_domain_completion(
+            &mut state,
+            &domain_completion_draft(text)
+        ));
+        let completion_state = state
+            .completion
+            .as_ref()
+            .expect("restored completion state");
+        assert_eq!(completion_state.query.dismissed, dismissed);
+        assert_eq!(
+            completion_state.visibility,
+            if dismissed {
+                CompletionVisibility::Hidden
+            } else {
+                CompletionVisibility::Visible
+            }
+        );
+    }
+}
+
+#[test]
+fn domain_completion_restoration_revalidates_revision_token_caret_provenance_root_and_generation() {
+    for invalidation in [
+        "revision",
+        "token",
+        "caret",
+        "provenance",
+        "root",
+        "generation",
+    ] {
+        let text = "@code";
+        let mut state = domain_completion_state(text);
+        let approval_id = Uuid::new_v4();
+        update(
+            &mut state,
+            approval_pending_event(approval_id),
+            &domain_completion_textarea(text),
+        );
+        park_domain_completion(&mut state);
+        update(
+            &mut state,
+            TuiEvent::Domain(DomainEvent::ToolDenied { id: approval_id }),
+            &domain_completion_textarea(text),
+        );
+
+        let mut restored_draft = domain_completion_draft(text);
+        match invalidation {
+            "revision" => state.completion_revision += 1,
+            "token" => restored_draft = domain_completion_draft("@other"),
+            "caret" => restored_draft.caret.column = 1,
+            "provenance" => {
+                state
+                    .completion
+                    .as_mut()
+                    .expect("parked completion state")
+                    .query
+                    .origin = QueryOrigin::Paste;
+            }
+            "root" => {
+                let run_id = tracked_subagent(&mut state);
+                state.switch_to_subagent_view(run_id);
+            }
+            "generation" => {
+                state.skill_completion_catalog = domain_completion_catalog(&["other-skill"]);
+            }
+            _ => unreachable!(),
+        }
+
+        assert!(
+            !restore_domain_completion(&mut state, &restored_draft),
+            "{invalidation} must fail full revalidation"
+        );
+        assert!(
+            state.completion.is_none(),
+            "{invalidation} must close stale completion"
+        );
+    }
+}
+
+#[test]
+fn domain_completion_never_outranks_modal_pickers_or_prompt_owners() {
+    let text = "@code";
+    for focus in [
+        Focus::HelpPopup,
+        Focus::AgentsPopup,
+        Focus::StatusPopup,
+        Focus::BoardPopup,
+    ] {
+        let mut state = domain_completion_state(text);
+        state.focus = focus.clone();
+        let effects = update(
+            &mut state,
+            TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+            &domain_completion_textarea(text),
+        );
+        assert!(effects.is_empty(), "{focus:?}: {effects:?}");
+        assert!(state.completion.is_some(), "{focus:?}");
+    }
+
+    let (mut state, tool_id) = state_with_grant_dialog(grant_preview);
+    let completion = domain_completion_state(text);
+    state.completion = completion.completion;
+    state.skill_completion_catalog = completion.skill_completion_catalog;
+    state.completion_revision = completion.completion_revision;
+    state.layout.inline_completion = completion.layout.inline_completion;
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+        &domain_completion_textarea(text),
+    );
+    assert!(matches!(effects.as_slice(), [Effect::GrantTool { id, .. }] if *id == tool_id));
+
+    let source_id = Uuid::new_v4();
+    let mut state = domain_completion_state(text);
+    let mut picker = crate::tui_reducer_state::SessionPicker::loading();
+    picker.phase = crate::tui_reducer_state::SessionPickerPhase::Ready;
+    picker.choices = vec![crate::tui_reducer_state::SessionChoice {
+        session_id: source_id,
+        title: "Untitled".into(),
+        last_used_at: "date".into(),
+        ..Default::default()
+    }];
+    state.slash_overlay = SlashOverlay::SessionPicker(picker);
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+        &domain_completion_textarea(text),
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::SelectSession {
+            source_id,
+            action: crate::tui_reducer_state::SessionAction::Resume,
+        }]
+    );
+
+    let mut state = domain_completion_state(text);
+    state.slash_overlay = model_picker_state(false).slash_overlay;
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+        &domain_completion_textarea("/models connection"),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(matches!(
+        state.slash_overlay,
+        SlashOverlay::ModelPicker {
+            parameters: Some(_),
+            ..
+        }
+    ));
+
+    let mut state = domain_completion_state(text);
+    state.refresh_slash_overlay("/clear");
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+        &domain_completion_textarea("/clear"),
+    );
+    assert!(effects.contains(&Effect::ClearConversation));
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+}
+
+#[test]
+fn domain_completion_does_not_park_or_restore_without_an_existing_completion_state() {
+    let mut state = AppState::new();
+    let approval_id = Uuid::new_v4();
+    update(
+        &mut state,
+        approval_pending_event(approval_id),
+        &empty_textarea(),
+    );
+    assert!(state.completion.is_none());
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolDenied { id: approval_id }),
+        &empty_textarea(),
+    );
+    assert!(state.completion.is_none());
+
+    let mut state = domain_completion_state("@code");
+    state.completion.as_mut().unwrap().suppress();
+    let approval_id = Uuid::new_v4();
+    update(
+        &mut state,
+        approval_pending_event(approval_id),
+        &empty_textarea(),
+    );
+    park_domain_completion(&mut state);
+    assert_eq!(
+        state
+            .completion
+            .as_ref()
+            .map(|completion_state| completion_state.visibility),
+        Some(CompletionVisibility::Suppressed),
+        "park must not turn Suppressed into a restorable completion state"
+    );
 }

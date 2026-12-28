@@ -285,6 +285,41 @@ pub(super) async fn process_one_update(
     pending_run_ids: &mut PendingRunIds,
 ) -> ActionOutcome {
     pending_run_ids.run_outcome.record_update(update);
+    let completion_before = super::inline_completion::LogicalDraftSnapshot::capture(textarea);
+    let outcome = process_one_update_inner(
+        state,
+        textarea,
+        cmd_tx,
+        textarea_ctx,
+        update,
+        mouse_drag,
+        clipboard,
+        pending_run_ids,
+    )
+    .await;
+    let completion_catalog = state.skill_completion_catalog.clone();
+    super::inline_completion::reconcile_completion(
+        state,
+        textarea,
+        &completion_catalog,
+        &completion_before,
+        super::inline_completion::MutationProvenance::Domain,
+        None,
+    );
+    outcome
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn process_one_update_inner(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    cmd_tx: &mpsc::Sender<AgentCommand>,
+    textarea_ctx: &TextareaContext,
+    update: &UiUpdate,
+    mouse_drag: &mut MouseDrag,
+    clipboard: &mut dyn ClipboardSink,
+    pending_run_ids: &mut PendingRunIds,
+) -> ActionOutcome {
     if let UiUpdate::ToolError {
         id,
         error,
@@ -437,6 +472,7 @@ pub(super) fn app_state_to_tui_state(app: AppState) -> TuiState {
     let input_area_rect = app.layout.input_area.rect;
     let chat_area_rect = app.layout.chat_area.rect;
     let slash_overlay_drag = app.slash_overlay_drag_selection();
+    let inline_completion_drag = app.inline_completion_drag_selection();
     let active_subagent_counts = app.active_subagent_counts();
     let subagent_started_at = app.subagent_started_at();
     let context_usage_text = app
@@ -485,6 +521,25 @@ pub(super) fn app_state_to_tui_state(app: AppState) -> TuiState {
         slash_overlay: app.slash_overlay,
         slash_overlay_drag,
         slash_overlay_layout: app.layout.slash_overlay,
+        inline_completion: crate::tui_render_state::InlineCompletionRenderState {
+            candidates: app
+                .completion
+                .as_ref()
+                .filter(|completion| {
+                    completion.visibility == crate::tui_reducer_state::CompletionVisibility::Visible
+                })
+                .map_or_else(Vec::new, |completion| completion.candidates.clone()),
+            selected_name: app
+                .completion
+                .as_ref()
+                .and_then(|completion| completion.selected_name.clone()),
+            first_visible_row: app
+                .completion
+                .as_ref()
+                .map_or(0, |completion| completion.first_visible_row),
+            drag_selection: inline_completion_drag,
+            layout: app.layout.inline_completion,
+        },
         help_popup: crate::tui_render_state::HelpPopupState {
             show_help,
             help_scroll_offset: app.help_popup.help_scroll_offset,

@@ -62,7 +62,10 @@ use footer::{
 };
 use grant_dialog::draw_grant_dialog;
 use help::draw_help_popup;
-use overlays::{draw_clarify_banner, draw_clarify_buttons, draw_slash_overlay, draw_toast};
+use overlays::{
+    draw_clarify_banner, draw_clarify_buttons, draw_inline_completion, draw_slash_overlay,
+    draw_toast,
+};
 use status_popup::draw_status_popup;
 use tool_bubble::{append_tool_bubble_lines, ToolBubbleArgs};
 
@@ -702,6 +705,20 @@ fn draw_internal(
         &mut state.slash_overlay_layout,
         mouse_pos,
     );
+    if state.slash_overlay == crate::tui_reducer_state::SlashOverlay::Hidden
+        && state.pending_approval.is_none()
+        && state.clarify_banner_state.pending_clarify.is_none()
+        && !state.help_popup.show_help
+        && !state.agents_popup.show
+        && state.status_popup.snapshot.is_none()
+        && state.board_popup.snapshot.is_none()
+        && state.grant_dialog.is_none()
+        && state.subagent_view.subagent_view_bubble.is_none()
+    {
+        draw_inline_completion(frame, input_area, &mut state.inline_completion);
+    } else {
+        state.inline_completion.layout = Default::default();
+    }
 
     // Store the input rect for mouse click/drag handling in the event loop.
     state.input_area = input_area;

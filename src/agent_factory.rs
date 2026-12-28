@@ -659,6 +659,9 @@ impl AgentFactory {
             .with_agent_type(agent_type)
             .with_wait_interrupt(wait_interrupt)
             .with_max_tool_iterations(profile.max_tool_iterations_for(agent_type));
+        if !is_subagent {
+            agent_loop = agent_loop.with_skill_completion_from_callable_skills(&callable_skills);
+        }
         if let Some(system_prompt) = append_role_rules(
             compose_agent_system_prompt(
                 system_prompt.as_ref(),
