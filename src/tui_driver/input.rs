@@ -60,6 +60,8 @@ fn is_parent_view_key(event: &crossterm::event::KeyEvent) -> bool {
 
 /// Map an [`AppAction`] to the typed [`TuiEvent`] the Presenter accepts.
 /// Returns `None` for actions that require no presenter call (e.g. `Resize`).
+/// A resize is still observed: waking the loop draws the next frame, and
+/// `frame::log_terminal_size_change` logs the changed size at draw time.
 pub(super) fn app_action_to_tui_event(action: AppAction) -> Option<TuiEvent> {
     match action {
         AppAction::CtrlC => Some(TuiEvent::Input(InputEvent::CtrlC)),

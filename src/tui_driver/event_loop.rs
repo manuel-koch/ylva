@@ -31,7 +31,7 @@ use super::effects::{
 use super::favorites::{
     apply_engine_completion, apply_favorite_completion, start_favorite_saves, SaveCompletion,
 };
-use super::frame::draw_frame;
+use super::frame::{draw_frame, log_terminal_size_change};
 use super::input::{
     app_action_to_tui_event, configure_textarea, scroll_input_at_mouse, textarea_context, MouseDrag,
 };
@@ -272,9 +272,14 @@ where
     // event, so scrolling or selecting in a huge draft does not lag behind
     // the mouse.
     let mut skip_frame = false;
+    // Last terminal size a drawn frame observed, for the change-diffed
+    // `terminal size` diagnostic log. A skipped mouse-burst frame defers both
+    // the draw and the log; the reference size stays the last drawn one.
+    let mut logged_terminal_size: Option<(u16, u16)> = None;
     loop {
         replay_store = agent.store();
         if !std::mem::take(&mut skip_frame) {
+            log_terminal_size_change(&mut logged_terminal_size, terminal);
             draw_frame(terminal, &mut state, &mut textarea, &agent, mouse_pos)?;
         }
 

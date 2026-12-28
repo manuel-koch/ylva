@@ -15,8 +15,10 @@
 use super::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use ratatui::backend::{Backend, TestBackend};
+use ratatui::Terminal;
 use ratatui_textarea::TextArea;
 
 use super::effects::{execute_effects, execute_slash_effects, split_slash_effects, PendingRunIds};
@@ -29,9 +31,10 @@ use super::models::{
 use super::timers::spinner_should_tick;
 use super::title::TitleDriver;
 use super::updates::{prepare_subagent_replay_effects, process_one_update};
-use crate::agent::{AgentCommand, Role};
+use crate::agent::{AgentCommand, Role, UiUpdate};
 use crate::agent_factory::AgentFactory;
 use crate::config::ProfileConfig;
+use crate::events::AppAction;
 use crate::presenter::{self, TextareaContext, TuiEvent};
 use crate::render;
 use crate::run_outcome::RunOutcome;
@@ -531,6 +534,280 @@ async fn startup_notice_is_shown_once_in_the_conversation() {
         })
         .collect();
     assert_eq!(notices, vec!["Configuration warnings:\n- unknown key"]);
+}
+
+// ── terminal-size diagnostics log ────────────────────────────────────────
+
+/// The `terminal size` log lines captured from a TUI run's captured log.
+fn size_log_lines(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| line.contains("terminal size"))
+        .collect()
+}
+
+/// Width/height pair the test backend reports, shareable with the test task
+/// so it can resize the terminal while the event loop owns it.
+#[derive(Clone)]
+struct SharedTerminalSize {
+    width: Arc<std::sync::atomic::AtomicU16>,
+    height: Arc<std::sync::atomic::AtomicU16>,
+}
+
+impl SharedTerminalSize {
+    fn new(width: u16, height: u16) -> Self {
+        use std::sync::atomic::AtomicU16;
+        Self {
+            width: Arc::new(AtomicU16::new(width)),
+            height: Arc::new(AtomicU16::new(height)),
+        }
+    }
+
+    fn set(&self, width: u16, height: u16) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.width.store(width, Relaxed);
+        self.height.store(height, Relaxed);
+    }
+}
+
+/// A [`TestBackend`] wrapper whose `size()` answers from
+/// [`SharedTerminalSize`] while `draw` goes to a plain backend buffer that
+/// is always large enough for every size the test reports. Tests resize
+/// `size` the way the OS resizes a real terminal; ratatui's own autoresize
+/// then mirrors the change into the terminal's buffers.
+struct ResizeableTestBackend {
+    backend: TestBackend,
+    runtime_size: SharedTerminalSize,
+    frame_drawn: mpsc::UnboundedSender<(u16, u16)>,
+}
+
+impl ResizeableTestBackend {
+    /// `initial` is the size the run starts with; `capacity` must cover the
+    /// largest size the test ever reports.
+    fn new(
+        initial: (u16, u16),
+        capacity: (u16, u16),
+    ) -> (
+        Self,
+        SharedTerminalSize,
+        mpsc::UnboundedReceiver<(u16, u16)>,
+    ) {
+        let runtime_size = SharedTerminalSize::new(initial.0, initial.1);
+        let (frame_drawn, frames) = mpsc::unbounded_channel();
+        (
+            Self {
+                backend: TestBackend::new(capacity.0, capacity.1),
+                runtime_size: runtime_size.clone(),
+                frame_drawn,
+            },
+            runtime_size,
+            frames,
+        )
+    }
+}
+
+impl Backend for ResizeableTestBackend {
+    type Error = std::convert::Infallible;
+
+    fn draw<'a, I>(&mut self, cells: I) -> Result<(), Self::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+    {
+        self.backend.draw(cells)
+    }
+
+    fn append_lines(&mut self, count: u16) -> Result<(), Self::Error> {
+        self.backend.append_lines(count)
+    }
+
+    fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+        self.backend.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> Result<(), Self::Error> {
+        self.backend.show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> Result<ratatui::layout::Position, Self::Error> {
+        self.backend.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+        &mut self,
+        position: P,
+    ) -> Result<(), Self::Error> {
+        self.backend.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> Result<(), Self::Error> {
+        self.backend.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ratatui::backend::ClearType) -> Result<(), Self::Error> {
+        self.backend.clear_region(clear_type)
+    }
+
+    fn size(&self) -> Result<ratatui::layout::Size, Self::Error> {
+        use std::sync::atomic::Ordering::Relaxed;
+        Ok(ratatui::layout::Size {
+            width: self.runtime_size.width.load(Relaxed),
+            height: self.runtime_size.height.load(Relaxed),
+        })
+    }
+
+    fn window_size(&mut self) -> Result<ratatui::backend::WindowSize, Self::Error> {
+        self.backend.window_size()
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        self.backend.flush()?;
+        let size = self.size()?;
+        let _ = self.frame_drawn.send((size.width, size.height));
+        Ok(())
+    }
+}
+
+/// Engine plus wiring shared by the terminal-size diagnostics tests.
+fn size_test_harness() -> (
+    AgentLoop,
+    mpsc::Receiver<UiUpdate>,
+    mpsc::Sender<AppAction>,
+    mpsc::Receiver<AppAction>,
+) {
+    let provider = Arc::new(crate::llm::MockProvider::new(Vec::new(), Duration::ZERO));
+    let engine: Arc<dyn Engine> = Arc::new(EngineImpl::new(
+        provider,
+        EngineConfig {
+            provider_connection: "mock".to_string(),
+            model: "conversation".to_string(),
+            temperature: None,
+            context_length: None,
+            api_base_url: None,
+            api_key: None,
+            reasoning: None,
+            max_output_tokens: None,
+            compact_target_ratio: 0.5,
+            soft_compaction_threshold: 0.7,
+            hard_compaction_threshold: 0.9,
+        },
+    ));
+    let factory =
+        AgentFactory::new(HashMap::from([("default".to_string(), engine)])).with_allowed_tools(&[]);
+    let (agent, ui_rx) = factory
+        .create(&ProfileConfig::default(), "default", Role::Root)
+        .expect("root agent created");
+    let (action_tx, action_rx) = mpsc::channel(4);
+    (agent, ui_rx, action_tx, action_rx)
+}
+
+#[test]
+fn tui_logs_terminal_size_at_startup_and_once_per_size_change() {
+    let log = crate::test_support::capture_logs(async {
+        let (agent, ui_rx, action_tx, action_rx) = size_test_harness();
+        let (backend, shared_size, mut frames) = ResizeableTestBackend::new((80, 24), (120, 40));
+        let runner = tokio::spawn(async move {
+            let (_title_update_tx, title_update_rx) = mpsc::unbounded_channel();
+            let mut terminal = Terminal::new(backend).expect("test terminal created");
+            run_tui_with_title(
+                &mut terminal,
+                agent,
+                ui_rx,
+                None,
+                action_rx,
+                &mut NoopClipboard,
+                TuiRuntime {
+                    driver: None,
+                    update_rx: title_update_rx,
+                    ..TuiRuntime::disabled()
+                },
+            )
+            .await
+            .expect("TUI exits cleanly");
+        });
+
+        // Let the startup frame and its log happen, then resize the
+        // "terminal" like the OS would and deliver the matching action,
+        // followed by a same-size repeat: only the changed size may add a
+        // line.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while frames.recv().await.expect("TUI remains running") != (80, 24) {}
+        })
+        .await
+        .expect("startup frame drawn");
+        shared_size.set(120, 40);
+        action_tx
+            .send(AppAction::Resize {
+                width: 120,
+                height: 40,
+            })
+            .await
+            .expect("resize command is delivered");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while frames.recv().await.expect("TUI remains running") != (120, 40) {}
+        })
+        .await
+        .expect("resized frame drawn");
+        action_tx
+            .send(AppAction::Resize {
+                width: 120,
+                height: 40,
+            })
+            .await
+            .expect("repeat resize command is delivered");
+        drop(action_tx);
+        tokio::time::timeout(Duration::from_secs(5), runner)
+            .await
+            .expect("TUI exits after actions close")
+            .expect("TUI run task joined");
+    });
+    let size_lines = size_log_lines(&log);
+    assert_eq!(
+        size_lines.len(),
+        2,
+        "one startup line plus one for the size change, none for the repeat: {log}"
+    );
+    assert!(
+        size_lines[0].contains("width=80") && size_lines[0].contains("height=24"),
+        "startup size matches the backend: {log}"
+    );
+    assert!(
+        size_lines[1].contains("width=120") && size_lines[1].contains("height=40"),
+        "resize logs the new size once: {log}"
+    );
+}
+
+#[test]
+fn tui_logs_terminal_size_exactly_once_without_a_resize() {
+    let log = crate::test_support::capture_logs(async {
+        let (agent, ui_rx, action_tx, action_rx) = size_test_harness();
+        drop(action_tx);
+        let (backend, _shared_size, _frames) = ResizeableTestBackend::new((80, 24), (80, 24));
+        let mut terminal = Terminal::new(backend).expect("test terminal created");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_tui_with_title(
+                &mut terminal,
+                agent,
+                ui_rx,
+                None,
+                action_rx,
+                &mut NoopClipboard,
+                TuiRuntime::disabled(),
+            ),
+        )
+        .await
+        .expect("TUI exits after actions close")
+        .expect("TUI exits cleanly");
+    });
+    let size_lines = size_log_lines(&log);
+    assert_eq!(
+        size_lines.len(),
+        1,
+        "exactly the startup line is logged when no resize happens: {log}"
+    );
+    assert!(
+        size_lines[0].contains("width=80") && size_lines[0].contains("height=24"),
+        "startup size matches the backend: {log}"
+    );
 }
 
 fn setup() -> (

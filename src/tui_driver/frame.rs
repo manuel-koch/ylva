@@ -15,6 +15,7 @@
 //! Frame drawing and the footer confirmation hint.
 
 use ratatui::backend::Backend;
+use ratatui::layout::Size;
 use ratatui::Terminal;
 use ratatui_textarea::TextArea;
 
@@ -28,7 +29,8 @@ use super::input::textarea_context;
 /// Draw one frame from the driver's current state.
 ///
 /// Keeps the event-loop render path in one place, including the live engine
-/// display and confirmation hint.
+/// display, confirmation hint and the terminal-size diagnostic log
+/// ([`log_terminal_size_change`]).
 pub(super) fn draw_frame<B>(
     terminal: &mut Terminal<B>,
     state: &mut AppState,
@@ -70,6 +72,26 @@ where
         );
     })?;
     Ok(())
+}
+
+/// One observation point for the terminal size the next frame is drawn with:
+/// `Terminal::draw` autoresizes to the same backend size, so the log can never
+/// disagree with the rendered frame. The event loop reaches the first call on
+/// startup and later calls whenever a resize action (or any other event) wakes
+/// the loop; a size that repeats nothing.
+pub(crate) fn log_terminal_size_change<B>(previous: &mut Option<(u16, u16)>, terminal: &Terminal<B>)
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let Ok(Size { width, height }) = terminal.size() else {
+        return;
+    };
+    if *previous == Some((width, height)) {
+        return;
+    }
+    tracing::info!(width, height, "terminal size");
+    *previous = Some((width, height));
 }
 
 /// Returns the footer hint string when a double-press confirm is pending.

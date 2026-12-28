@@ -89,6 +89,11 @@ for how rules are selected.
 - At `DEBUG`, `agent command received` records the `AgentCommand` variant
   in `command`. Payloads are represented by lengths or correlation IDs
   rather than their contents. Approval outcomes are separate events.
+- At `INFO`, a TUI run logs `terminal size` with `width` and `height` when
+  the size changes: once at startup and once per new size afterwards,
+  however many resize events arrive. The logged size is the one the next
+  frame is drawn with, so it aids post mortem analysis of TUI rendering
+  or layout issues. Headless CLI runs log nothing.
 - Session-title lifecycle events report `stage` values such as `scheduled`,
   `request_started`, `response_received`, `normalized`, `persist_started`,
   and `persisted`.
