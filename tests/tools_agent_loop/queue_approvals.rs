@@ -63,15 +63,27 @@ async fn tool_call_pauses_for_approval_then_reprompts_after_result() {
         _ => unreachable!(),
     };
     agent.send_command(AgentCommand::ApproveTool { id }).await;
-    let after = collect_until_advancing(&mut ui_rx, interval, is_stream_started).await;
+    let started = collect_until_advancing(
+        &mut ui_rx,
+        interval,
+        |update| matches!(update, UiUpdate::ToolStart { name, .. } if name == "write"),
+    )
+    .await;
     assert!(matches!(
-        after.first(),
+        started.last(),
         Some(UiUpdate::ToolStart { name, .. }) if name == "write"
     ));
+    let completed = collect_until_advancing(
+        &mut ui_rx,
+        interval,
+        |update| matches!(update, UiUpdate::ToolDone { id: done_id, .. } if *done_id == id),
+    )
+    .await;
     assert!(matches!(
-        after.iter().find(|u| matches!(u, UiUpdate::ToolDone { .. })),
+        completed.last(),
         Some(UiUpdate::ToolDone { result_section, .. }) if result_section.content.contains("wrote")
     ));
+    let _ = collect_until_advancing(&mut ui_rx, interval, is_stream_started).await;
 
     drop(agent);
     let context = handle.await.expect("loop ok").expect("context");

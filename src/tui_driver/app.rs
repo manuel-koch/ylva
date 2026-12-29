@@ -124,13 +124,14 @@ impl App for TuiApp {
 
         let unactivated_clones = Arc::new(std::sync::Mutex::new(Vec::new()));
         let favorite_shutdown_reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut clipboard = ArboardClipboard::default();
         let result = run_tui_with_title(
             &mut terminal,
             agent,
             ui_rx,
             self.explicit_prompt,
             action_rx,
-            &mut ArboardClipboard,
+            &mut clipboard,
             TuiRuntime {
                 driver: title_driver,
                 update_rx: title_update_rx,

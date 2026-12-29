@@ -201,6 +201,25 @@ also hangs: the loop exits only after every `AgentLoop` handle is dropped. Call
 `subagent_completion_is_delivered_after_the_subagent_tool_done_that_precedes_it` in
 `tests/tools_agent_loop/subagents.rs`.
 
+## Root can bypass Linux permission fixtures
+
+### Issue
+
+The skills tests for unreadable roots and uncomparable resources create
+mode-`000` fixtures. Running the suite as root on Linux lets root read those
+fixtures anyway, so
+`skills::tests::unreadable_roots_directories_and_files_are_visible_omissions`
+and
+`skills::tests::uncomparable_resources_remain_shadowed_and_warn_without_rejecting_skills`
+fail. This is a test-environment mismatch, not a missing native package or a
+production permission failure.
+
+### Workaround
+
+Run the Linux test and coverage gates as an unprivileged user with a fresh,
+writable `HOME` and writable Cargo target/cache directories. Do not weaken or
+skip the permission assertions to accommodate a root run.
+
 ## Fixed-delay shutdown can discard an unfinished TUI turn
 
 Closing the action channel tells `run_tui` to stop; it does not wait for an

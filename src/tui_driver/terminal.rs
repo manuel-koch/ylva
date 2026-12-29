@@ -34,18 +34,35 @@ pub trait ClipboardSink: Send {
     fn write_text(&mut self, text: String) -> bool;
 }
 
+/// Retains one clipboard owner across writes. Linux serves clipboard contents
+/// from the owner, so dropping it after each copy can make the text disappear.
+fn write_with_retained_owner<Owner, Error>(
+    owner: &mut Option<Owner>,
+    text: String,
+    create: impl FnOnce() -> Result<Owner, Error>,
+    write: impl FnOnce(&mut Owner, String) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if owner.is_none() {
+        *owner = Some(create()?);
+    }
+    write(owner.as_mut().expect("clipboard owner initialized"), text)
+}
+
 /// Production implementation that delegates to [`arboard`].
-pub struct ArboardClipboard;
+#[derive(Default)]
+pub struct ArboardClipboard {
+    owner: Option<arboard::Clipboard>,
+}
 
 impl ClipboardSink for ArboardClipboard {
     fn write_text(&mut self, text: String) -> bool {
-        match arboard::Clipboard::new() {
-            Ok(mut clipboard) => clipboard.set_text(text).is_ok(),
-            Err(error) => {
-                tracing::warn!(?error, "clipboard unavailable");
-                false
-            }
-        }
+        write_with_retained_owner(
+            &mut self.owner,
+            text,
+            arboard::Clipboard::new,
+            |clipboard, text| clipboard.set_text(text),
+        )
+        .is_ok()
     }
 }
 
@@ -220,6 +237,35 @@ pub(super) fn install_stop_signal_relay(action_tx: mpsc::Sender<AppAction>) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_owner_is_retained_across_writes() {
+        #[derive(Default)]
+        struct FakeOwner {
+            writes: Vec<String>,
+        }
+
+        let mut owner = None;
+        let mut creations = 0;
+        for text in ["first", "second"] {
+            write_with_retained_owner(
+                &mut owner,
+                text.to_string(),
+                || {
+                    creations += 1;
+                    Ok::<_, ()>(FakeOwner::default())
+                },
+                |owner, text| {
+                    owner.writes.push(text);
+                    Ok::<_, ()>(())
+                },
+            )
+            .expect("fake clipboard write");
+        }
+
+        assert_eq!(creations, 1);
+        assert_eq!(owner.expect("retained owner").writes, ["first", "second"]);
+    }
 
     #[test]
     fn dropping_the_guard_restores_the_terminal() {

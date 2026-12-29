@@ -666,19 +666,31 @@ fn supplied_path_describes_resolution(supplied: &str, resolved: &Path) -> bool {
     normalized == resolved.as_ref()
 }
 
-/// Same as [`supplied_path_describes_resolution`], additionally accepting the
-/// macOS `/private` ancestor alias: the canonical resolver swaps a root-level
+/// Same as [`supplied_path_describes_resolution`]. On macOS, additionally
+/// accepts the `/private` ancestor alias: the canonical resolver swaps a root-level
 /// `/var`, `/tmp` or `/etc` prefix for `/private/…` without changing the
 /// judged location.
 fn supplied_path_describes_resolution_with_alias(supplied: &str, resolved: &Path) -> bool {
     if supplied_path_describes_resolution(supplied, resolved) {
         return true;
     }
-    let resolved = resolved.to_string_lossy();
-    let Some(mac_alias_free) = resolved.strip_prefix("/private/") else {
-        return false;
-    };
-    supplied_path_describes_resolution(supplied, Path::new("/").join(mac_alias_free).as_path())
+    #[cfg(target_os = "macos")]
+    {
+        let resolved = resolved.to_string_lossy();
+        resolved
+            .strip_prefix("/private/")
+            .is_some_and(|mac_alias_free| {
+                supplied_path_describes_resolution(
+                    supplied,
+                    Path::new("/").join(mac_alias_free).as_path(),
+                )
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = resolved;
+        false
+    }
 }
 
 /// Title arguments of a call extended with the resolved (`canonical`) path of

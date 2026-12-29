@@ -89,6 +89,7 @@ make audit                           # cargo audit — fails on RustSec vulnerab
 make outdated-dependencies           # cargo update --dry-run — show available upgrades
 make upgrade-dependencies            # cargo update — apply dependency upgrades to Cargo.lock
 make render-all-diagrams             # Render missing or outdated diagram SVGs with Docker
+make build-docker                    # build the preliminary local image ylva:local for this host
 ```
 
 The `Makefile` at the workspace root is the source of truth for `make` targets.
@@ -142,11 +143,14 @@ ruleset requires a pull request with passing CI.
 
 ## Continuous integration and releases
 
-[`ci.yml`](../.github/workflows/ci.yml) runs on macOS for pull requests and
-pushes to non-`main` branches, without secrets or live-provider tests. It runs
-`make format-check`, `make lint`, `make test-coverage`, `make audit` (only when
-`Cargo.toml` or `Cargo.lock` changed), the git convention checks for the branch
-name and every non-merge commit of a pull request, and `make test-git-conventions`.
+[`ci.yml`](../.github/workflows/ci.yml) runs for pull requests and pushes to
+non-`main` branches, without secrets or live-provider tests. Three architecture-specific jobs run
+the same `make format-check`, `make lint`, `make test-coverage`, and conditional `make audit` gate:
+`verify-macos-arm64` on `macos-26`, `verify-linux-amd64` on `ubuntu-24.04`, and
+`verify-linux-arm64` on `ubuntu-24.04-arm`. The Linux jobs install the confirmed native packages
+`ca-certificates`, `gcc`, `libc6-dev`, and `git`. The workflow also runs the git convention checks
+for the branch name and every non-merge commit of a pull request, plus
+`make test-git-conventions`.
 
 Pull requests are merged with merge commits, so each branch commit lands on `main`
 and must be conventional. The
@@ -172,8 +176,9 @@ and is not touched. Repository setup (maintainer, GitHub settings):
 - repository secret `RELEASE_PLZ_TOKEN`: fine-grained PAT with contents and
   pull-requests write
 - repository secret `OPENROUTER_API_KEY`: provider key for the release-notes job
-- ruleset on `main`: require a pull request and passing CI checks, allow only the
-  merge-commit method, bypass for the PAT owner
+- ruleset on `main`: require a pull request, the existing convention checks, and
+  passing `verify-macos-arm64`, `verify-linux-amd64`, and `verify-linux-arm64` checks; allow only
+  the merge-commit method, bypass for the PAT owner
 
 ## Diagram rendering
 
