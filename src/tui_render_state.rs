@@ -27,11 +27,24 @@ use std::time::Instant;
 use crate::agent::AgentMode;
 use crate::llm::engine::EngineDisplayInfo;
 use crate::tui_reducer_state::{
-    ActiveSubagentCounts, BannerDragSelection, ChatEntry, ChatSelection, InputArea, SlashOverlay,
-    SlashOverlayLayout, ToolCallState, TuiDisplayMetadata,
+    ActiveSubagentCounts, BannerDragSelection, ChatEntry, ChatSelection, CompletionCandidate,
+    InlineCompletionLayout, InputArea, SlashOverlay, SlashOverlayLayout, ToolCallState,
+    TuiDisplayMetadata,
 };
 
 // ─── Per-area sub-structs ──────────────────────────────────────────────────────
+
+/// Disposable inline-completion projection. Authoritative completion state and
+/// candidate-source identities (the skill catalog) remain in `AppState`.
+#[derive(Default)]
+pub struct InlineCompletionRenderState {
+    pub candidates: Vec<CompletionCandidate>,
+    pub selected_name: Option<String>,
+    pub first_visible_row: usize,
+    pub drag_selection: Option<BannerDragSelection>,
+    pub layout: InlineCompletionLayout,
+}
+
 //
 // Mirrors the four sub-structs of the same name on
 // [`crate::tui_reducer_state::AppState`], grouping the same user-facing
@@ -372,6 +385,7 @@ pub struct TuiState {
     /// On-screen geometry of the slash overlay's selectable content, written
     /// by `tui_widgets::draw_slash_overlay` for mouse hit-testing.
     pub slash_overlay_layout: SlashOverlayLayout,
+    pub inline_completion: InlineCompletionRenderState,
 }
 
 impl TuiState {
@@ -446,6 +460,7 @@ impl TuiState {
             slash_overlay: SlashOverlay::default(),
             slash_overlay_drag: None,
             slash_overlay_layout: SlashOverlayLayout::default(),
+            inline_completion: InlineCompletionRenderState::default(),
         }
     }
 

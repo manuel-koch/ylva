@@ -11,6 +11,18 @@ rule = "./.github"
 
 [[grants]]
 tool = "read"
+rule = "./docs/plans/.gitkeep"
+
+[[grants]]
+tool = "read"
+rule = "./.gitignore"
+
+[[grants]]
+tool = "read"
+rule = "./.git/info/exclude"
+
+[[grants]]
+tool = "read"
 rule = "./.rumdl.toml"
 
 [[grants]]
@@ -24,6 +36,10 @@ rule = "./.cargo"
 [[grants]]
 tool = ["read", "search"]
 rule = "./.ylva/profiles/default/**"
+
+[[grants]]
+tool = ["write", "read", "edit", "search"]
+rule = "./.specify/**"
 
 [[grants]]
 tool = ["glob", "search", "read"]

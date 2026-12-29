@@ -147,6 +147,47 @@ impl AgentsPopupLayout {
     }
 }
 
+/// Per-frame geometry for the non-modal inline-completion popup.
+/// Empty geometry always means no candidate is actionable.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InlineCompletionLayout {
+    pub panel_area: Rect,
+    pub content_area: Rect,
+    pub row_hitboxes: Vec<(Rect, String)>,
+    /// Visible description text, one displayed row per entry.
+    pub detail_area: Rect,
+    pub detail_rows: Vec<String>,
+    pub first_visible_row: usize,
+    pub visible_rows: usize,
+}
+
+impl InlineCompletionLayout {
+    pub fn is_usable(&self) -> bool {
+        self.visible_rows > 0
+            && self.content_area.width > 0
+            && self.content_area.height > 0
+            && !self.row_hitboxes.is_empty()
+    }
+
+    pub fn candidate_name_at(&self, column: u16, row: u16) -> Option<&str> {
+        self.row_hitboxes
+            .iter()
+            .find(|(area, _)| area.contains((column, row).into()))
+            .map(|(_, name)| name.as_str())
+    }
+
+    /// Keyboard acceptance requires the highlighted row itself to be visible;
+    /// another row's hitbox must never make an invisible selection actionable.
+    pub fn selected_row_is_usable(&self, selected_name: Option<&str>) -> bool {
+        self.is_usable()
+            && selected_name.is_some_and(|selected| {
+                self.row_hitboxes
+                    .iter()
+                    .any(|(area, name)| name == selected && area.width > 0 && area.height > 0)
+            })
+    }
+}
+
 /// Screen-space geometry for the slash-command overlay's selectable content.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SlashOverlayLayout {
@@ -286,6 +327,7 @@ pub struct AppLayout {
     pub status_popup: StatusPopupLayout,
     pub board_popup: StatusPopupLayout,
     pub slash_overlay: SlashOverlayLayout,
+    pub inline_completion: InlineCompletionLayout,
     /// Rect of the clarify banner. Zero-sized when no clarify is pending.
     pub clarify_banner: ratatui::layout::Rect,
     /// Rect of the subagent-view header bubble's own content column (excludes

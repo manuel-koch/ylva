@@ -23,7 +23,73 @@ needed. Ylva discovers them from local user and workspace folders.
 
 See [skill configuration](configuration.md#agent-skills) for setup and access
 controls, and [skill commands](cli-options.md#skill-commands) for listing skills
-and CLI options.
+and CLI options. Skills can also be recalled inline with `@`; see
+[skill references](#skill-references).
+
+## Inline completion
+
+In the root conversation, type a fresh `@` at the start of the draft or after whitespace to recall
+something to insert inline. A bare `@` lists the available candidates; type a query to narrow them.
+The popup is non-modal, so you can continue editing your draft, including while the root agent is
+busy.
+
+Candidates come from candidate sources. Each source owns its entries, their hints and the text they
+insert; trigger, matching, key handling, dismissal and input ownership are identical for every
+source. The popup is always titled `Completion`, and each source names itself in a section heading
+above its rows. Rows show names only; a divider separates them from up to three lines of the
+selected candidate's description, which updates with the selection. Description text uses the
+available width before grapheme-safe truncation. Left-drag selects visible description text and
+release copies a non-empty selection. When space is constrained, the candidate list takes priority;
+the description can be reduced or omitted together with its divider. Skill references are the first
+source, headed `Skills`; see [skill references](#skill-references).
+
+All query terms must occur in the candidate name, in any order, using ASCII case-insensitive
+substring matching. Separate terms with a backslash followed by a space, as in `@foo\ bar`; `\\`
+represents a literal backslash. An exact full-name match comes first; other matches are ordered
+case-insensitively by name, with exact spelling as the tie-breaker.
+
+An incomplete or unsupported escape, more than 256 Unicode scalar values including `@`, or more
+than 16 nonempty terms makes the query invalid. It remains ordinary text.
+
+Use `↑`/`↓` to select without wrapping. Press `tab`, plain `enter`, or double-click a suggestion to
+insert it in place of the active `@` token through the caret. Text before the token and after the
+caret stays intact, no trailing space is added, and the caret lands after the inserted text.
+
+Insertion does not send or steer the draft, run anything, call a tool, read or attach a file, or
+change approvals or grants.
+
+`esc` dismisses the popup without changing the draft or caret. The unchanged query stays dismissed;
+editing that token or moving the caret away and back rearms it. Unlike this popup, the slash-command
+overlay clears the draft on `esc`. When no usable match is shown, `enter` keeps its normal send or
+busy-steer behavior. Editing a fresh query back to a match can reopen suggestions. `shift-enter` and
+`alt-enter` still insert a newline.
+
+Pasting, recalling history, or moving through existing text never starts completion. Editing an old
+pasted or recalled `@` token does not activate it, but a later freshly typed `@` can. Completion is
+excluded in quoted spans, inline or fenced code, and collapsed paste markers. Context detection is
+bounded to 4,096 visible Unicode scalar values and fails closed when it cannot establish a safe
+context. The deterministic scanner is not a full Markdown parser: unclosed quotes and code spans
+remain excluded; quote spans use backslash escaping, inline code closes only on a matching
+delimiter-run length, and fenced blocks close only with a matching marker character and sufficient
+run length. This is deterministic and fail-closed on malformed or out-of-bound context, but is not
+full Markdown parsing. An `@` within an email, URL, or other token does not meet the trigger
+boundary. A freshly typed handle such as `@alice` can match a candidate; use `esc` when it is
+intended as literal text.
+
+Approval, clarify, and other dialogs retain input priority. In a subagent view, completion does not
+open: typing and paste still edit the input, `esc` clears it, and plain `enter` does not send or
+steer. See [completion keys](./keybindings.md#inline-completion) and the
+[popup presentation](./styleguide.md#inline-completion).
+
+### Skill references
+
+Skill candidates are listed under a `Skills` section heading. A skill suggestion inserts
+`skill <verbatim-name>` as ordinary prompt text. It does not load the skill and grants no
+permission: a later `load_skill` call remains subject to the ordinary policy and approval rules.
+Skill candidates use the root agent's immutable callable skill snapshot. Filesystem edits do not
+reload it during a run; restart Ylva to pick up changes. `/clear` keeps the snapshot, while a
+prepared session may select another root agent's callable set. See
+[skill configuration](configuration.md#agent-skills) for eligibility and approval.
 
 ## Build Info
 
@@ -851,8 +917,9 @@ See [TUI interaction and behavior](#tui-interaction-and-behavior).
   the same focus rules. When you view another conversation than the prompt's
   owner, a `[ ⇢ Go to agent ]` button (click, or `tab` then `enter`) switches
   to it; the prompt stays pending.
-- **Double-press `ctrl-c`/`esc` to quit/cancel:** while pending or streaming,
-  with normal root input focused and empty, the first press shows a per-key
+- **Double-press `ctrl-c`/`esc` to quit/cancel:** when no completion or other input owner takes
+  precedence, while pending or streaming with normal root input focused and empty, the first press
+  shows a per-key
   hint (`esc`: cancel only; `ctrl-c`: cancel & quit) and a second press within
   2 seconds confirms that key's action. A non-empty busy draft is cleared
   instead. Approval, clarify, and overlay controls take precedence; see

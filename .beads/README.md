@@ -9,7 +9,7 @@ Beads is issue tracking that lives in your repo, making it perfect for AI coding
 developers who want their issues close to their code. No web UI required - everything works through
 the CLI and integrates seamlessly with git.
 
-**Learn more:** [github.com/steveyegge/beads](https://github.com/steveyegge/beads)
+**Learn more:** [github.com/gastownhall/beads](https://github.com/gastownhall/beads)
 
 ## Quick Start
 
@@ -68,7 +68,7 @@ Try Beads in your own projects:
 
 ```bash
 # Install Beads
-curl -sSL https://raw.githubusercontent.com/steveyegge/beads/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
 
 # Initialize in your repo
 bd init
@@ -79,11 +79,10 @@ bd create "Try out Beads"
 
 ## Learn More
 
-- **Documentation**:
-  [github.com/steveyegge/beads/docs](https://github.com/steveyegge/beads/tree/main/docs)
+- **Documentation**: [beads.gascity.com](https://beads.gascity.com/)
 - **Quick Start Guide**: Run `bd quickstart`
 - **Examples**:
-  [github.com/steveyegge/beads/examples](https://github.com/steveyegge/beads/tree/main/examples)
+  [github.com/gastownhall/beads/examples](https://github.com/gastownhall/beads/tree/main/examples)
 
 ---
 

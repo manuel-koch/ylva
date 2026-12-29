@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::inline_completion::{LogicalDraftSnapshot, MutationProvenance};
 use super::input::{
     clear_textarea, dedent, load_history_into_textarea, paste_text, set_input_text, MouseDrag,
 };
@@ -101,6 +102,31 @@ pub(super) async fn execute_effects(
     pending_run_ids: &mut PendingRunIds,
 ) -> ActionOutcome {
     for effect in effects {
+        let completion_before = LogicalDraftSnapshot::capture(textarea);
+        let mut completion_provenance = MutationProvenance::Domain;
+        let mut completion_key = None;
+        match &effect {
+            Effect::TextareaKey(key) => {
+                completion_provenance = MutationProvenance::TypedKey;
+                completion_key = Some(*key);
+            }
+            Effect::Paste(_) => completion_provenance = MutationProvenance::Paste,
+            Effect::LoadHistory { .. } => completion_provenance = MutationProvenance::History,
+            Effect::SetInputText(_) => {
+                completion_provenance = MutationProvenance::WholeDraftReplacement
+            }
+            Effect::ClearTextarea => completion_provenance = MutationProvenance::Clear,
+            Effect::ReplaceInlineCompletionSpan(_) => {
+                completion_provenance = MutationProvenance::CompletionAcceptance
+            }
+            Effect::PlaceCursorAtMousePos { .. }
+            | Effect::StartInputSelection
+            | Effect::ExtendInputSelection { .. }
+            | Effect::FinalizeInputSelection => {
+                completion_provenance = MutationProvenance::CaretOnly
+            }
+            _ => {}
+        }
         match effect {
             Effect::SubmitPrompt { steer } => {
                 // Only a fresh turn starts a new outcome. A steer joins the
@@ -123,6 +149,12 @@ pub(super) async fn execute_effects(
             }
             Effect::RestoreSlashOverlay => {
                 state.restore_slash_overlay();
+            }
+            Effect::ReplaceInlineCompletionSpan(contract) => {
+                let catalog = state.skill_completion_catalog.clone();
+                super::inline_completion::replace_validated_span(
+                    state, textarea, &catalog, &contract,
+                );
             }
             Effect::SetInputText(text) => {
                 set_input_text(textarea, &text);
@@ -236,6 +268,15 @@ pub(super) async fn execute_effects(
             | Effect::SetFavoriteModel { .. }
             | Effect::SaveEngine(_) => {}
         }
+        let catalog = state.skill_completion_catalog.clone();
+        super::inline_completion::reconcile_completion(
+            state,
+            textarea,
+            &catalog,
+            &completion_before,
+            completion_provenance,
+            completion_key,
+        );
     }
     ActionOutcome::Continue
 }

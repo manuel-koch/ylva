@@ -32,8 +32,10 @@ use super::favorites::{
     apply_engine_completion, apply_favorite_completion, start_favorite_saves, SaveCompletion,
 };
 use super::frame::{draw_frame, log_terminal_size_change};
+use super::inline_completion::{reconcile_completion, LogicalDraftSnapshot, MutationProvenance};
 use super::input::{
-    app_action_to_tui_event, configure_textarea, scroll_input_at_mouse, textarea_context, MouseDrag,
+    app_action_to_tui_event, completion_textarea_context, configure_textarea,
+    scroll_input_at_mouse, MouseDrag,
 };
 use super::leader::LeaderChord;
 use super::models::{
@@ -112,6 +114,7 @@ where
     } = tui_runtime;
     let mut exit_guard = agent.exit_guard(exit_snapshot);
     let mut state = AppState::new();
+    state.skill_completion_catalog = agent.skill_completion_catalog().clone();
     state.display_metadata = display_metadata;
     state.tui_config = tui_config;
     state.engine_save_context = favorite_owner.engine_save_context(
@@ -278,12 +281,21 @@ where
     let mut logged_terminal_size: Option<(u16, u16)> = None;
     loop {
         replay_store = agent.store();
+        let completion_catalog = state.skill_completion_catalog.clone();
+        reconcile_completion(
+            &mut state,
+            &textarea,
+            &completion_catalog,
+            &LogicalDraftSnapshot::capture(&textarea),
+            MutationProvenance::Domain,
+            None,
+        );
         if !std::mem::take(&mut skip_frame) {
             log_terminal_size_change(&mut logged_terminal_size, terminal);
             draw_frame(terminal, &mut state, &mut textarea, &agent, mouse_pos)?;
         }
 
-        let textarea_ctx = textarea_context(&textarea);
+        let textarea_ctx = completion_textarea_context(&state, &textarea);
 
         select! {
             session_result = session_tasks.receiver.recv() => {
@@ -368,6 +380,8 @@ where
                                 let tui_config = state.tui_config.clone();
                                 let engine_save_context = state.engine_save_context.clone();
                                 state = AppState::new();
+                                state.skill_completion_catalog =
+                                    agent.skill_completion_catalog().clone();
                                 state.display_metadata = display_metadata;
                                 state.tui_config = tui_config;
                                 state.engine_save_context = engine_save_context;
@@ -537,8 +551,9 @@ where
                         continue;
                     }
 
+                    let mouse_context = completion_textarea_context(&state, &textarea);
                     let effects =
-                        presenter::update(&mut state, TuiEvent::Mouse(mouse), &textarea_ctx);
+                        presenter::update(&mut state, TuiEvent::Mouse(mouse), &mouse_context);
                     let effects =
                         prepare_subagent_replay_effects(&mut state, effects, replay_store.as_ref());
                     if execute_effects(
@@ -732,8 +747,9 @@ where
             update = ui_rx.recv() => {
                 let Some(update) = update else { break };
 
+                let update_context = completion_textarea_context(&state, &textarea);
                 if process_one_update(
-                    &mut state, &mut textarea, &cmd_tx, &textarea_ctx, &update, &mut mouse_drag,
+                    &mut state, &mut textarea, &cmd_tx, &update_context, &update, &mut mouse_drag,
                     clipboard, &mut pending_run_ids,
                 )
                 .instrument(agent.session_span())
@@ -753,8 +769,9 @@ where
                 for _ in 0..CHANNEL_CAPACITY {
                     match ui_rx.try_recv() {
                         Ok(next) => {
+                            let update_context = completion_textarea_context(&state, &textarea);
                             if process_one_update(
-                                &mut state, &mut textarea, &cmd_tx, &textarea_ctx,
+                                &mut state, &mut textarea, &cmd_tx, &update_context,
                                 &next, &mut mouse_drag, clipboard, &mut pending_run_ids,
                             )
                             .instrument(agent.session_span())
@@ -780,10 +797,11 @@ where
             }
 
             _ = confirm_timeout(&state) => {
+                let timer_context = completion_textarea_context(&state, &textarea);
                 let effects = presenter::update(
                     &mut state,
                     TuiEvent::Domain(DomainEvent::ConfirmExpired),
-                    &textarea_ctx,
+                    &timer_context,
                 );
                 let effects =
                     prepare_subagent_replay_effects(&mut state, effects, replay_store.as_ref());
@@ -796,10 +814,11 @@ where
             }
 
             _ = typing_settle_timeout(&state) => {
+                let timer_context = completion_textarea_context(&state, &textarea);
                 let effects = presenter::update(
                     &mut state,
                     TuiEvent::Domain(DomainEvent::TypingSettled),
-                    &textarea_ctx,
+                    &timer_context,
                 );
                 let effects =
                     prepare_subagent_replay_effects(&mut state, effects, replay_store.as_ref());
@@ -812,10 +831,11 @@ where
             }
 
             _ = bubble_click_timeout(&state) => {
+                let timer_context = completion_textarea_context(&state, &textarea);
                 let effects = presenter::update(
                     &mut state,
                     TuiEvent::Domain(DomainEvent::BubbleClickWindowExpired),
-                    &textarea_ctx,
+                    &timer_context,
                 );
                 let effects =
                     prepare_subagent_replay_effects(&mut state, effects, replay_store.as_ref());

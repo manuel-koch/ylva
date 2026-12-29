@@ -267,7 +267,7 @@ pub struct AppState {
     /// `None` when there is nothing pending.
     pub pending_scroll_to_bubble: Option<uuid::Uuid>,
 
-    // ── slash commands (Phase 7) ─────────────────────────────────────────────
+    // ── slash commands ─────────────────────────────────────────────
     /// Suggestion list / model picker driven by the slash-command line.
     pub slash_overlay: SlashOverlay,
     /// Screen position where a slash-overlay text drag started.
@@ -276,9 +276,51 @@ pub struct AppState {
     pub slash_overlay_click: super::DoubleClickTracker<usize>,
     /// Current screen position of a slash-overlay text drag.
     pub slash_overlay_drag_end: Option<(u16, u16)>,
+
+    // ── inline completion ───────────────────────────────────────────────────
+    /// Ephemeral, non-modal completion state. `None` is `NoCompletion`.
+    pub completion: Option<super::CompletionState>,
+    pub inline_completion_drag_start: Option<(u16, u16)>,
+    pub inline_completion_drag_end: Option<(u16, u16)>,
+    /// Double-click identity, scoped to the completion state, draft revision, catalog and
+    /// candidate name.
+    pub completion_click: Option<(
+        (u64, u64, crate::skills::policy::CatalogGeneration, String),
+        Instant,
+    )>,
+    /// Root callable metadata retained independently of the active draft.
+    pub skill_completion_catalog: crate::skills::policy::SkillCompletionCatalog,
+    pub completion_revision: u64,
+    pub next_completion_state_id: u64,
 }
 
 impl AppState {
+    /// Active description selection in screen reading order.
+    pub fn inline_completion_drag_selection(&self) -> Option<BannerDragSelection> {
+        if !crate::tui_driver::inline_completion::completion_owner_eligible(self)
+            || !self
+                .completion
+                .as_ref()
+                .is_some_and(|completion| completion.can_capture_keys(true))
+        {
+            return None;
+        }
+        let (start_col, start_row) = self.inline_completion_drag_start?;
+        let (end_col, end_row) = self.inline_completion_drag_end?;
+        let ((start_row, start_col), (end_row, end_col)) =
+            if (start_row, start_col) <= (end_row, end_col) {
+                ((start_row, start_col), (end_row, end_col))
+            } else {
+                ((end_row, end_col), (start_row, start_col))
+            };
+        Some(BannerDragSelection {
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+        })
+    }
+
     /// Opt into mutation-tracked rendering. Direct field edits thereafter must
     /// call `invalidate_render_cache`; ordinary public states stay conservative.
     pub fn enable_render_cache(&mut self) {
@@ -387,6 +429,17 @@ impl AppState {
             slash_overlay_drag_start: None,
             slash_overlay_click: super::DoubleClickTracker::default(),
             slash_overlay_drag_end: None,
+
+            completion: None,
+            inline_completion_drag_start: None,
+            inline_completion_drag_end: None,
+            skill_completion_catalog:
+                crate::skills::policy::SkillCompletionCatalog::from_eligible_skills(
+                    std::collections::BTreeMap::new(),
+                ),
+            completion_revision: 0,
+            next_completion_state_id: 1,
+            completion_click: None,
 
             aborting_exit: false,
 

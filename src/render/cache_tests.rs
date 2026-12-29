@@ -210,6 +210,7 @@ fn empty_textarea_context() -> crate::TextareaContext {
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..crate::TextareaContext::default()
     }
 }
 

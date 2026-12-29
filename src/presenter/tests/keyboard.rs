@@ -15,7 +15,9 @@
 use super::*;
 use crate::llm::ModelInfo;
 use crate::tui_reducer_state::{
-    ChoiceLabel, EngineSaveFocus, GrantRowSelection, ModelChoice, PromptButton,
+    ChoiceLabel, CompletionState, CompletionVisibility, DraftSnapshot, EngineSaveFocus,
+    GrantRowSelection, InlineCompletionLayout, LogicalDraftPosition, ModelChoice, PromptButton,
+    QueryOrigin, MAX_QUERY_SCALARS, MAX_QUERY_TERMS,
 };
 
 pub(super) fn picker_choice(
@@ -60,7 +62,7 @@ pub(super) fn picker_choice(
     choice
 }
 
-fn model_picker_state(parameters_open: bool) -> AppState {
+pub(super) fn model_picker_state(parameters_open: bool) -> AppState {
     let mut state = AppState::new();
     let mut choices = vec![picker_choice("connection", "first", None)];
     if parameters_open {
@@ -956,7 +958,7 @@ fn grant_draft(rule: &str) -> crate::grants::GrantDraft {
 }
 
 /// A bash call `make test && cargo build` with one proposed rule per command.
-fn grant_preview(id: Uuid) -> crate::agent::GrantPreview {
+pub(super) fn grant_preview(id: Uuid) -> crate::agent::GrantPreview {
     crate::agent::GrantPreview {
         id,
         rows: vec![grant_draft("make test"), grant_draft("cargo build")],
@@ -973,7 +975,7 @@ fn grant_preview(id: Uuid) -> crate::agent::GrantPreview {
     }
 }
 
-fn state_with_grant_dialog(
+pub(super) fn state_with_grant_dialog(
     preview_for: impl FnOnce(Uuid) -> crate::agent::GrantPreview,
 ) -> (AppState, Uuid) {
     let mut state = AppState::new();
@@ -2345,4 +2347,563 @@ fn arrows_move_over_rows_only_and_tab_cycles_first_row_and_buttons() {
     assert_eq!(focused(&state), GrantDialogFocus::Back);
     press(&mut state, KeyCode::Tab);
     assert_eq!(focused(&state), GrantDialogFocus::Row(0));
+}
+
+// Inline completion key routing and ownership.
+
+fn completion_catalog(names: &[&str]) -> crate::skills::policy::SkillCompletionCatalog {
+    crate::skills::policy::SkillCompletionCatalog::from_eligible_skills(
+        names
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_string(),
+                    crate::skills::policy::EligibleSkill::new(*name, format!("{name} description")),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn completion_draft(text: &str) -> DraftSnapshot {
+    let lines = text.split('\n').map(str::to_owned).collect::<Vec<_>>();
+    let row = lines.len() - 1;
+    let column = lines[row].chars().count();
+    DraftSnapshot {
+        lines,
+        caret: LogicalDraftPosition { row, column },
+        marker_ranges: Vec::new(),
+        selection_active: false,
+    }
+}
+
+fn completion_textarea(text: &str) -> TextareaContext {
+    let lines = text.split('\n').collect::<Vec<_>>();
+    TextareaContext {
+        is_empty: text.trim().is_empty(),
+        text: text.to_string(),
+        cursor_screen_row: lines.len() - 1,
+        screen_row_is_last: true,
+        logical_caret: Some((
+            lines.len() - 1,
+            lines.last().expect("at least one line").chars().count(),
+        )),
+        selection_active: false,
+        marker_ranges: Vec::new(),
+    }
+}
+
+fn completion_state(text: &str, names: &[&str]) -> AppState {
+    let catalog = completion_catalog(names);
+    let completion_state = CompletionState::create(
+        1,
+        7,
+        &completion_draft(text),
+        &catalog,
+        QueryOrigin::FreshTypedAt,
+    )
+    .expect("eligible completion state");
+    let mut state = AppState::new();
+    state.skill_completion_catalog = catalog;
+    state.completion_revision = 7;
+    state.completion = Some(completion_state);
+    state.layout.inline_completion = InlineCompletionLayout {
+        panel_area: ratatui::layout::Rect::new(0, 0, 40, 4),
+        content_area: ratatui::layout::Rect::new(1, 1, 38, 2),
+        row_hitboxes: names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                (
+                    ratatui::layout::Rect::new(1, 1 + index as u16, 38, 1),
+                    (*name).to_string(),
+                )
+            })
+            .collect(),
+        first_visible_row: 0,
+        visible_rows: names.len().max(1),
+        ..Default::default()
+    };
+    state
+}
+
+fn press_completion_key(
+    state: &mut AppState,
+    text: &str,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> Vec<Effect> {
+    update(
+        state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event_with_modifiers(
+            code, modifiers,
+        ))),
+        &completion_textarea(text),
+    )
+}
+
+fn assert_normal_enter(effects: &[Effect], text: &str, steer: bool) {
+    assert!(
+        effects.contains(&Effect::SubmitPrompt { steer }),
+        "expected ordinary Enter for {text:?}, got {effects:?}"
+    );
+    assert!(effects.contains(&Effect::ClearTextarea));
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+}
+
+#[test]
+fn completion_escape_preserves_draft_and_unchanged_input_stays_dismissed() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    state.completion_click = Some((
+        (
+            1,
+            0,
+            state.skill_completion_catalog.generation(),
+            "code-review".to_string(),
+        ),
+        Instant::now(),
+    ));
+
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &completion_textarea(text),
+    );
+
+    assert!(effects.is_empty(), "{effects:?}");
+    let completion_state = state
+        .completion
+        .as_ref()
+        .expect("dismissed completion state");
+    assert_eq!(completion_state.visibility, CompletionVisibility::Hidden);
+    assert!(completion_state.query.dismissed);
+    assert!(!completion_state.query.caret_away);
+    assert!(state.layout.inline_completion.row_hitboxes.is_empty());
+    assert!(state.completion_click.is_none());
+    assert_eq!(state.mode, TuiMode::Idle);
+
+    // Unchanged recompute retains dismissal; it does not reopen the popup.
+    let catalog = state.skill_completion_catalog.clone();
+    let revision = state.completion_revision;
+    assert!(state
+        .completion
+        .as_mut()
+        .expect("dismissed completion state")
+        .reconcile_unchanged(revision, &completion_draft(text), &catalog));
+    let completion_state = state
+        .completion
+        .as_ref()
+        .expect("dismissed completion state");
+    assert_eq!(completion_state.visibility, CompletionVisibility::Hidden);
+    assert!(completion_state.query.dismissed);
+
+    state.layout.inline_completion = InlineCompletionLayout {
+        row_hitboxes: vec![(
+            ratatui::layout::Rect::new(1, 1, 38, 1),
+            "code-review".to_string(),
+        )],
+        content_area: ratatui::layout::Rect::new(1, 1, 38, 1),
+        visible_rows: 1,
+        ..Default::default()
+    };
+    let effects = press_completion_key(&mut state, text, KeyCode::Enter, KeyModifiers::NONE);
+    assert_normal_enter(&effects, text, false);
+}
+
+#[test]
+fn completion_active_escape_dismisses_even_with_unusable_geometry() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    state.layout.inline_completion = InlineCompletionLayout::default();
+
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &completion_textarea(text),
+    );
+
+    assert!(effects.is_empty(), "{effects:?}");
+    let completion_state = state
+        .completion
+        .as_ref()
+        .expect("dismissed completion state");
+    assert_eq!(completion_state.visibility, CompletionVisibility::Hidden);
+    assert!(completion_state.query.dismissed);
+}
+
+#[test]
+fn completion_edit_inside_rearms_a_dismissed_completion_state() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    let catalog = state.skill_completion_catalog.clone();
+    update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &completion_textarea(text),
+    );
+    let revision = state.completion_revision + 1;
+    state.completion_revision = revision;
+    let completion_state = state
+        .completion
+        .as_mut()
+        .expect("dismissed completion state");
+    assert!(completion_state.rearm_after_edit(revision, &completion_draft("@code-"), &catalog));
+    assert_eq!(completion_state.visibility, CompletionVisibility::Visible);
+    assert!(!completion_state.query.dismissed);
+    assert!(!completion_state.query.caret_away);
+}
+
+#[test]
+fn completion_already_dismissed_escape_follows_the_normal_escape_ladder() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &completion_textarea(text),
+    );
+    assert!(state.completion.as_ref().is_some_and(
+        |completion_state| completion_state.visibility == CompletionVisibility::Hidden
+    ));
+
+    // Dismissed completion is not a visible candidate owner. A subsequent
+    // Escape therefore retains the pre-existing idle draft-clear behavior.
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &completion_textarea(text),
+    );
+    assert_eq!(effects, vec![Effect::ClearTextarea]);
+    assert!(state
+        .completion
+        .as_ref()
+        .is_some_and(|completion_state| completion_state.query.dismissed));
+}
+
+#[test]
+fn completion_caret_away_and_back_rearms_without_changing_the_text_revision() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    let catalog = state.skill_completion_catalog.clone();
+    update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &completion_textarea(text),
+    );
+
+    // Caret-only movement does not advance the text draft revision. Acceptance
+    // independently revalidates caret/range/raw token, so away and back retain
+    // the same revision while still exercising both rearm transitions.
+    let revision = state.completion_revision;
+    let mut away_draft = completion_draft(text);
+    away_draft.lines[0].push_str(" suffix");
+    away_draft.caret.column = away_draft.lines[0].chars().count();
+    let completion_state = state
+        .completion
+        .as_mut()
+        .expect("dismissed completion state");
+    assert!(
+        completion_state.query.dismissed,
+        "Escape must dismiss before caret movement"
+    );
+    assert!(
+        away_draft.caret.column < completion_state.query.range.start.column
+            || away_draft.caret.column > completion_state.query.range.end.column,
+        "fixture caret must be outside the active range: {:?}",
+        completion_state.query.range
+    );
+    assert!(completion_state.caret_leaves(revision, &away_draft));
+    assert!(completion_state.query.caret_away);
+    assert_eq!(state.completion_revision, revision);
+
+    assert!(
+        completion_state.reconcile_caret(revision, &completion_draft(text), &catalog),
+        "caret back with the unchanged token must rearm"
+    );
+    assert_eq!(state.completion_revision, revision);
+    assert_eq!(completion_state.visibility, CompletionVisibility::Visible);
+    assert!(!completion_state.query.dismissed);
+    assert!(!completion_state.query.caret_away);
+}
+
+#[test]
+fn completion_no_match_enter_retains_idle_submit_and_busy_steer() {
+    for (mode, steer) in [(TuiMode::Idle, false), (TuiMode::Streaming, true)] {
+        let text = "@missing";
+        let mut state = completion_state("@code", &["code-review"]);
+        state.mode = mode;
+        // An empty candidate set must not capture Enter even if stale geometry
+        // from the previous query is still present.
+        let completion_state = state.completion.as_mut().expect("completion state");
+        completion_state.candidates.clear();
+        completion_state.selected_name = None;
+        completion_state.query.raw = text.to_string();
+        completion_state.query.range.end.column = text.chars().count();
+        let effects = press_completion_key(&mut state, text, KeyCode::Enter, KeyModifiers::NONE);
+        assert_normal_enter(&effects, text, steer);
+        assert_eq!(
+            state.queued_steer_texts,
+            if steer {
+                vec![text.to_string()]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[test]
+fn completion_invalid_queries_never_capture_enter_tab_or_escape() {
+    let excessive = format!("@{}", "x".repeat(MAX_QUERY_SCALARS));
+    let seventeen_terms = format!(
+        "@{}",
+        (0..=MAX_QUERY_TERMS)
+            .map(|index| format!("t{index}"))
+            .collect::<Vec<_>>()
+            .join("\\ ")
+    );
+    for text in [
+        "@foo\\".to_string(),
+        "@foo\\q".to_string(),
+        excessive,
+        seventeen_terms,
+    ] {
+        let mut state = completion_state("@code", &["foo", "code-review"]);
+        // Model stale visible geometry around an now-invalid query: routing
+        // must revalidate rather than trust the old candidate rows.
+        let completion_state = state.completion.as_mut().expect("stale completion state");
+        completion_state.query.raw = text.clone();
+        completion_state.query.range.end.column = text.chars().count();
+        for code in [KeyCode::Enter, KeyCode::Tab] {
+            let effects = press_completion_key(&mut state, &text, code, KeyModifiers::NONE);
+            if code == KeyCode::Enter {
+                assert_normal_enter(&effects, &text, false);
+            } else {
+                assert!(
+                    effects.contains(&Effect::TextareaKey(key_event(code))),
+                    "{text:?}"
+                );
+                assert!(!effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+            }
+        }
+        // Invalid query text must not be treated as a live completion state
+        // by Escape either. Use a fresh state so the preceding Enter/Tab
+        // assertions cannot affect the Escape route.
+        let mut invalid_state = AppState::new();
+        invalid_state.skill_completion_catalog = completion_catalog(&["foo", "code-review"]);
+        let effects = update(
+            &mut invalid_state,
+            TuiEvent::Input(InputEvent::Escape),
+            &completion_textarea(&text),
+        );
+        assert_eq!(effects, vec![Effect::ClearTextarea], "{text:?}");
+        assert!(invalid_state.completion.is_none());
+    }
+}
+
+#[test]
+fn completion_backtab_modified_enter_and_modified_arrows_keep_main_input_behavior() {
+    let text = "@code";
+    for (code, modifiers) in [
+        (KeyCode::BackTab, KeyModifiers::NONE),
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Enter, KeyModifiers::SHIFT),
+        (KeyCode::Enter, KeyModifiers::ALT),
+    ] {
+        let mut state = completion_state(text, &["code-review"]);
+        let key = key_event_with_modifiers(code, modifiers);
+        let effects = press_completion_key(&mut state, text, code, modifiers);
+        assert!(!effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+        assert!(!effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SubmitPrompt { .. })));
+        if code == KeyCode::Enter {
+            assert_eq!(
+                effects,
+                vec![Effect::ExitBrowsing, Effect::TextareaKey(key)]
+            );
+        } else {
+            assert!(effects.contains(&Effect::TextareaKey(key)), "{effects:?}");
+        }
+        assert_eq!(
+            state
+                .completion
+                .as_ref()
+                .and_then(|completion_state| completion_state.selected_name.as_deref()),
+            Some("code-review")
+        );
+    }
+
+    for (code, modifiers) in [
+        (KeyCode::Up, KeyModifiers::SHIFT),
+        (KeyCode::Down, KeyModifiers::CONTROL),
+        (KeyCode::Up, KeyModifiers::ALT),
+    ] {
+        let mut state = completion_state("@", &["alpha", "beta"]);
+        state.completion.as_mut().unwrap().selected_name = Some("alpha".to_string());
+        let key = key_event_with_modifiers(code, modifiers);
+        let effects = press_completion_key(&mut state, "@", code, modifiers);
+        assert!(
+            effects.contains(&Effect::TextareaKey(key))
+                || effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::LoadHistory { .. })),
+            "{code:?}/{modifiers:?}: {effects:?}"
+        );
+        assert_eq!(
+            state
+                .completion
+                .as_ref()
+                .and_then(|completion_state| completion_state.selected_name.as_deref()),
+            Some("alpha"),
+            "modified arrows must not navigate candidates"
+        );
+        assert!(!effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+    }
+}
+
+#[test]
+fn completion_visible_candidate_enter_accepts_while_busy_without_steering() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    state.mode = TuiMode::Streaming;
+    let effects = press_completion_key(&mut state, text, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    assert!(matches!(effects[0], Effect::ReplaceInlineCompletionSpan(_)));
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::SubmitPrompt { .. })));
+    assert!(state.queued_steer_texts.is_empty());
+    assert_eq!(state.mode, TuiMode::Streaming);
+}
+
+#[test]
+fn completion_dismissed_parked_suppressed_and_unusable_states_do_not_capture_enter() {
+    for visibility in [
+        CompletionVisibility::Hidden,
+        CompletionVisibility::Parked,
+        CompletionVisibility::Suppressed,
+        CompletionVisibility::Visible,
+    ] {
+        let text = "@code";
+        let mut state = completion_state(text, &["code-review"]);
+        let completion_state = state.completion.as_mut().expect("completion state");
+        completion_state.visibility = visibility;
+        completion_state.query.dismissed = visibility == CompletionVisibility::Hidden;
+        if visibility == CompletionVisibility::Visible {
+            state.layout.inline_completion = InlineCompletionLayout::default();
+        }
+        let effects = press_completion_key(&mut state, text, KeyCode::Enter, KeyModifiers::NONE);
+        assert_normal_enter(&effects, text, false);
+    }
+}
+
+#[test]
+fn completion_never_outranks_stop_ctrl_c_or_status() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::StopSignal),
+        &completion_textarea(text),
+    );
+    assert_eq!(effects, vec![Effect::Quit]);
+
+    let mut state = completion_state(text, &["code-review"]);
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::CtrlC),
+        &completion_textarea(text),
+    );
+    assert!(effects.is_empty());
+    assert!(matches!(state.mode, TuiMode::DoublePressAbort { .. }));
+
+    let mut state = completion_state(text, &["code-review"]);
+    let effects = update(
+        &mut state,
+        TuiEvent::Input(InputEvent::ShowStatus),
+        &completion_textarea(text),
+    );
+    assert!(effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ShowStatus { run_id: None })));
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
+}
+
+#[test]
+fn completion_never_outranks_history_or_approval_and_clarify_input() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    state.history_index = Some(0);
+    let effects = press_completion_key(&mut state, text, KeyCode::Up, KeyModifiers::NONE);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::LoadHistory {
+            direction: crate::tui_reducer_state::HistoryDirection::Up
+        }
+    )));
+    assert_eq!(
+        state
+            .completion
+            .as_ref()
+            .and_then(|completion_state| completion_state.selected_name.as_deref()),
+        Some("code-review")
+    );
+
+    let mut state = completion_state(text, &["code-review"]);
+    let tool_id = Uuid::new_v4();
+    state.focus = Focus::ToolApproval {
+        tool_id,
+        tool_name: "bash".to_string(),
+    };
+    let effects = press_completion_key(&mut state, text, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(effects.is_empty());
+    assert_eq!(state.prompt_button_focus, Some(PromptButton::Approve));
+
+    let mut state = completion_state(text, &["code-review"]);
+    let clarify_id = Uuid::new_v4();
+    state.mode = TuiMode::ClarifyPending {
+        id: clarify_id,
+        question: "Which?".to_string(),
+        context: None,
+        choices: None,
+    };
+    state.prompt_button_focus = Some(PromptButton::ClarifyOk);
+    let effects = press_completion_key(&mut state, "answer", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::AnswerClarify {
+                id: clarify_id,
+                answer: "answer".to_string(),
+            },
+            Effect::ClearTextarea,
+            Effect::RestoreSlashOverlay,
+        ]
+    );
+}
+
+#[test]
+fn completion_is_suppressed_in_subagent_views_without_changing_enter() {
+    let text = "@code";
+    let mut state = completion_state(text, &["code-review"]);
+    let run_id = tracked_subagent(&mut state);
+    state.switch_to_subagent_view(run_id);
+    let effects = press_completion_key(&mut state, text, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(state.queued_steer_texts.is_empty());
+    assert!(!effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
 }

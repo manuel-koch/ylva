@@ -44,7 +44,7 @@ pub enum TuiEvent {
 
 /// Read-only snapshot of the textarea state that the Presenter needs for
 /// routing decisions without importing ratatui-textarea.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextareaContext {
     /// `true` when the textarea contains only whitespace / is empty.
     pub is_empty: bool,
@@ -59,6 +59,13 @@ pub struct TextareaContext {
     pub cursor_screen_row: usize,
     /// `true` when the cursor is on the last rendered row.
     pub screen_row_is_last: bool,
+    /// Logical Unicode-scalar caret used by inline completion. `None` in
+    /// lightweight callers that do not route completion.
+    pub logical_caret: Option<(usize, usize)>,
+    /// Whether the textarea currently has an active selection.
+    pub selection_active: bool,
+    /// Visible collapsed-paste marker ranges on the caret's logical line.
+    pub marker_ranges: Vec<crate::tui_reducer_state::LogicalDraftRange>,
 }
 
 /// Apply one event to `state`, return the effects the Driver must execute.

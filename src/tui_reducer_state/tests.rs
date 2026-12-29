@@ -19,6 +19,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 mod conversation;
+mod inline_completion;
 mod input_history;
 mod layout;
 mod model_picker;

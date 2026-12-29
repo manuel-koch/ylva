@@ -31,6 +31,7 @@ fn empty_textarea() -> TextareaContext {
         text: String::new(),
         cursor_screen_row: 0,
         screen_row_is_last: true,
+        ..TextareaContext::default()
     }
 }
 

@@ -42,12 +42,30 @@ pub(super) fn textarea_context(textarea: &TextArea<'_>) -> TextareaContext {
     let mut last_row_probe = textarea.clone();
     last_row_probe.move_cursor(ratatui_textarea::CursorMove::Bottom);
     last_row_probe.move_cursor(ratatui_textarea::CursorMove::End);
+    let cursor = textarea.cursor();
     TextareaContext {
         is_empty: textarea.lines() == [""],
         text: textarea.lines().join("\n"),
         cursor_screen_row: textarea.screen_cursor().row,
         screen_row_is_last: textarea.screen_cursor().row == last_row_probe.screen_cursor().row,
+        logical_caret: Some((cursor.0, cursor.1)),
+        selection_active: textarea.selection_range().is_some(),
+        marker_ranges: Vec::new(),
     }
+}
+
+/// Full context for the live event loop. The base context carries logical
+/// coordinates for completion-capable tests; the caller adds marker ranges.
+pub(super) fn completion_textarea_context(
+    state: &AppState,
+    textarea: &TextArea<'_>,
+) -> TextareaContext {
+    let mut context = textarea_context(textarea);
+    let cursor = textarea.cursor();
+    context.logical_caret = Some((cursor.0, cursor.1));
+    context.selection_active = textarea.selection_range().is_some();
+    context.marker_ranges = super::inline_completion::visible_marker_ranges(state, textarea);
+    context
 }
 
 /// A plain `ctrl-p` event is what ParentView forwarding uses in contexts

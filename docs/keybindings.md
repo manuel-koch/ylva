@@ -26,7 +26,7 @@ conversation. The original draft returns after all approvals are resolved.
 
 | Key | Context | Action |
 |---|---|---|
-| `enter` | Input focused, normal mode | Send message; queue steer if busy |
+| `enter` | Root input focused, normal mode, no usable completion | Send message; queue steer if busy |
 | `shift-enter` / `alt-enter` | Input focused | Insert newline |
 | `home` / `fn-left` | Input focused | Move to start of line; if already at column 0, move to end of previous line |
 | `end` / `fn-right` | Input focused | Move to end of line; if already at line end, move to start of next line |
@@ -34,12 +34,12 @@ conversation. The original draft returns after all approvals are resolved.
 | `esc` (×2, same key, ≤ 2 s) | Pending / Streaming, normal root input empty | Interrupt conversation; TUI stays open |
 | `ctrl-c` (×1) | Pending / Streaming, normal root input empty | Show `"Press again to cancel & quit"` hint |
 | `ctrl-c` (×2, same key, ≤ 2 s) | Pending / Streaming, normal root input empty | Interrupt conversation, then quit TUI |
-| `ctrl-c` or `esc` | Pending / Streaming, normal root input non-empty | Clear input field and exit history browsing (no interrupt) |
+| `ctrl-c` or `esc` | Pending / Streaming, normal root input non-empty, no completion owner or higher-priority owner | Clear input field and exit history browsing (no interrupt); active completion handles `esc` first |
 | `ctrl-c` (×1) | Idle, input empty | Show `"Press again to quit"` hint |
 | `ctrl-c` (×2, same key, ≤ 2 s) | Idle, input empty | Quit TUI |
 | `ctrl-c` (×1) | Idle, input non-empty | Show `"Press again to quit"` hint (draft is *not* cleared) |
 | `ctrl-c` (×2, same key, ≤ 2 s) | Idle, input non-empty | Quit TUI, discarding the draft |
-| `esc` | Idle | Clear input field (no quit); also dismisses a pending `ctrl-c` quit confirm |
+| `esc` | Idle, no completion or other higher-priority owner | Clear input field (no quit); also dismisses a pending `ctrl-c` quit confirm |
 | `esc` | Help popup open | Close popup |
 | `ctrl-c` (×1) | Help popup open | Show the quit/cancel hint |
 | `ctrl-c` (×2, same key, ≤ 2 s) | Help popup open | Quit when idle; interrupt and quit while busy |
@@ -81,14 +81,14 @@ conversation. The original draft returns after all approvals are resolved.
 | Left-click row | Agents popup open | Highlight; a second click within 250 ms switches |
 | Mouse wheel | Agents popup open | Scroll popup |
 | Left-click outside popup | Agents popup open | Close popup |
-| `↑` (cursor on first rendered line) | Input focused | Load previous user message; save draft; cursor on the recalled message's first rendered line |
-| `↓` (cursor on last rendered line) | Input focused | Load next user message; restore draft at newest; cursor on the recalled message's last rendered line |
-| Any edit key while browsing | Input focused | Copy browsed entry to draft; exit browsing mode |
+| `↑` (cursor on first rendered line) | Input focused, no completion owner or higher-priority owner | Load previous user message; save draft; cursor on the recalled message's first rendered line |
+| `↓` (cursor on last rendered line) | Input focused, no completion owner or higher-priority owner | Load next user message; restore draft at newest; cursor on the recalled message's last rendered line |
+| Any edit key while browsing | Input focused, no completion owner or higher-priority owner | Copy browsed entry to draft; exit browsing mode |
 | `↑` / `↓` | Help popup open | Scroll help popup up / down one line |
 | `←` / `→` | Help popup open | Scroll help popup left / right by 4 columns |
 | `page-up` / `fn-up` | Any | Scroll chat up; when help popup is open, scroll popup up |
 | `page-down` / `fn-down` | Any | Scroll chat down; when help popup is open, scroll popup down |
-| Mouse wheel | Any | Scroll input when over the input field, otherwise chat; when help popup is open, scroll popup (no focus needed) |
+| Mouse wheel | Over input/chat; outside completion popup and higher-priority modal owners | Scroll input when over the input field, otherwise chat; when help popup is open, scroll popup (no focus needed) |
 | Left-click on conversation scrollbar | Root or subagent conversation | Jump to the clicked position; top/bottom arrows jump to start/end; reaching the end re-enables auto-scroll |
 | Left-click | Input focused | Move the cursor to the visible clicked character (input scrolling, word-wrapping, tabs, and Unicode display widths honored) |
 | Left-drag | Input focused | Select text; click (no drag) just places the cursor |
@@ -102,6 +102,26 @@ conversation. The original draft returns after all approvals are resolved.
 | `ctrl-p` | Any other view | Forwarded to the input field (cursor up) |
 | `esc` (input non-empty) | Subagent drill-in view | Clear the input field (same as elsewhere; does not navigate back) |
 | `enter` | Subagent drill-in view | No-op; the subagent conversation doesn't accept input and Enter no longer steers the root agent from here (footer omits `enter send`) |
+
+## Inline completion
+
+Completion is available only for a freshly typed eligible `@` in the root draft, including while
+busy. The input remains active; approval, clarify, pickers and other modal owners take precedence.
+See [inline completion](./features.md#inline-completion) for trigger and matching rules and the
+candidate sources.
+
+| Key | Context | Action |
+|---|---|---|
+| `↑` / `↓` | Usable completion candidates shown | Move the highlight without wrapping |
+| `tab` / unmodified `enter` | Highlighted candidate visible and usable | Replace the query with the candidate's insertion text; do not submit or steer |
+| `esc` | Completion active, including when too small to display | Dismiss without changing the draft or caret; takes precedence over normal idle/busy Escape handling |
+| Left-click / double-click | Visible candidate row | Select / accept the clicked candidate |
+| Left-drag | Visible completion description | Select visible description text; release copies a non-empty selection to the clipboard |
+| Mouse wheel | Over completion popup | Scroll candidates; keep the highlighted candidate visible |
+
+An empty, dismissed, parked or unusable popup does not capture Enter. `shift-enter` and `alt-enter`
+insert a newline, and `shift-tab` does not accept a candidate. Paste, history and subagent views do
+not start completion.
 
 ## Status popup
 

@@ -32,9 +32,9 @@ use crate::theme::{
 use crate::tui_reducer_state::{
     matching_model_indices, model_picker_row_entries, model_picker_row_is_details,
     model_picker_row_layout, slash_overlay_text_rows, visible_model_choices, BannerDragSelection,
-    ParameterField, ParameterGlyphHit, PickerRow, PickerRowLayout, PromptButton, SessionAction,
-    SlashOverlay, SlashOverlayLayout, ENGINE_SAVE_BUTTON_COUNT, GREATER_VALUE_GLYPH,
-    SMALLER_VALUE_GLYPH,
+    InlineCompletionLayout, ParameterField, ParameterGlyphHit, PickerRow, PickerRowLayout,
+    PromptButton, SessionAction, SlashOverlay, SlashOverlayLayout, ENGINE_SAVE_BUTTON_COUNT,
+    GREATER_VALUE_GLYPH, SMALLER_VALUE_GLYPH,
 };
 
 use super::chat::{apply_selection_highlight_to_line, render_chat_scrollbar};
@@ -80,6 +80,9 @@ fn model_name_emphasized_line<'a>(
 const MODEL_PICKER_DETAIL_INDENT: &str = "      ";
 /// Indent of a `/models` group header, one column left of the selection marker.
 const MODEL_PICKER_HEADER_INDENT: &str = " ";
+/// Indent of the inline-completion candidate-group heading, matching the
+/// `/models` group header so both lists read the same.
+const COMPLETION_SECTION_HEADING_INDENT: &str = MODEL_PICKER_HEADER_INDENT;
 /// Panel columns a single-line `/models` label cannot use: both border
 /// columns, the scrollbar column and the two-column selection marker.
 const MODEL_PICKER_CHROME_WIDTH: usize = 5;
@@ -109,6 +112,288 @@ fn draw_resize_guidance(frame: &mut Frame, input_area: Rect) {
             .block(Block::default().borders(Borders::ALL)),
         area,
     );
+}
+
+const COMPLETION_ROW_MARKER_WIDTH: usize = 2;
+const COMPLETION_DETAIL_MAX_LINES: usize = 3;
+/// Frame title of the inline-completion popup. It stays generic because one
+/// popup lists candidates of every source; a source names itself in its
+/// section heading instead.
+const COMPLETION_POPUP_TITLE: &str = " Completion ";
+/// Non-selectable heading above the skill-reference candidates.
+const SKILL_COMPLETION_SECTION_HEADING: &str = "Skills";
+
+/// One candidate's complete, non-elidable identity.
+struct InlineCompletionRow<'a> {
+    marker: &'static str,
+    name: &'a str,
+}
+
+impl<'a> InlineCompletionRow<'a> {
+    fn new(
+        candidate: &'a crate::tui_reducer_state::CompletionCandidate,
+        selected: bool,
+        width: usize,
+    ) -> Option<Self> {
+        let identity_width = COMPLETION_ROW_MARKER_WIDTH.saturating_add(
+            crate::terminal_text::terminal_display_width(&candidate.name),
+        );
+        if identity_width > width {
+            return None;
+        }
+        Some(Self {
+            marker: if selected { "▸ " } else { "  " },
+            name: &candidate.name,
+        })
+    }
+
+    fn line(&self, selected: bool) -> Line<'static> {
+        let foreground = if selected {
+            Style::default()
+                .fg(content_color())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(list_text_color())
+        };
+        Line::from(vec![
+            Span::styled(self.marker, foreground),
+            Span::styled(self.name.to_string(), foreground),
+        ])
+    }
+}
+
+/// Replace an unusable completion panel with guidance, never a misleading row.
+fn draw_inline_completion_resize_guidance(frame: &mut Frame, input_area: Rect) {
+    let height = input_area.y.min(3);
+    if height == 0 || input_area.width < 4 {
+        return;
+    }
+    let area = Rect::new(
+        input_area.x,
+        input_area.y - height,
+        input_area.width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new("Widen the terminal for complete names; Esc dismisses.")
+            .wrap(ratatui::widgets::Wrap { trim: true })
+            .style(Style::default().fg(warning_color()))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(popup_border_color())),
+            ),
+        area,
+    );
+}
+
+/// Draw inline completion candidates without taking modal focus from the draft.
+/// Geometry is reset every frame; hidden, tiny or truncated rows expose no hitboxes.
+pub(super) fn draw_inline_completion(
+    frame: &mut Frame,
+    input_area: Rect,
+    completion: &mut crate::tui_render_state::InlineCompletionRenderState,
+) {
+    completion.layout = InlineCompletionLayout::default();
+    if completion.candidates.is_empty() {
+        return;
+    }
+    let selected_index = completion.selected_name.as_deref().and_then(|selected| {
+        completion
+            .candidates
+            .iter()
+            .position(|candidate| candidate.name == selected)
+    });
+    let detail = selected_index
+        .map(|index| {
+            crate::terminal_text::completion_hint(&completion.candidates[index].hint, usize::MAX)
+        })
+        .filter(|text| !text.is_empty());
+    // Reserve room for the heading, candidates, and at most three detail rows.
+    let detail_budget = if detail.is_some() {
+        COMPLETION_DETAIL_MAX_LINES
+    } else {
+        0
+    };
+    let Some(panel) = super::floating_panel_rect(
+        input_area,
+        completion
+            .candidates
+            .len()
+            .saturating_add(1 + detail_budget + usize::from(detail_budget > 0)),
+    ) else {
+        draw_inline_completion_resize_guidance(frame, input_area);
+        return;
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(popup_border_color()))
+        .title(COMPLETION_POPUP_TITLE);
+    let inner = block.inner(panel);
+    if inner.width < COMPLETION_ROW_MARKER_WIDTH as u16 + 1 || inner.height == 0 {
+        draw_inline_completion_resize_guidance(frame, input_area);
+        return;
+    }
+
+    let heading_rows = usize::from(inner.height >= 2);
+    let minimum_candidate_rows = completion.candidates.len().min(2);
+    let detail_rows = detail_budget
+        .min((inner.height as usize).saturating_sub(heading_rows + minimum_candidate_rows + 1));
+    let separator_rows = usize::from(detail_rows > 0);
+    let visible_rows = inner.height as usize - heading_rows - separator_rows - detail_rows;
+    let candidate_origin_y = inner.y + heading_rows as u16;
+    let mut first_visible = completion.first_visible_row;
+    if let Some(selected_index) = selected_index {
+        if selected_index < first_visible {
+            first_visible = selected_index;
+        } else if selected_index >= first_visible + visible_rows {
+            first_visible = selected_index + 1 - visible_rows;
+        }
+    }
+    first_visible = first_visible.min(completion.candidates.len().saturating_sub(visible_rows));
+    completion.first_visible_row = first_visible;
+
+    let overflows = completion.candidates.len() > visible_rows;
+    let content_width = inner.width.saturating_sub(u16::from(overflows)) as usize;
+    let content_area = Rect::new(
+        inner.x,
+        inner.y,
+        content_width as u16,
+        (heading_rows + visible_rows) as u16,
+    );
+    let heading_style = Style::default()
+        .fg(popup_heading_color())
+        .add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::from(vec![
+        Span::styled(COMPLETION_SECTION_HEADING_INDENT, heading_style),
+        Span::styled(
+            truncate_with_ellipsis(
+                SKILL_COMPLETION_SECTION_HEADING,
+                content_width.saturating_sub(crate::terminal_text::terminal_display_width(
+                    COMPLETION_SECTION_HEADING_INDENT,
+                )),
+            ),
+            heading_style,
+        ),
+    ])];
+    if heading_rows == 0 {
+        lines.clear();
+    }
+    let mut hitboxes = Vec::new();
+    let mut has_unusable_row = false;
+    for (visible_index, (index, candidate)) in completion
+        .candidates
+        .iter()
+        .enumerate()
+        .skip(first_visible)
+        .take(visible_rows)
+        .enumerate()
+    {
+        let selected = selected_index == Some(index);
+        let Some(row) = InlineCompletionRow::new(candidate, selected, content_width) else {
+            has_unusable_row = true;
+            lines.push(Line::styled(
+                "✗ Widen for the complete name",
+                Style::default().fg(warning_color()),
+            ));
+            continue;
+        };
+        lines.push(row.line(selected));
+        hitboxes.push((
+            Rect::new(
+                content_area.x,
+                candidate_origin_y + visible_index as u16,
+                content_area.width,
+                1,
+            ),
+            candidate.name.clone(),
+        ));
+    }
+    if hitboxes.is_empty() {
+        draw_inline_completion_resize_guidance(frame, input_area);
+        return;
+    }
+
+    frame.render_widget(Clear, panel);
+    frame.render_widget(block, panel);
+    frame.render_widget(Paragraph::new(lines), content_area);
+    let mut detail_area = Rect::default();
+    let mut rendered_detail_rows = Vec::new();
+    if let Some(detail) = detail.filter(|_| detail_rows > 0) {
+        let separator_area = Rect::new(
+            inner.x,
+            candidate_origin_y + visible_rows as u16,
+            inner.width,
+            1,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "─".repeat(inner.width.saturating_sub(1) as usize),
+                Style::default().fg(muted_text_color()),
+            )),
+            separator_area,
+        );
+        detail_area = Rect::new(
+            inner.x,
+            separator_area.bottom(),
+            inner.width,
+            detail_rows as u16,
+        );
+        // Wrap normally, but fill the final visible row with the remaining text
+        // before adding an ellipsis, rather than dropping the next whole word.
+        let wrapped = textwrap::wrap(&detail, detail_area.width as usize);
+        for (index, line) in wrapped.iter().take(detail_rows).enumerate() {
+            let text = if index + 1 == detail_rows && wrapped.len() > detail_rows {
+                let remaining = wrapped[index..]
+                    .iter()
+                    .map(|part| part.as_ref())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                crate::terminal_text::truncate_with_ellipsis(&remaining, detail_area.width as usize)
+            } else {
+                line.to_string()
+            };
+            rendered_detail_rows.push(text);
+        }
+        let mut detail_lines = rendered_detail_rows
+            .iter()
+            .map(|text| Line::styled(text.clone(), Style::default().fg(muted_text_color())))
+            .collect::<Vec<_>>();
+        if let Some(selection) = completion.drag_selection {
+            apply_overlay_drag_highlight(&mut detail_lines, detail_area, selection);
+        }
+        frame.render_widget(Paragraph::new(detail_lines), detail_area);
+    }
+    if overflows {
+        render_chat_scrollbar(
+            frame,
+            Rect::new(
+                inner.x + content_area.width,
+                candidate_origin_y,
+                inner.width - content_area.width,
+                visible_rows as u16,
+            ),
+            first_visible,
+            completion.candidates.len() - visible_rows,
+            completion.candidates.len(),
+            visible_rows,
+            chat_scrollbar_color(),
+        );
+    }
+    completion.layout = InlineCompletionLayout {
+        panel_area: panel,
+        content_area,
+        row_hitboxes: hitboxes,
+        detail_area,
+        detail_rows: rendered_detail_rows,
+        first_visible_row: first_visible,
+        visible_rows: if has_unusable_row {
+            visible_rows
+        } else {
+            completion.candidates.len().min(visible_rows)
+        },
+    };
 }
 
 /// Draw the slash-command overlay as a floating panel whose bottom edge sits
