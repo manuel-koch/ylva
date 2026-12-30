@@ -34,6 +34,11 @@ docs/diagrams/%.svg: docs/diagrams/%.mmd
 .PHONY: render-all-diagrams
 render-all-diagrams: $(patsubst %.mmd,%.svg,$(wildcard docs/diagrams/*.mmd))
 
+# Build the local-only Linux image for the host architecture.
+.PHONY: build-docker
+build-docker:
+	docker build --progress plain --tag ylva:local .
+
 # Run cargo check/clippy and report all warnings
 .PHONY: lint
 lint:
