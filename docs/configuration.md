@@ -227,6 +227,15 @@ Profiles without explicit `[engines.*]` or `[provider_connections.*]` tables use
 it for provider discovery. Already exported process variables take precedence
 over values from either profile environment file.
 
+The home and workspace profile environments are merged in memory at startup;
+neither file is exported into Ylva's own process environment, and tool child
+processes never receive single-file-profile values this way. When running in
+the [local container runtime](./docker.md), the mounted profile `.env` behaves
+identically: values reach Ylva through the profile merge only, so processes in
+the container — including any child processes Ylva spawns (for example `bash`
+tool executions) — see secrets only through Ylva's in-memory configuration,
+not through exported variables.
+
 - `--profile <name>` selects the profile directory explicitly; without it,
   the implicit `default` profile is used (see below for how a missing file
   is handled differently in each case).

@@ -851,7 +851,12 @@ The CLI has no slash commands, so there the text always goes to the model.
 
 Provider environments are loaded from the selected profile's optional
 `.env` file (`~/.ylva/profiles/<profile>/.env`) and from the process
-environment. An already-exported process variable takes precedence. TOML
+environment. An already-exported process variable takes precedence. In the
+[container runtime](./docker.md) the mounted profile `.env` supplies exactly
+this file-based source; do not duplicate its values via Docker `--env-file` or
+`-e`, since exported variables would take precedence over the mounted profile
+and any child process Ylva spawns in the container (for example `bash` tool
+executions) would inherit those exported secrets unchanged. TOML
 string values may reference the merged environment as `${ENV_VAR}`; a
 missing reference is a startup error. Named
 `[provider_connections.<name>]` tables are constructed independently, even

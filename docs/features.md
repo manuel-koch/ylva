@@ -4,6 +4,11 @@
 
 - Rust-based terminal AI agent, runnable as a CLI or TUI
 - Implements agent-harness functionality
+- Verified on macOS (arm64) and Linux (x86_64, aarch64, glibc); a local-only
+  Docker image (`make build-docker` → `ylva:local`) runs the Linux build on
+  any host with Docker, supporting headless `--prompt`, interactive TUI
+  (`docker run -it`), and state persistence across container recreation via a
+  per-workspace named volume — see the [Docker runtime guide](./docker.md)
 - Unknown configuration keys are reported once at startup with file, key path
   and a *did you mean* suggestion: as a notice in the TUI conversation, on
   stderr in CLI mode, and in the log. `--strict-config` makes them fatal.
@@ -99,6 +104,10 @@ Use `ylva --version` to print build provenance (`Version`, `Commit`,
 under the operating-system home directory print with a leading `~`; other paths
 print in full. An unresolved home or undiscovered workspace prints
 `not resolved` or `not discovered`.
+
+Locally built [Docker images](./docker.md) exclude `.git` from the build
+context, so `build.rs` cannot run Git there and those binaries always report
+`Commit:  unknown`.
 
 ## New-release hint
 
@@ -447,6 +456,18 @@ The TUI window title is `<session title> - Ylva Agent Harness` once the
 generated session title has been persisted. Untitled or newly cleared sessions
 use `Ylva Agent Harness` until generation completes. The previous terminal
 title is restored when the TUI exits.
+
+### Clipboard ownership on Linux
+
+On Linux, the X11/Wayland clipboard serves paste requests from the process
+that copied the text: Ylva keeps one clipboard owner alive for the whole TUI
+run, so copies stay pasteable while Ylva is running. After Ylva exits, the
+data vanishes unless a clipboard manager on the desktop captures it first —
+copying inside a container behaves the same and is lost with the container;
+for TUI-in-container runs hold `Shift` while selecting (and
+`Shift` + right-click for the context menu) to copy via the **host** terminal
+instead, see the [Docker runtime guide](./docker.md#run-interactively-tui).
+macOS and Windows retrievals do not depend on the owner.
 
 ## Model Provider
 

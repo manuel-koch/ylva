@@ -14,7 +14,23 @@ brew install rust cargo-llvm-cov llvm cargo-audit
 - `llvm` provides the matching `llvm-cov` and `llvm-profdata` tools
 - `cargo-audit` is needed for `make audit`
 
-No `rustup` installation is required for this setup. Add these lines to your
+## Linux developer setup
+
+For local development and verification on glibc Linux (x86_64 or aarch64), use
+`rustup` for the Rust toolchain plus `rustup component add llvm-tools-preview`
+as the `llvm-tools-preview` source, and install `cargo-llvm-cov` and
+`cargo-audit` through `cargo install`. The confirmed native packages for a
+clean build and full unprivileged test run are `ca-certificates`, `gcc`,
+`libc6-dev`, and `git` (Debian/Ubuntu names). Run the test suite unprivileged:
+root bypasses the mode-`000` skills fixtures (see
+[known test issues](./known-test-issues.md#root-can-bypass-linux-permission-fixtures)).
+
+CI verifies all three supported runners identically (see
+[Continuous integration](#continuous-integration-and-releases)). The same
+toolbox serves the macOS `verify-macos-arm64` job and the Linux
+`verify` jobs (`format-check`, `lint`, `test-coverage`, conditional `audit`).
+
+No `rustup` installation is required for the macOS setup. Add these lines to your
 shell startup file (for example, `~/.zshrc`) so coverage can find Homebrew's
 LLVM tools when running `make test-coverage`:
 

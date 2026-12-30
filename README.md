@@ -9,8 +9,11 @@ that coordinates model tool calls and schedules subagent runs.
 > Ylva is a personal, experimental project maintained on a best-effort basis,
 > with no response-time guarantee. Do not depend on it for critical work.
 
-- **Platform:** macOS only. Linux is unverified; Windows is unsupported.
-- **Installation:** from source only (see below).
+- **Platform:** verified on macOS (arm64) and Linux (x86_64, aarch64, glibc);
+  Windows is unsupported. For running Linux Ylva directly on macOS, see the
+  [Docker runtime guide](docs/docker.md).
+- **Installation:** from source only — pinned GitHub release tag or a local
+  checkout (see below).
 - **Providers:** integrations are best-effort. No provider is primary and no
   model quality or compatibility is guaranteed; see
   [provider notes](docs/provider-notes.md#integration-and-model-quality).
@@ -26,9 +29,24 @@ that coordinates model tool calls and schedules subagent runs.
 ## Getting started
 
 Install a current stable [Rust toolchain](https://rustup.rs/) (including Cargo)
-and native build tools for your platform. From a checkout of this repository:
+and native build tools for your platform:
+
+- **macOS:** Xcode command-line tools (`xcode-select --install`).
+- **Linux (glibc, x86_64/aarch64):** `gcc`, `libc6-dev`, `git`, and the
+  `ca-certificates` package (Debian/Ubuntu names).
+
+Install the latest tagged release from GitHub without cloning first:
 
 ```shell
+cargo install --git https://github.com/manuel-koch/ylva --tag <release-tag> --locked
+```
+
+To install from a previously cloned repository (always do this when working on
+Ylva itself, so local changes are picked up):
+
+```shell
+git clone https://github.com/manuel-koch/ylva
+cd ylva
 cargo install --path . --locked
 ```
 
@@ -39,6 +57,9 @@ Inspect the available commands, then launch Ylva in a terminal to open the TUI:
 ylva --help
 ylva
 ```
+
+To run Linux Ylva in a local container on macOS without a Linux machine, follow
+the [Docker runtime guide](docs/docker.md).
 
 A model provider must be configured before a conversation can start; without
 one, Ylva exits with setup guidance (exit code 2). Configure EdenAI,

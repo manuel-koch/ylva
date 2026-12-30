@@ -95,6 +95,8 @@ let cwd = std::env::current_dir().expect("cwd");
 
 ## Hidden temporary-directory ancestors affect path approval
 
+### Issue
+
 `dot_path` checks every component of the resolved absolute path, including
 ancestors above the launch directory. The default `tempfile::tempdir()` prefix
 is `.tmp`, so otherwise ordinary files below that directory match the rule.
@@ -105,6 +107,8 @@ files should create explicit dot-prefixed components rather than accidentally
 matching a hidden fixture ancestor.
 
 ## Paused Tokio sleep rounds fractional deadlines
+
+### Issue
 
 Tokio's millisecond timer granularity also applies with a paused clock. A
 sampled throttle jitter strictly below its maximum can produce an observed
