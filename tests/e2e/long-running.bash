@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/zsh
 # Copyright © 2026 Manuel Koch
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,5 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+source "${(%):-%x:h}/lib.zsh"
+e2e_init
+
+# Count of "hello world" lines, tuned through the argument below.
 COUNT=${1:-320}
 for i in $(seq 1 "$COUNT"); do date +%s; echo "hello world"; sleep 1; done

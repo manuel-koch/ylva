@@ -13,55 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-YLVA=${CARGO_TARGET_DIR:-./target}/debug/ylva
-ROOT_DIR=$(git rev-parse --show-toplevel)
-LOG_DIR=${ROOT_DIR}/tmp
-LOG_FORMAT=text
-PREFIX=$(basename $0 .zsh)
+source_script_path="${(%):-%x}"
+source "${source_script_path:h}/lib.zsh"
+e2e_init || exit 1
 
-cd ${ROOT_DIR}
-[[ -d "${LOG_DIR}" ]] || mkdir -p "${LOG_DIR}"
-[[ -f "${LOG_DIR}/.gitignore" ]] || echo "**" > "${LOG_DIR}/.gitignore"
-make build-debug
-
-function ylva() {
-    PREFIX_TIMESTAMPED="${LOG_DIR}/${PREFIX}_$(date +%Y%m%d%H%M%S)"
-    LOG_PATH="${PREFIX_TIMESTAMPED}.log"
-    OUT_PATH="${PREFIX_TIMESTAMPED}.txt"
-    export YLVA_REQUEST_DUMP_PATH=${PREFIX_TIMESTAMPED}.json
-    export YLVA_TOKEN_USAGE_DUMP_PATH=${LOG_DIR}/token_stats.jsonl
-    export YLVA_RUN_REPORT_PATH=${PREFIX_TIMESTAMPED}_report.json
-    ${YLVA} --no-tui --color=yes \
-            --log-file ${LOG_PATH} \
-            --log-level DEBUG --log-format ${LOG_FORMAT} \
-            --strict-config \
-            --auto-approve-spawn \
-            --auto-approve-steer-subagent \
-            --auto-approve-message-parent \
-            | tee ${OUT_PATH}
-}
-
-# Variant without the sending flags, for the "flag withheld" scenario.
-function ylva_without_sending_flags() {
-    PREFIX_TIMESTAMPED="${LOG_DIR}/${PREFIX}_$(date +%Y%m%d%H%M%S)"
-    LOG_PATH="${PREFIX_TIMESTAMPED}.log"
-    OUT_PATH="${PREFIX_TIMESTAMPED}.txt"
-    export YLVA_REQUEST_DUMP_PATH=${PREFIX_TIMESTAMPED}.json
-    export YLVA_TOKEN_USAGE_DUMP_PATH=${LOG_DIR}/token_stats.jsonl
-    export YLVA_RUN_REPORT_PATH=${PREFIX_TIMESTAMPED}_report.json
-    ${YLVA} --no-tui --color=yes \
-            --log-file ${PREFIX_TIMESTAMPED}.log \
-            --log-level DEBUG --log-format ${LOG_FORMAT} \
-            --strict-config \
-            --auto-approve-spawn \
-            | tee ${PREFIX_TIMESTAMPED}.txt
-}
-
-function seperator() {
-    echo
-    echo "----------------------------------------------------------"
-    echo
-}
+YLVA_FLAGS="--auto-approve-spawn --auto-approve-steer-subagent --auto-approve-message-parent"
 
 # expect: get_subagent_status reports state, turn and tool-call counts and runtime
 #         while the subagent works
@@ -76,7 +32,7 @@ After that, read docs/persistence.md, call get_subagent_status once more and tel
 me how the counts changed.
 __EOT__
 
-seperator
+separator
 
 # expect: steer_subagent returns delivered; the subagent narrows its scope;
 #         the bubble shows the message
@@ -92,7 +48,7 @@ Then steer the subagent with steer_subagent to summarize only
 and report its final result.
 __EOT__
 
-seperator
+separator
 
 # expect: the subagent uses message_parent one-way ('sent') and keeps working;
 #         the parent sees a labelled notice
@@ -102,7 +58,7 @@ to send one intermediate finding to you with message_parent (no reply needed)
 and then finish. Summarize both messages for me.
 __EOT__
 
-seperator
+separator
 
 # expect: the subagent waits for a reply, the parent answers via steer_subagent
 #         (reply_delivered), the subagent continues"
@@ -112,7 +68,7 @@ Spawn a subagent to pick a greeting. Instruct it to ask you with message_parent
 answer you give. Answer "hi" when it asks.
 __EOT__
 
-seperator
+separator
 
 # expect: message_parent returns no_reply after the short wait; the subagent
 #         finishes as blocked
@@ -123,7 +79,7 @@ blocked if there is no answer. Do NOT answer its question; just report what the
 subagent returns.
 __EOT__
 
-seperator
+separator
 
 # expect: the oversized message is rejected naming max_agent_message_bytes
 #         and the subagent recovers
@@ -133,7 +89,7 @@ characters with message_parent, and when that is refused, send a short summary
 instead and finish.
 __EOT__
 
-seperator
+separator
 
 # expect: steer_subagent should trigger abort for current work of the subagent
 ylva << '__EOT__'
@@ -148,11 +104,15 @@ have now." Then call get_subagent_status once more. Tell me exactly what each
 call returned and whether the subagent was still running when you steered it.
 __EOT__
 
-seperator
+separator
 
 # expect: steer_subagent is not offered / denied; the run names
 #         --auto-approve-steer-subagent
-ylva_without_sending_flags << '__EOT__'
+YLVA_FLAGS="--auto-approve-spawn"
+
+ylva << '__EOT__'
 Spawn a subagent to count the markdown files in the docs directory, then try to
 steer it with steer_subagent to stop. Tell me exactly what happened.
 __EOT__
+
+YLVA_FLAGS="--auto-approve-spawn --auto-approve-steer-subagent --auto-approve-message-parent"
