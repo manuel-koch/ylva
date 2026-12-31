@@ -92,6 +92,40 @@ Startup order inside the container:
 3. Sessions, locks, archive files, and `trusted-workspaces.toml` are created
    inside the state volume and outlive the container.
 
+### Profiles stay read-only
+
+Both profile files are mounted `:ro`, so every command that rewrites
+`config.toml` or `.env` fails inside the container — for example
+`ylva connect <provider>`, `ylva profile edit <name>`, `ylva profile create`,
+and saving model favorites from the TUI, which persists `favorite_models`
+membership into the loaded profile file. Run those on the host instead; a
+host-side change is picked up on the next container start, because Ylva reads
+the profile once at startup.
+
+### Host file permissions and UID mapping
+
+Ylva runs as the unprivileged `ylva` user that the image creates with
+`useradd --system`; in the current image that is uid/gid `999` (`docker run
+--rm --entrypoint id ylva:local` shows it). Mounted files are read as that uid:
+
+- On Docker Desktop (macOS) bind mounts appear owned by the container user, so
+  host ownership does not block reads — a host `0600` profile file is readable
+  inside the container.
+- On a Docker host that preserves host UIDs (Docker Engine on Linux) the host
+  ownership is what counts: the two mounted profile files must be readable by
+  uid `999`. Either make them world-readable (`0644` for `config.toml`) or give
+  the file to that uid (`sudo chown 999 .env`), which keeps a secret `.env`
+  from becoming world-readable. Directories on the path to the mount must be
+  traversable by the same uid.
+- Do not "fix" ownership with `--user`: the state volume at
+  `/home/ylva/.ylva` is owned by `999:999`, so overriding the user makes it
+  unwritable and session, trust, and archive writes fail with
+  `Permission denied`.
+- Writes into `/workspace` (file tools, `bash` tool output) need the same
+  access as the container uid. On a Linux host either match that ownership on
+  a copy of the project or accept that the container cannot modify the
+  checkout.
+
 ### Persistence across recreation
 
 Everything Ylva writes below `/home/ylva/.ylva` lands in the named volume:
