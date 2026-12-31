@@ -439,7 +439,7 @@ async fn finish_awaits_a_started_write_and_surfaces_its_outcome() {
 #[tokio::test]
 async fn next_completion_stays_pending_while_idle() {
     let mut fixture = fixture(vec![], false);
-    let mut next = Box::pin(fixture.owner.next_completion());
+    let mut next = std::pin::pin!(fixture.owner.next_completion());
     assert!(futures::poll!(next.as_mut()).is_pending());
 }
 

@@ -13,55 +13,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-YLVA=${CARGO_TARGET_DIR:-./target}/debug/ylva
-ROOT_DIR=$(git rev-parse --show-toplevel)
-LOG_DIR=${ROOT_DIR}/tmp
-LOG_FORMAT=text
-PREFIX=$(basename $0 .zsh)
+source_script_path="${(%):-%x}"
+source "${source_script_path:h}/lib.zsh"
+e2e_init || exit 1
 
-cd ${ROOT_DIR}
-[[ -d "${LOG_DIR}" ]] || mkdir -p "${LOG_DIR}"
-[[ -f "${LOG_DIR}/.gitignore" ]] || echo "**" > "${LOG_DIR}/.gitignore"
-make build-debug
-
-function ylva() {
-    cat << '__POEM__' > "${LOG_DIR}/poem.md"
+# Fresh fixture for every run: reset the poem the prompts below edit.
+cat << '__POEM__' > "${LOG_DIR}/poem.md"
 A little lamp, so small and bright,
 Dispelling shadows of the night.
 A gentle glow, a steady beam,
 Living out a lamp's soft dream.
 __POEM__
-    PREFIX_TIMESTAMPED="${LOG_DIR}/${PREFIX}_$(date +%Y%m%d%H%M%S)"
-    LOG_PATH="${PREFIX_TIMESTAMPED}.log"
-    OUT_PATH="${PREFIX_TIMESTAMPED}.txt"
-    export YLVA_REQUEST_DUMP_PATH=${PREFIX_TIMESTAMPED}.json
-    export YLVA_TOKEN_USAGE_DUMP_PATH=${LOG_DIR}/token_stats.jsonl
-    export YLVA_RUN_REPORT_PATH=${PREFIX_TIMESTAMPED}_report.json
-    ${YLVA} --no-tui --color=yes \
-            --log-file ${LOG_PATH} \
-            --log-level DEBUG --log-format ${LOG_FORMAT} \
-            --strict-config \
-            --auto-approve-edit \
-            | tee ${OUT_PATH}
-}
 
-function seperator() {
-    echo
-    echo "----------------------------------------------------------"
-    echo
-}
+YLVA_FLAGS="--auto-approve-edit"
 
 ylva << '__EOT__'
 Replace all occurance of "lamp" in `logs/poem.md` by "frog" using the `edit` tool!
 __EOT__
 
-seperator
+separator
 
 ylva << '__EOT__'
 Replace first occurance of "lamp" in `logs/poem.md` by "frog" using the `edit` tool!
 __EOT__
 
-seperator
+separator
 
 ylva << '__EOT__'
 Replace line 2+3 in `logs/poem.md` by one line "hello world" using the `edit` tool!

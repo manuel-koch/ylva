@@ -111,6 +111,15 @@ workspace-local `YLVA_HOME` (for example `$(PWD)` from `.ylva/.envrc`) keeps
 chats under `<workspace>/.ylva/chats/`, which the workspace `.gitignore` ignores.
 See [configuration](configuration.md).
 
+The [container runtime](docker.md) mounts one Docker named volume at
+`/home/ylva/.ylva` per host workspace. Because chats, `trusted-workspaces.toml`
+and lock/archive files all live under that directory, the volume preserves
+every dynamically created path across container recreation — including
+`chats/<project_key>/<session_id>.jsonl` sessions created at runtime that
+nobody had to pre-create. Volumes are not shared between host workspaces: the
+container `project_key` and workspace-trust keys both derive from the single
+canonical launch path `/workspace`.
+
 ### `project_key` derivation
 
 `project_key` is the SHA-256 hex digest of the launch directory after Ylva

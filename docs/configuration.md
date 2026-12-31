@@ -227,6 +227,15 @@ Profiles without explicit `[engines.*]` or `[provider_connections.*]` tables use
 it for provider discovery. Already exported process variables take precedence
 over values from either profile environment file.
 
+The home and workspace profile environments are merged in memory at startup;
+neither file is exported into Ylva's own process environment, and tool child
+processes never receive single-file-profile values this way. When running in
+the [local container runtime](./docker.md), the mounted profile `.env` behaves
+identically: values reach Ylva through the profile merge only, so processes in
+the container — including any child processes Ylva spawns (for example `bash`
+tool executions) — see secrets only through Ylva's in-memory configuration,
+not through exported variables.
+
 - `--profile <name>` selects the profile directory explicitly; without it,
   the implicit `default` profile is used (see below for how a missing file
   is handled differently in each case).
@@ -1021,13 +1030,15 @@ separate named engines when the root and a subagent must remain independent.
 ### TUI configuration
 
 The optional `[tui]` table controls how tool and inter-agent message bubbles are
-expanded in the TUI. By default they arrive collapsed and clicking toggles them.
+expanded in the TUI. By default they arrive collapsed and clicking toggles them,
+and mouse-selection copies route through the `clipboard` channel (below).
 
 ```toml
 [tui]
 auto_expand_tool = ["read", "write", "edit"]
 auto_expand_approval = true
 auto_expand_inter_agent_messages = false
+clipboard = "auto"
 ```
 
 | Key | Type | Meaning |
@@ -1035,6 +1046,7 @@ auto_expand_inter_agent_messages = false
 | `auto_expand_tool` | array of strings | Exact, case-sensitive tool names whose bubbles are expanded when they arrive, in the root and in subagent conversations. Default: empty. A name matching no registered tool is a configuration warning (an error with `--strict-config`). `clarify` needs no entry: its question bubble arrives expanded. |
 | `auto_expand_approval` | boolean | Expand the bubble awaiting user approval while the approval is pending, and collapse it again once the approval resolves (approved, denied, killed or failed). A bubble expanded by `auto_expand_tool` or by hand stays expanded; toggling a bubble by hand during approval keeps the manual state. Default: `false`. |
 | `auto_expand_inter_agent_messages` | boolean | Show the Markdown body of messages to and from subagents when their bubbles arrive, and of sent messages on replay. Default: `false` (collapsed). Sending bubbles can also expand through `auto_expand_tool` or temporarily through `auto_expand_approval`. |
+| `clipboard` | `native` \| `osc52` \| `auto` | Channel every mouse-selection copy uses. `native` writes the system clipboard (X11/Wayland on Linux; text is container-scoped in Docker runs). `osc52` emits the base64 OSC 52 escape so the **host** terminal receives the copy — no display needed, but reaching the host clipboard relies on the terminal supporting OSC 52; support varies per terminal and may have been disabled by the user. Ylva caps the payload at 100 000 bytes. `auto` (default) tries `native` and falls back to `osc52` when native cannot take the text; the channel that first succeeded is remembered. A failed copy always shows a `✗ Copy failed …` toast. Any other value, or a wrong type, fails at load. |
 
 The arrival rule also applies to calls rejected before execution, including
 argument-validation and sandbox denials. Their error remains visible while

@@ -2,4 +2,9 @@
 ignore = [
     # bincode is unmaintained; pulled in by syntect, no replacement available.
     "RUSTSEC-2025-0141",
+    # eventsource-stream panics on a leading UTF-8 BOM (RUSTSEC-2026-0733);
+    # no patched release exists. Fix awaited upstream in
+    # https://github.com/jpopesculian/eventsource-stream/pull/10; ignored
+    # until it is released.
+    "RUSTSEC-2026-0733",
 ]

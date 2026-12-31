@@ -41,8 +41,8 @@ pub use favorite_models::{
     FavoriteModelsWriter, FavoriteSaveError, FavoriteSaveOutcome, FavoriteSourceLayer,
 };
 pub use profile::{
-    is_valid_profile_name, profile_config_source_path, AgentCompactionConfig, CompactionConfig,
-    ProfileConfig, ToolConfig, TuiConfig, DEFAULT_BOARD_WAIT_SECONDS,
+    is_valid_profile_name, profile_config_source_path, AgentCompactionConfig, ClipboardMode,
+    CompactionConfig, ProfileConfig, ToolConfig, TuiConfig, DEFAULT_BOARD_WAIT_SECONDS,
     DEFAULT_MAX_AGENT_MESSAGE_BYTES, DEFAULT_MAX_BOARD_WAIT_SECONDS,
     DEFAULT_MAX_SUBAGENT_REPLY_WAIT_SECONDS, MAX_PROFILE_NAME_LENGTH,
 };

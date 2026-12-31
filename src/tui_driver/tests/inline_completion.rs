@@ -138,9 +138,9 @@ struct RecordingClipboard {
 }
 
 impl crate::tui_driver::ClipboardSink for RecordingClipboard {
-    fn write_text(&mut self, text: String) -> bool {
+    fn write_text(&mut self, text: String) -> crate::tui_driver::ClipboardOutcome {
         self.writes.push(text);
-        true
+        crate::tui_driver::ClipboardOutcome::CopiedToSystemClipboard
     }
 }
 

@@ -57,10 +57,10 @@ jobs:
       - name: Git convention script tests
         run: make test-git-conventions
 
-  verify:
+  verify-macos-arm64:
     needs: gate
     if: needs.gate.outputs.run == 'true'
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,6 +73,82 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-audit,rumdl
+      - run: make format-check
+      - run: make lint
+      - run: make test-coverage
+      - name: Detect dependency changes
+        id: dependency_changes
+        run: |
+          base="${BASE_SHA:-${BEFORE_SHA}}"
+          if [ -z "${base}" ] || echo "${base}" | grep -qE '^0+$' \
+              || ! git diff --quiet "${base}" HEAD -- Cargo.toml Cargo.lock; then
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+      - name: Dependency audit
+        if: steps.dependency_changes.outputs.changed == 'true'
+        run: make audit
+
+  verify-linux-amd64:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-audit,rumdl
+      - name: Install native packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ca-certificates gcc libc6-dev git
+      - run: make format-check
+      - run: make lint
+      - run: make test-coverage
+      - name: Detect dependency changes
+        id: dependency_changes
+        run: |
+          base="${BASE_SHA:-${BEFORE_SHA}}"
+          if [ -z "${base}" ] || echo "${base}" | grep -qE '^0+$' \
+              || ! git diff --quiet "${base}" HEAD -- Cargo.toml Cargo.lock; then
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+      - name: Dependency audit
+        if: steps.dependency_changes.outputs.changed == 'true'
+        run: make audit
+
+  verify-linux-arm64:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-audit,rumdl
+      - name: Install native packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ca-certificates gcc libc6-dev git
       - run: make format-check
       - run: make lint
       - run: make test-coverage

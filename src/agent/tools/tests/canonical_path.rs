@@ -97,6 +97,36 @@ fn omits_canonical_path_when_spelling_only_differs_lexically() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn discloses_private_path_alias_on_linux() {
+    let title_arguments = canonical_path_title_arguments(
+        vec![],
+        "/tmp/example.conf",
+        std::path::Path::new("/private/tmp/example.conf"),
+    );
+
+    assert_eq!(
+        title_arguments
+            .iter()
+            .find(|(key, _)| key == CANONICAL_PATH_ARGUMENT)
+            .map(|(_, value)| value.as_str()),
+        Some(Some("/private/tmp/example.conf"))
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn omits_private_path_alias_on_macos() {
+    let title_arguments = canonical_path_title_arguments(
+        vec![],
+        "/tmp/example.conf",
+        std::path::Path::new("/private/tmp/example.conf"),
+    );
+
+    assert!(title_arguments.is_empty());
+}
+
 #[test]
 fn omits_canonical_path_for_empty_inputs() {
     let result = canonical_path_title_arguments(vec![], "", std::path::Path::new("/tmp/a"));

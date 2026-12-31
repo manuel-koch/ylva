@@ -1,12 +1,15 @@
 ---
-status: accepted
-date: 2026-10-22
+status: superseded by ADR-0011
+date: 2026-12-30
 decision-makers: Manuel Koch
 consulted:
 informed:
 ---
 
 # Use release-plz for release automation
+
+Superseded by
+[ADR-0011-support-linux-builds-and-local-container-runtime](./0011-support-linux-builds-and-local-container-runtime.md).
 
 ## Context and Problem Statement
 

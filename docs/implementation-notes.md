@@ -1305,3 +1305,16 @@ motivating case.
   index notice (keys, statuses, revisions, no texts) is queued as a normal harness message, so the
   default compaction prompt only asks the summary to keep the board keys the agent waits on,
   claimed or delegated (with run ids) and the dependent next step.
+
+## Linux porting: clipboard owner and macOS path alias
+
+- Linux clipboard writes go through one retained `arboard::Clipboard` owner
+  for the TUI lifetime (`ArboardClipboard` owns the owner; the trait
+  `ClipboardSink` keeps tests on a no-op). This is required because X11/Wayland
+  clipboard data is served by the owning process — dropping the owner after
+  each copy can make the text disappear. Persistence after exit is not
+  promised without a clipboard manager.
+- Source-filesystem layout is otherwise portable; the only `cfg`-gated leak is
+  the macOS `/private` path-alias disclosure rule
+  (`cfg(target_os = "macos")`), because `/var`→`/private/var` aliasing is a
+  macOS artifact.
