@@ -50,7 +50,12 @@ use event_loop::run_tui_with_title;
 pub use favorites::FavoriteSaveSetup;
 use runtime::TuiRuntime;
 
-pub use terminal::{ArboardClipboard, ClipboardSink, NoopClipboard};
+pub use terminal::{
+    ArboardClipboard, ClipboardOutcome, ClipboardSink, NoopClipboard, Osc52Clipboard,
+};
+
+#[cfg(test)]
+pub use terminal::{clipboard_sink_for_mode, AutoClipboard};
 
 /// Outcome of processing one event or effect batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -469,6 +469,16 @@ for TUI-in-container runs hold `Shift` while selecting (and
 instead, see the [Docker runtime guide](./docker.md#run-interactively-tui).
 macOS and Windows retrievals do not depend on the owner.
 
+Every mouse-selection copy routes through the `[tui] clipboard`
+[configuration](./configuration.md#tui-configuration) (default `auto`):
+`native` writes the system clipboard; `osc52` emits the base64 OSC 52 escape
+so the **host** terminal receives the copy without any display server (the
+terminal must support it); `auto` tries native and falls back to OSC 52 when
+native cannot take the text. Success wording matches the channel used
+(`✓ Copied to clipboard` vs `✓ Copied via terminal (OSC 52)` — OSC 52 delivery
+is not acknowledged by the terminal), and every failure shows a
+`✗ Copy failed …` toast instead of staying silent.
+
 ## Model Provider
 
 Currently the following AI model providers are supported:

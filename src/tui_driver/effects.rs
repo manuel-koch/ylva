@@ -14,7 +14,8 @@
 
 use super::inline_completion::{LogicalDraftSnapshot, MutationProvenance};
 use super::input::{
-    clear_textarea, dedent, load_history_into_textarea, paste_text, set_input_text, MouseDrag,
+    clear_textarea, clipboard_toast_message, dedent, load_history_into_textarea, paste_text,
+    set_input_text, MouseDrag,
 };
 use super::models::{apply_model_list_result, fetch_model_list, switch_model};
 use super::{ActionOutcome, ClipboardSink};
@@ -245,9 +246,8 @@ pub(super) async fn execute_effects(
                 mouse_drag.finalize_selection(state, textarea, clipboard);
             }
             Effect::CopyToClipboard(text) => {
-                if clipboard.write_text(text) {
-                    state.set_toast("✓ Copied to clipboard");
-                }
+                let outcome = clipboard.write_text(text);
+                state.set_toast(clipboard_toast_message(outcome));
             }
             // Slash-command effects need the engine, which this function
             // deliberately does not own; `execute_slash_effects` runs them

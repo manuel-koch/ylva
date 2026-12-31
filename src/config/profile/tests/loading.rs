@@ -1708,6 +1708,8 @@ fn tui_section_rejects_wrong_types() {
         "[tui]\nauto_expand_tool = [1]\n",
         "[tui]\nauto_expand_approval = \"yes\"\n",
         "[tui]\nauto_expand_inter_agent_messages = \"yes\"\n",
+        "[tui]\nclipboard = 5\n",
+        "[tui]\nclipboard = [\"native\"]\n",
     ] {
         let temporary = tempfile::tempdir().unwrap();
         write_profile_config(temporary.path(), "bad", contents);
@@ -1722,6 +1724,58 @@ fn tui_section_rejects_wrong_types() {
             "{contents}"
         );
     }
+}
+
+#[test]
+fn tui_clipboard_defaults_to_auto_mode() {
+    let profile = ProfileConfig::default();
+    assert_eq!(profile.tui.clipboard, ClipboardMode::Auto);
+
+    let temporary = tempfile::tempdir().unwrap();
+    write_profile_config(temporary.path(), "plain", "theme = \"dark\"");
+    let loaded = ProfileConfig::load_with_environment_at_workspace_root(
+        temporary.path(),
+        "plain",
+        &HashMap::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(loaded.tui.clipboard, ClipboardMode::Auto);
+    assert!(loaded.config_warnings.is_empty());
+}
+
+#[test]
+fn tui_clipboard_accepts_all_modes() {
+    for (contents, expected) in [
+        ("[tui]\nclipboard = \"native\"\n", ClipboardMode::Native),
+        ("[tui]\nclipboard = \"osc52\"\n", ClipboardMode::Osc52),
+        ("[tui]\nclipboard = \"auto\"\n", ClipboardMode::Auto),
+    ] {
+        let temporary = tempfile::tempdir().unwrap();
+        write_profile_config(temporary.path(), "modes", contents);
+        let profile = ProfileConfig::load_with_environment_at_workspace_root(
+            temporary.path(),
+            "modes",
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(profile.tui.clipboard, expected, "{contents}");
+        assert!(profile.config_warnings.is_empty(), "{contents}");
+    }
+}
+
+#[test]
+fn tui_clipboard_rejects_unknown_mode() {
+    let temporary = tempfile::tempdir().unwrap();
+    write_profile_config(temporary.path(), "bad", "[tui]\nclipboard = \"xdg\"\n");
+    let result = ProfileConfig::load_with_environment_at_workspace_root(
+        temporary.path(),
+        "bad",
+        &HashMap::new(),
+        None,
+    );
+    assert!(matches!(result, Err(ConfigError::Malformed { .. })));
 }
 
 #[test]

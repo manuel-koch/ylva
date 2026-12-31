@@ -21,11 +21,12 @@ use tokio::sync::mpsc;
 use super::event_loop::run_tui_with_title;
 use super::favorites::{FavoriteSaveOwner, FavoriteSaveSetup};
 use super::runtime::TuiRuntime;
+use super::terminal::{clipboard_sink_for_mode, SelectedClipboard};
 use super::terminal::{
     initialize_terminal, install_stop_signal_relay, set_terminal_title, TerminalTitleGuard,
 };
 use super::title::TitleDriver;
-use super::{ArboardClipboard, CHANNEL_CAPACITY};
+use super::CHANNEL_CAPACITY;
 use crate::agent::Role;
 use crate::agent_factory::AgentFactory;
 use crate::app::App;
@@ -124,7 +125,7 @@ impl App for TuiApp {
 
         let unactivated_clones = Arc::new(std::sync::Mutex::new(Vec::new()));
         let favorite_shutdown_reports = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut clipboard = ArboardClipboard::default();
+        let mut clipboard: SelectedClipboard = clipboard_sink_for_mode(self.profile.tui.clipboard);
         let result = run_tui_with_title(
             &mut terminal,
             agent,

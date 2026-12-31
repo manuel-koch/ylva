@@ -137,7 +137,7 @@ pub struct ProfileConfig {
 /// A profile's `[tui]` table: presentation preferences of the interactive TUI.
 ///
 /// The defaults (empty list, `false`) keep every tool bubble collapsed on
-/// arrival.
+/// arrival and select the `auto` clipboard channel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TuiConfig {
     /// Exact tool names whose bubbles are expanded when they arrive. Names
@@ -151,6 +151,30 @@ pub struct TuiConfig {
     /// Expand inter-agent messages when they arrive.
     #[serde(default)]
     pub auto_expand_inter_agent_messages: bool,
+    /// `[tui] clipboard`: channel mouse-selection copies use.
+    /// `native` writes to the system clipboard via the OS (needs a display on
+    /// Linux); `osc52` emits the base64 OSC 52 escape so the *host* terminal
+    /// receives the copy (widely, not universally, supported); `auto` tries
+    /// `native` and falls back to `osc52` when native cannot take the text.
+    #[serde(default)]
+    pub clipboard: ClipboardMode,
+}
+
+/// Channel a TUI clipboard copy is routed through; see [`TuiConfig::clipboard`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardMode {
+    /// System clipboard via `arboard` (X11/Wayland on Linux). Text stays
+    /// container-scoped in Docker `stdio` runs.
+    Native,
+    /// OSC 52 escape sequence to the terminal: the host terminal owns the
+    /// text. Support varies per terminal (see `docs/docker.md`).
+    Osc52,
+    /// Try [`ClipboardMode::Native`]; when native cannot take the text, emit
+    /// via [`ClipboardMode::Osc52`]. Once one channel succeeds it is
+    /// remembered and used alone.
+    #[default]
+    Auto,
 }
 
 /// Settings for background conversation-summary compaction.

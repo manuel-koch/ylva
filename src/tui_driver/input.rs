@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::ClipboardSink;
+use super::{ClipboardOutcome, ClipboardSink};
 use crate::events::AppAction;
 use crate::presenter::TuiEvent;
 use crate::tui_reducer_state::{
@@ -159,11 +159,29 @@ impl MouseDrag {
         if self.moved {
             textarea.copy();
             let yanked = textarea.yank_text();
-            if !yanked.is_empty() && clipboard.write_text(yanked) {
-                state.set_toast("✓ Copied to clipboard");
+            if !yanked.is_empty() {
+                let outcome = clipboard.write_text(yanked);
+                state.set_toast(clipboard_toast_message(outcome));
             }
         }
         *self = Self::default();
+    }
+}
+
+/// Toast wording for one clipboard outcome. The single source shared by both
+/// copy sites (selection inside the input, and `Effect::CopyToClipboard` for
+/// every chat/drag selection): success per channel, a `✗` failure toast that
+/// names the problem and the Shift+drag way out.
+pub(super) fn clipboard_toast_message(outcome: ClipboardOutcome) -> &'static str {
+    match outcome {
+        ClipboardOutcome::CopiedToSystemClipboard => "✓ Copied to clipboard",
+        ClipboardOutcome::EmittedViaOsc52 => "✓ Copied via terminal (OSC 52)",
+        ClipboardOutcome::FailedNoClipboard => {
+            "✗ Copy failed: no clipboard available; Shift+drag copies via the terminal"
+        }
+        ClipboardOutcome::FailedOther => {
+            "✗ Copy failed: clipboard write error; Shift+drag copies via the terminal"
+        }
     }
 }
 

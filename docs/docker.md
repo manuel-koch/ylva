@@ -129,19 +129,26 @@ docker run --rm --interactive --tty \
 ```
 
 The TUI needs a real terminal on standard input. Clipboard copy from the TUI
-stays inside the container: Linux clipboard data is served by the owning
-process, so copied text lives only while the container runs unless your
-container desktop environment provides a clipboard bridge. A clipboard manager
-on the host does not automatically capture container-scoped copies.
+is routed by the `[tui] clipboard` config
+([TUI configuration](./configuration.md#tui-configuration), default `auto`).
+Inside the container the `native` channel needs a display or a clipboard
+bridge; `osc52` and the `auto` fallback emit the OSC 52 escape sequence, so
+whether the copy reaches the **host** clipboard depends on the host terminal
+supporting OSC 52 — Ylva cannot change that where the terminal lacks it.
+OSC 52 copies are capped by Ylva at 100 000 bytes, and a failed copy always
+shows a `✗ Copy failed …` toast, so silence is never the failure mode.
 
 While Ylva enables mouse reporting, clicks and drags go to Ylva, not the
-terminal — so the TUI's own drag-select copies into the *container* clipboard
-only. To copy text to the **host** terminal instead, hold `Shift` while
-dragging/selecting (bypasses mouse reporting) and copy with your terminal's
-selection binding; `Shift` + right-click opens the terminal's native context
-menu. This bypass works in most modern terminal emulators (verified with Zed)
-and is currently the only host-clipboard workaround for a TUI-in-container
-run. The same limitation applies to any TUI run in the container.
+terminal. From the host side this leaves two ways to copy:
+
+- With `[tui] clipboard = "auto"` (default) or `"osc52"`, release the drag:
+  the selection is offered to the host terminal via OSC 52.
+- Hold `Shift` while dragging/selecting (bypasses mouse reporting) and copy
+  with your terminal's selection binding; `Shift` + right-click opens the
+  terminal's native context menu. This bypass works in most modern terminal
+  emulators (verified with Zed).
+
+The same limitations apply to any TUI run in the container.
 
 ## Startup safety
 
@@ -200,5 +207,5 @@ only necessary on the legacy self-build path (no `YLVA_BIN`).
 | Startup fails, no profile | Fresh state volume without both profile mounts resolved. |
 | "workspace root: not discovered" | `/workspace` not mounted or empty. |
 | Provider unreachable | Container `localhost` ≠ host; use `host.docker.internal` + `--add-host`. |
-| Clipboard text disappears | Container-scoped clipboard; owner dies with the container unless a bridge exists. Use the `Shift` drag-select bypass to copy via the host terminal (see [Run interactively](#run-interactively-tui)). |
+| Clipboard text disappears | `native` copy is container-scoped and the owner dies with the container unless a bridge exists. Keep `[tui] clipboard = "auto"` (default) so the copy falls back to OSC 52 toward the host terminal (relies on terminal support — see [Run interactively](#run-interactively-tui)), or use the `Shift` drag-select bypass. |
 | Trust prompt every start | Reused the workspace but changed the state volume name; one volume per workspace. |

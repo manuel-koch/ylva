@@ -44,6 +44,7 @@ const KNOWN_KEYS: &[&str] = &[
     "base_url",
     "brave",
     "can_spawn",
+    "clipboard",
     "command",
     "compact_target_ratio",
     "compaction",

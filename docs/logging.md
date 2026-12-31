@@ -104,6 +104,11 @@ for how rules are selected.
   logged when a logfile is enabled. Fatal startup errors flush the logfile
   before exit. A provider stream failure produces one user-facing error even
   if lower layers log separate diagnostics.
+- At `WARN`, clipboard diagnostics explain a TUI copy that a `✗ Copy failed …`
+  toast already reported: `Clipboard write failed` carries the native
+  `reason` and `text_len`; `OSC 52 payload exceeded the cap; copy rejected`
+  carries `text_len` and `cap`; `OSC 52 write to the terminal failed` carries
+  `error` and `text_len`. The copied text itself is never logged.
 
 ## Before sharing logs
 

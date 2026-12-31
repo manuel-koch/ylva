@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::super::input::{load_history_into_textarea, paste_text, scroll_input_at_mouse};
+use super::super::input::{
+    clipboard_toast_message, load_history_into_textarea, paste_text, scroll_input_at_mouse,
+    MouseDrag,
+};
 use super::*;
 use crate::tui_reducer_state::HistoryDirection;
 
@@ -1019,6 +1022,136 @@ async fn run_effects(
         &mut PendingRunIds::default(),
     )
     .await;
+}
+
+/// Outcome-scripted clipboard double: records writes and returns the
+/// configured outcome, so both copy sites' toast wording is asserted without
+/// touching an OS clipboard.
+struct StubClipboard {
+    outcome: ClipboardOutcome,
+    writes: std::cell::RefCell<Vec<String>>,
+}
+
+impl StubClipboard {
+    fn new(outcome: ClipboardOutcome) -> Self {
+        StubClipboard {
+            outcome,
+            writes: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl ClipboardSink for StubClipboard {
+    fn write_text(&mut self, text: String) -> ClipboardOutcome {
+        self.writes.borrow_mut().push(text);
+        self.outcome
+    }
+}
+
+#[test]
+fn clipboard_toast_message_covers_every_outcome() {
+    assert_eq!(
+        clipboard_toast_message(ClipboardOutcome::CopiedToSystemClipboard),
+        "✓ Copied to clipboard"
+    );
+    assert_eq!(
+        clipboard_toast_message(ClipboardOutcome::EmittedViaOsc52),
+        "✓ Copied via terminal (OSC 52)"
+    );
+    assert_eq!(
+        clipboard_toast_message(ClipboardOutcome::FailedNoClipboard),
+        "✗ Copy failed: no clipboard available; Shift+drag copies via the terminal"
+    );
+    assert_eq!(
+        clipboard_toast_message(ClipboardOutcome::FailedOther),
+        "✗ Copy failed: clipboard write error; Shift+drag copies via the terminal"
+    );
+}
+
+#[tokio::test]
+async fn effect_copy_to_clipboard_sets_the_outcome_toast() {
+    for (outcome, expected) in [
+        (
+            ClipboardOutcome::CopiedToSystemClipboard,
+            "✓ Copied to clipboard",
+        ),
+        (
+            ClipboardOutcome::EmittedViaOsc52,
+            "✓ Copied via terminal (OSC 52)",
+        ),
+        (
+            ClipboardOutcome::FailedNoClipboard,
+            "✗ Copy failed: no clipboard available; Shift+drag copies via the terminal",
+        ),
+        (
+            ClipboardOutcome::FailedOther,
+            "✗ Copy failed: clipboard write error; Shift+drag copies via the terminal",
+        ),
+    ] {
+        let (mut state, mut textarea, cmd_tx, _cmd_rx) = setup();
+        let mut clipboard = StubClipboard::new(outcome);
+        execute_effects(
+            &mut state,
+            &mut textarea,
+            &cmd_tx,
+            vec![Effect::CopyToClipboard("selected".to_string())],
+            &mut MouseDrag::default(),
+            &mut clipboard,
+            &mut PendingRunIds::default(),
+        )
+        .await;
+        assert_eq!(clipboard.writes.borrow().as_slice(), ["selected"]);
+        assert!(
+            state.has_active_toast(),
+            "{outcome:?}: failure paths must be visible, silence is the bug"
+        );
+        assert_eq!(
+            state.toast.as_ref().map(|(message, _)| message.as_str()),
+            Some(expected),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn input_selection_copy_sets_the_outcome_toast() {
+    for outcome in [
+        ClipboardOutcome::CopiedToSystemClipboard,
+        ClipboardOutcome::EmittedViaOsc52,
+        ClipboardOutcome::FailedNoClipboard,
+        ClipboardOutcome::FailedOther,
+    ] {
+        let (mut state, mut textarea, _cmd_tx, _cmd_rx) = setup();
+        textarea.insert_str("draggable draft");
+        textarea.move_cursor(ratatui_textarea::CursorMove::Top);
+        textarea.move_cursor(ratatui_textarea::CursorMove::Head);
+        let mut mouse_drag = MouseDrag::default();
+        let mut clipboard = StubClipboard::new(outcome);
+        mouse_drag.start_selection(&mut textarea);
+        // Drag to the end of the draft, as a real drag would; starting at
+        // (0,0) and ending at the buffer end covers every character.
+        textarea.move_cursor(ratatui_textarea::CursorMove::Bottom);
+        textarea.move_cursor(ratatui_textarea::CursorMove::End);
+        mouse_drag.finalize_selection(&mut state, &mut textarea, &mut clipboard);
+        assert_eq!(
+            clipboard.writes.borrow().as_slice(),
+            ["draggable draft"],
+            "{outcome:?}: the selection text must reach the sink"
+        );
+        assert!(state.has_active_toast(), "{outcome:?}");
+    }
+}
+
+#[tokio::test]
+async fn empty_selection_yanks_nothing_and_shows_no_toast() {
+    // Nothing selected (never moved): no copy is attempted and no toast
+    // appears — a plain click must not claim a clipboard write.
+    let (mut state, mut textarea, _cmd_tx, _cmd_rx) = setup();
+    let mut clipboard = StubClipboard::new(ClipboardOutcome::CopiedToSystemClipboard);
+    let mut mouse_drag = MouseDrag::default();
+    mouse_drag.finalize_selection(&mut state, &mut textarea, &mut clipboard);
+    assert!(clipboard.writes.borrow().is_empty());
+    assert!(!state.has_active_toast());
 }
 
 #[test]

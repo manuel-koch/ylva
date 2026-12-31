@@ -14,6 +14,7 @@
 
 use crate::events::AppAction;
 use crate::stop_signal::StopSignals;
+use base64::Engine as _;
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -30,8 +31,41 @@ use tokio::sync::mpsc;
 /// Abstracts writing text to the OS clipboard so the Driver can be tested
 /// without side-effects on the host machine.
 pub trait ClipboardSink: Send {
-    /// Copy `text` to the clipboard. Returns `true` on success.
-    fn write_text(&mut self, text: String) -> bool;
+    /// Copy `text` to the clipboard and report which channel took it, or why
+    /// the copy failed.
+    fn write_text(&mut self, text: String) -> ClipboardOutcome;
+}
+
+/// Result of one clipboard copy routed by `[tui] clipboard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardOutcome {
+    /// The system clipboard holds the text.
+    CopiedToSystemClipboard,
+    /// The OSC 52 sequence was written to the terminal; whether the host
+    /// terminal honors it is outside Ylva's control, so this is not a
+    /// confirmation.
+    EmittedViaOsc52,
+    /// Nothing to write to: no clipboard provider exists (for example a
+    /// container without a display).
+    FailedNoClipboard,
+    /// A clipboard write failed for a reason other than a missing provider
+    /// (occupied, conversion failure, cap exceeded, terminal write error).
+    FailedOther,
+}
+
+/// Classifies a native clipboard error once, so both copy sites share the
+/// same failure semantics. Logs one diagnostic describing the failure.
+fn clipboard_failure_outcome(error: &arboard::Error, text_len: usize) -> ClipboardOutcome {
+    tracing::warn!(reason = %error, text_len = text_len, "Clipboard write failed");
+    match error {
+        arboard::Error::ClipboardNotSupported | arboard::Error::ContentNotAvailable => {
+            ClipboardOutcome::FailedNoClipboard
+        }
+        arboard::Error::ClipboardOccupied
+        | arboard::Error::ConversionFailure
+        | arboard::Error::Unknown { .. } => ClipboardOutcome::FailedOther,
+        _ => ClipboardOutcome::FailedOther,
+    }
 }
 
 /// Retains one clipboard owner across writes. Linux serves clipboard contents
@@ -54,15 +88,63 @@ pub struct ArboardClipboard {
     owner: Option<arboard::Clipboard>,
 }
 
+/// Hard cap on the OSC 52 payload; larger selections fail rather than risk
+/// starving terminals with a truncated copy. Well below the terminal-side
+/// limits of mainstream OSC 52 implementations.
+pub const OSC_52_MAX_BYTES: usize = 100_000;
+
+/// Emits `[tui] clipboard = "osc52"` copies as an OSC 52 escape sequence so
+/// the *host* terminal receives the text. Works without any display server
+/// (containers, SSH) but the terminal must support OSC 52; the write is never
+/// acknowledged, so this channel cannot confirm success.
+#[derive(Default)]
+pub struct Osc52Clipboard;
+
+impl Osc52Clipboard {
+    /// Builds the raw OSC 52 set-clipboard sequence for `text`.
+    pub(super) fn sequence(text: &str) -> String {
+        format!(
+            "\x1b]52;c;{}\x07",
+            crate::agent::tools::STANDARD_BASE64.encode(text.as_bytes())
+        )
+    }
+}
+
+impl ClipboardSink for Osc52Clipboard {
+    fn write_text(&mut self, text: String) -> ClipboardOutcome {
+        if text.len() > OSC_52_MAX_BYTES {
+            tracing::warn!(
+                text_len = text.len(),
+                cap = OSC_52_MAX_BYTES,
+                "OSC 52 payload exceeded the cap; copy rejected"
+            );
+            return ClipboardOutcome::FailedOther;
+        }
+        let mut stdout = io::stdout();
+        let result = stdout
+            .write_all(Osc52Clipboard::sequence(&text).as_bytes())
+            .and_then(|()| stdout.flush());
+        if let Err(error) = result {
+            tracing::warn!(%error, text_len = text.len(), "OSC 52 write to the terminal failed");
+            return ClipboardOutcome::FailedOther;
+        }
+        ClipboardOutcome::EmittedViaOsc52
+    }
+}
+
 impl ClipboardSink for ArboardClipboard {
-    fn write_text(&mut self, text: String) -> bool {
-        write_with_retained_owner(
+    fn write_text(&mut self, text: String) -> ClipboardOutcome {
+        let text_len = text.len();
+        let write = write_with_retained_owner(
             &mut self.owner,
             text,
             arboard::Clipboard::new,
             |clipboard, text| clipboard.set_text(text),
-        )
-        .is_ok()
+        );
+        match write {
+            Ok(()) => ClipboardOutcome::CopiedToSystemClipboard,
+            Err(error) => clipboard_failure_outcome(&error, text_len),
+        }
     }
 }
 
@@ -70,8 +152,122 @@ impl ClipboardSink for ArboardClipboard {
 pub struct NoopClipboard;
 
 impl ClipboardSink for NoopClipboard {
-    fn write_text(&mut self, _text: String) -> bool {
-        true
+    fn write_text(&mut self, _text: String) -> ClipboardOutcome {
+        ClipboardOutcome::CopiedToSystemClipboard
+    }
+}
+
+/// `[tui] clipboard = "auto"` routing: try native first, fall back to the
+/// OSC 52 emission when native cannot take the text, and stick to whichever
+/// channel first succeeded so later copies keep one consistent toast wording.
+pub struct AutoClipboard<N, O> {
+    native: N,
+    osc52: O,
+    /// Channel the most recent successful write used, persisted across
+    /// copies; `None` until one channel takes the text.
+    channel: Option<AutoChannel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AutoChannel {
+    Native,
+    Osc52,
+}
+
+impl<N, O> Default for AutoClipboard<N, O>
+where
+    N: Default,
+    O: Default,
+{
+    fn default() -> Self {
+        AutoClipboard {
+            native: N::default(),
+            osc52: O::default(),
+            channel: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl<N, O> AutoClipboard<N, O>
+where
+    N: ClipboardSink,
+    O: ClipboardSink,
+{
+    #[cfg(test)]
+    fn new(native: N, osc52: O) -> Self {
+        AutoClipboard {
+            native,
+            osc52,
+            channel: None,
+        }
+    }
+
+    /// Channel the most recent successful write used, for tests.
+    #[cfg(test)]
+    fn sticky_channel(&self) -> Option<AutoChannel> {
+        self.channel
+    }
+}
+
+impl<N, O> ClipboardSink for AutoClipboard<N, O>
+where
+    N: ClipboardSink,
+    O: ClipboardSink,
+{
+    fn write_text(&mut self, text: String) -> ClipboardOutcome {
+        if self.channel == Some(AutoChannel::Osc52) {
+            return self.osc52.write_text(text);
+        }
+        let native_outcome = self.native.write_text(text.clone());
+        match native_outcome {
+            ClipboardOutcome::CopiedToSystemClipboard => {
+                self.channel = Some(AutoChannel::Native);
+                native_outcome
+            }
+            ClipboardOutcome::EmittedViaOsc52 => {
+                self.channel = Some(AutoChannel::Osc52);
+                native_outcome
+            }
+            // Native failed; offer the same text to the host terminal instead.
+            ClipboardOutcome::FailedNoClipboard | ClipboardOutcome::FailedOther => {
+                let fallback_outcome = self.osc52.write_text(text);
+                if fallback_outcome == ClipboardOutcome::EmittedViaOsc52 {
+                    self.channel = Some(AutoChannel::Osc52);
+                }
+                fallback_outcome
+            }
+        }
+    }
+}
+
+/// The clipboard sink `[tui] clipboard` selects for one TUI session. A dedicated
+/// enum instead of `Box<dyn ClipboardSink>` keeps every channel concrete and
+/// testable while the trait object still flows through the event loop.
+pub enum SelectedClipboard {
+    Native(ArboardClipboard),
+    Osc52(Osc52Clipboard),
+    Auto(Box<AutoClipboard<ArboardClipboard, Osc52Clipboard>>),
+}
+
+/// Choose the clipboard sink `[tui] clipboard` selects for one TUI session.
+pub fn clipboard_sink_for_mode(mode: crate::config::ClipboardMode) -> SelectedClipboard {
+    match mode {
+        crate::config::ClipboardMode::Native => {
+            SelectedClipboard::Native(ArboardClipboard::default())
+        }
+        crate::config::ClipboardMode::Osc52 => SelectedClipboard::Osc52(Osc52Clipboard),
+        crate::config::ClipboardMode::Auto => SelectedClipboard::Auto(Box::default()),
+    }
+}
+
+impl ClipboardSink for SelectedClipboard {
+    fn write_text(&mut self, text: String) -> ClipboardOutcome {
+        match self {
+            SelectedClipboard::Native(sink) => sink.write_text(text),
+            SelectedClipboard::Osc52(sink) => sink.write_text(text),
+            SelectedClipboard::Auto(sink) => sink.write_text(text),
+        }
     }
 }
 
@@ -280,6 +476,164 @@ mod tests {
     fn restoring_twice_does_not_fail() {
         restore_terminal();
         restore_terminal();
+    }
+
+    /// Scripted sinks for the auto-routing tests: one per channel.
+    #[derive(Default)]
+    struct ScriptedSink {
+        outcome: Option<ClipboardOutcome>,
+        writes: Vec<String>,
+    }
+
+    impl ScriptedSink {
+        fn returning(outcome: ClipboardOutcome) -> Self {
+            ScriptedSink {
+                outcome: Some(outcome),
+                writes: Vec::new(),
+            }
+        }
+    }
+
+    impl ClipboardSink for ScriptedSink {
+        fn write_text(&mut self, text: String) -> ClipboardOutcome {
+            self.writes.push(text);
+            self.outcome.expect("outcome scripted")
+        }
+    }
+
+    #[test]
+    fn osc52_sequence_encodes_base64_and_terminates_with_bel() {
+        let sequence = Osc52Clipboard::sequence("alpha beta");
+        assert!(sequence.starts_with("\x1b]52;c;"));
+        assert!(sequence.ends_with("\x07"));
+        let payload = sequence
+            .strip_prefix("\x1b]52;c;")
+            .and_then(|rest| rest.strip_suffix('\x07'))
+            .expect("sequence shape");
+        use base64::Engine as _;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .expect("base64 payload"),
+            b"alpha beta"
+        );
+    }
+
+    #[test]
+    fn osc52_payload_over_the_cap_is_rejected() {
+        let mut clipboard = Osc52Clipboard;
+        let outcome = clipboard.write_text("x".repeat(OSC_52_MAX_BYTES + 1));
+        assert_eq!(outcome, ClipboardOutcome::FailedOther);
+    }
+
+    #[test]
+    fn auto_routes_native_success_and_pins_the_channel() {
+        let mut auto = AutoClipboard::new(
+            ScriptedSink::returning(ClipboardOutcome::CopiedToSystemClipboard),
+            ScriptedSink::returning(ClipboardOutcome::EmittedViaOsc52),
+        );
+        assert_eq!(
+            auto.write_text("first".to_string()),
+            ClipboardOutcome::CopiedToSystemClipboard
+        );
+        // Sticky native: the OSC 52 sink is never consulted again.
+        assert_eq!(
+            auto.write_text("second".to_string()),
+            ClipboardOutcome::CopiedToSystemClipboard
+        );
+        assert_eq!(auto.sticky_channel(), Some(AutoChannel::Native));
+        assert!(auto.osc52.writes.is_empty());
+        assert_eq!(auto.native.writes, ["first", "second"]);
+    }
+
+    #[test]
+    fn auto_falls_back_to_osc52_when_native_fails() {
+        for native_failure in [
+            ClipboardOutcome::FailedNoClipboard,
+            ClipboardOutcome::FailedOther,
+        ] {
+            let mut auto = AutoClipboard::new(
+                ScriptedSink::returning(native_failure),
+                ScriptedSink::returning(ClipboardOutcome::EmittedViaOsc52),
+            );
+            assert_eq!(
+                auto.write_text("same text".to_string()),
+                ClipboardOutcome::EmittedViaOsc52,
+                "{native_failure:?}: native failure must offer the text to the terminal"
+            );
+            assert_eq!(auto.native.writes, ["same text"]);
+            assert_eq!(auto.osc52.writes, ["same text"]);
+        }
+    }
+
+    #[test]
+    fn auto_sticks_to_osc52_after_the_first_fallback_success() {
+        let mut auto = AutoClipboard::new(
+            ScriptedSink::returning(ClipboardOutcome::FailedNoClipboard),
+            ScriptedSink::returning(ClipboardOutcome::EmittedViaOsc52),
+        );
+        assert_eq!(
+            auto.write_text("first".to_string()),
+            ClipboardOutcome::EmittedViaOsc52
+        );
+        assert_eq!(
+            auto.write_text("second".to_string()),
+            ClipboardOutcome::EmittedViaOsc52
+        );
+        assert_eq!(auto.sticky_channel(), Some(AutoChannel::Osc52));
+        assert_eq!(auto.native.writes, ["first"], "native is tried once");
+        assert_eq!(auto.osc52.writes, ["first", "second"]);
+    }
+
+    #[test]
+    fn auto_notifies_the_failure_when_both_channels_fail() {
+        let mut auto = AutoClipboard::new(
+            ScriptedSink::returning(ClipboardOutcome::FailedNoClipboard),
+            ScriptedSink::returning(ClipboardOutcome::FailedOther),
+        );
+        assert_eq!(
+            auto.write_text("lost".to_string()),
+            ClipboardOutcome::FailedOther
+        );
+        assert_eq!(auto.sticky_channel(), None);
+    }
+
+    #[test]
+    fn auto_routes_osc52_native_success_pins_osc52_channel() {
+        // A scripted native sink returning EmittedViaOsc52 is unrealistic for
+        // production Arboard — the sticky pinning covers the generic contract.
+        let mut auto = AutoClipboard::new(
+            ScriptedSink::returning(ClipboardOutcome::EmittedViaOsc52),
+            ScriptedSink::returning(ClipboardOutcome::EmittedViaOsc52),
+        );
+        assert_eq!(
+            auto.write_text("first".to_string()),
+            ClipboardOutcome::EmittedViaOsc52
+        );
+        assert_eq!(auto.sticky_channel(), Some(AutoChannel::Osc52));
+        let consulted: Vec<String> = Vec::new();
+        assert_eq!(
+            auto.osc52.writes, consulted,
+            "pinned channel skips the fallback"
+        );
+    }
+
+    #[test]
+    fn mode_selection_maps_every_configured_mode() {
+        use crate::config::ClipboardMode;
+        // Auto and Osc52 own the OSC 52 path; Native holds the arboard sink.
+        assert!(matches!(
+            clipboard_sink_for_mode(ClipboardMode::Native),
+            SelectedClipboard::Native(_)
+        ));
+        assert!(matches!(
+            clipboard_sink_for_mode(ClipboardMode::Osc52),
+            SelectedClipboard::Osc52(_)
+        ));
+        assert!(matches!(
+            clipboard_sink_for_mode(ClipboardMode::Auto),
+            SelectedClipboard::Auto(_)
+        ));
     }
 
     #[test]
