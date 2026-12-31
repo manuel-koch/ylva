@@ -46,7 +46,9 @@ Chosen option: **add native Linux CI plus a local-only Docker runtime image**.
   `verify-linux-amd64` (pinned `ubuntu-24.04`) and `verify-linux-arm64`
   (GitHub's native `ubuntu-24.04-arm` runner) run the same Makefile gates:
   `format-check`, `lint`, `test-coverage` (≥80% aggregate line coverage), and
-  `audit` when dependencies changed. No secrets and no live-provider tests.
+  `audit` when dependencies changed. An aggregate `verify` job runs after all
+  three platform jobs and fails unless every platform result is successful. No
+  secrets and no live-provider tests.
 
   This entire platform and CI decision replaces ADR-0002's macOS-only CI.
 * A **local-only** Debian Bookworm image (`ylva:local`, built via the
@@ -101,8 +103,9 @@ Chosen option: **add native Linux CI plus a local-only Docker runtime image**.
 
 ## Confirmation
 
-* Each PR and branch push shows three required checks:
-  `verify-macos-arm64`, `verify-linux-amd64`, and `verify-linux-arm64`.
+* Each PR and branch push reports the three platform checks
+  (`verify-macos-arm64`, `verify-linux-amd64`, and `verify-linux-arm64`) and the
+  aggregate required `verify` check, which succeeds only when all three succeed.
 * Running `make build-docker` on macOS produces `ylva:local`; `docker run …`
   with mounted config shows the `Commit: unknown` version stamp, persists
   session files and `trusted-workspaces.toml` in the named state volume across

@@ -57,6 +57,29 @@ jobs:
       - name: Git convention script tests
         run: make test-git-conventions
 
+  verify:
+    needs:
+      - gate
+      - verify-macos-arm64
+      - verify-linux-amd64
+      - verify-linux-arm64
+    if: always() && needs.gate.outputs.run != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check gate and platform verification results
+        env:
+          GATE_RESULT: ${{ needs.gate.result }}
+          MACOS_RESULT: ${{ needs.verify-macos-arm64.result }}
+          LINUX_AMD64_RESULT: ${{ needs.verify-linux-amd64.result }}
+          LINUX_ARM64_RESULT: ${{ needs.verify-linux-arm64.result }}
+        run: |
+          for result in "${GATE_RESULT}" "${MACOS_RESULT}" "${LINUX_AMD64_RESULT}" "${LINUX_ARM64_RESULT}"; do
+            if [ "${result}" != "success" ]; then
+              echo "Verification failed: gate=${GATE_RESULT}, macOS=${MACOS_RESULT}, Linux amd64=${LINUX_AMD64_RESULT}, Linux arm64=${LINUX_ARM64_RESULT}"
+              exit 1
+            fi
+          done
+
   verify-macos-arm64:
     needs: gate
     if: needs.gate.outputs.run == 'true'

@@ -761,7 +761,8 @@ is implemented and documented; the decision that delivered the Linux and contain
 - **Native CI per architecture.** `verify-macos-arm64` on `macos-26`, `verify-linux-amd64` on
   `ubuntu-24.04`, and `verify-linux-arm64` on `ubuntu-24.04-arm` each run the full
   `make format-check`, `make lint`, `make test-coverage` (≥80% aggregate line coverage) and
-  conditional `make audit` gate, with no secrets and no live-provider tests. See
+  conditional `make audit` gate, with no secrets and no live-provider tests. The aggregate `verify`
+  job reports success only when all three platform jobs succeed. See
   [continuous integration](../development-workflow.md#continuous-integration-and-releases).
 - **Source build prerequisites on Linux** are just `gcc`, `libc6-dev`, `git`, and
   `ca-certificates` — no X11 development, OpenSSL, CMake, pkg-config or clang.
