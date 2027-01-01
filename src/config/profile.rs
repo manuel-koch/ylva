@@ -148,7 +148,7 @@ pub struct TuiConfig {
     /// pending, and collapse it again once the approval resolves.
     #[serde(default)]
     pub auto_expand_approval: bool,
-    /// Expand inter-agent messages when they arrive.
+    /// Expand inter-agent messages when they arrive, including while queued for delivery.
     #[serde(default)]
     pub auto_expand_inter_agent_messages: bool,
     /// `[tui] clipboard`: channel mouse-selection copies use.

@@ -147,6 +147,172 @@ fn queued_agent_message_renders_dimmed_below_content_until_committed() {
 }
 
 #[test]
+fn queued_agent_message_clicks_toggle_body_and_preserve_state_on_commit() {
+    let mut state = AppState::new();
+    state.enable_render_cache();
+    state.mode = crate::tui_reducer_state::TuiMode::Streaming;
+    state.queue_agent_message_to(
+        None,
+        "subagent".into(),
+        "Reader (1234abcd)".into(),
+        "**queued body marker**".into(),
+    );
+    render_offline(&mut state, 80, 20);
+    let queued_row = state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .position(|line| line.contains("Message from subagent:"))
+        .expect("queued title rendered");
+    assert!(state.conversation.chat_rendered_lines[queued_row].contains("▶"));
+    assert!(state.conversation.chat_rendered_lines[queued_row].contains("queued"));
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("queued body marker")));
+
+    click_chat_row(&mut state, 3, queued_row);
+    let (feedback, expanded) = render_driver_frame(&mut state);
+    assert!(feedback.is_some(), "expansion gets a feedback frame");
+    let feedback = buffer_text(&feedback.unwrap());
+    assert!(feedback.contains(EXPANSION_FEEDBACK_LABEL));
+    assert!(!feedback.contains("queued body marker"));
+    assert!(!buffer_text(&expanded).contains(EXPANSION_FEEDBACK_LABEL));
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("▼") && line.contains("queued")));
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("queued body marker")));
+    assert!(state.chat_entries.is_empty(), "message stays queued");
+
+    let expanded_row = state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .position(|line| line.contains("Message from subagent:"))
+        .expect("expanded title rendered");
+    click_chat_row(&mut state, 0, expanded_row + 1);
+    render_driver_frame(&mut state);
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("queued body marker")));
+    assert!(state.conversation.chat_rendered_lines.iter().any(|line| {
+        line.contains("▶") && line.contains("Message from subagent:") && line.contains("queued")
+    }));
+
+    click_chat_row(&mut state, 3, expanded_row);
+    render_driver_frame(&mut state);
+    let queued_id = state.queued_agent_messages[0].id;
+    assert!(!state.queued_agent_messages[0].collapsed);
+    state.chat_entries.push(ChatEntry::Notice {
+        text: "later content".into(),
+    });
+    state.commit_queued_agent_messages(None);
+    render_offline(&mut state, 80, 20);
+    assert!(state.queued_agent_messages.is_empty());
+    assert!(matches!(
+        &state.chat_entries[..],
+        [ChatEntry::Notice { .. }, ChatEntry::AgentMessage { id, collapsed: false, .. }] if *id == queued_id
+    ));
+    assert!(!state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("Message from subagent:") && line.contains("queued")));
+    assert!(state
+        .conversation
+        .chat_rendered_lines
+        .iter()
+        .any(|line| line.contains("queued body marker")));
+}
+
+#[test]
+fn queued_agent_messages_follow_auto_expand_in_root_and_subagent_views() {
+    for auto_expand in [false, true] {
+        for subagent_view in [false, true] {
+            let mut state = AppState::new();
+            state.enable_render_cache();
+            state.tui_config.auto_expand_inter_agent_messages = auto_expand;
+            let run_id = subagent_view.then(uuid::Uuid::new_v4);
+            if let Some(run_id) = run_id {
+                state.start_subagent_run(crate::tui_reducer_state::SubagentRunInfo {
+                    run_id,
+                    bubble_id: uuid::Uuid::new_v4(),
+                    agent_type: "worker".into(),
+                    task: "inspect".into(),
+                    label: "Inspect".into(),
+                });
+                state.queue_agent_message_to(
+                    Some(run_id),
+                    "parent".into(),
+                    String::new(),
+                    "child queued body".into(),
+                );
+                state.switch_to_subagent_view(run_id);
+            } else {
+                state.queue_agent_message_to(
+                    None,
+                    "subagent".into(),
+                    "Reader (1234abcd)".into(),
+                    "root queued body".into(),
+                );
+            }
+            render_offline(&mut state, 80, 20);
+            let body = if subagent_view {
+                "child queued body"
+            } else {
+                "root queued body"
+            };
+            assert_eq!(
+                state
+                    .conversation
+                    .chat_rendered_lines
+                    .iter()
+                    .any(|line| line.contains(body)),
+                auto_expand,
+                "auto_expand={auto_expand}, subagent_view={subagent_view}"
+            );
+            let title_row = state
+                .conversation
+                .chat_rendered_lines
+                .iter()
+                .position(|line| line.contains("Message from"))
+                .expect("queued title rendered");
+            click_chat_row(&mut state, 3, title_row);
+            render_driver_frame(&mut state);
+            assert_eq!(
+                state
+                    .conversation
+                    .chat_rendered_lines
+                    .iter()
+                    .any(|line| line.contains(body)),
+                !auto_expand,
+                "auto_expand={auto_expand}, subagent_view={subagent_view}"
+            );
+            let queued_id = state.queued_agent_messages_of(run_id)[0].id;
+            state.commit_queued_agent_messages(run_id);
+            let messages = match run_id {
+                Some(run_id) => &state.subagent_conversations[&run_id].messages,
+                None => &state.chat_entries,
+            };
+            assert!(matches!(
+                messages.as_slice(),
+                [ChatEntry::AgentMessage { id, collapsed, .. }]
+                    if *id == queued_id && *collapsed == auto_expand
+            ));
+        }
+    }
+}
+
+#[test]
 fn sending_agent_message_collapses_and_expands_in_cached_chat() {
     let mut state = AppState::new();
     state.enable_render_cache();
@@ -220,6 +386,68 @@ fn present_render_event(state: &mut AppState, event: crate::DomainEvent) {
         crate::TuiEvent::Domain(event),
         &empty_textarea_context(),
     );
+}
+
+fn click_chat_row(state: &mut AppState, column: usize, absolute_row: usize) {
+    let area = state.layout.chat_area.rect;
+    let column = area.x + column as u16;
+    let row = area.y + absolute_row.saturating_sub(state.conversation.scroll_offset) as u16;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::presenter::update(
+            state,
+            crate::TuiEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &empty_textarea_context(),
+        );
+    }
+}
+
+fn render_driver_frame(state: &mut AppState) -> (Option<Buffer>, Buffer) {
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let mut textarea = TextArea::default();
+    let feedback = if state.pending_bubble_expansion.is_some() {
+        terminal
+            .draw(|frame| {
+                render_expansion_feedback(
+                    frame,
+                    state,
+                    &mut textarea,
+                    None,
+                    None,
+                    &ToolRegistry::new(),
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        present_render_event(state, crate::DomainEvent::BubbleExpansionFeedbackShown);
+        Some(buffer)
+    } else {
+        None
+    };
+    terminal
+        .draw(|frame| {
+            render(
+                frame,
+                state,
+                &mut textarea,
+                None,
+                None,
+                &ToolRegistry::new(),
+            )
+        })
+        .unwrap();
+    (feedback, terminal.backend().buffer().clone())
+}
+
+fn buffer_text(buffer: &Buffer) -> String {
+    buffer.content().iter().map(|cell| cell.symbol()).collect()
 }
 
 fn running_subagent_fixture(state: &mut AppState, collapsed: bool) -> (uuid::Uuid, uuid::Uuid) {

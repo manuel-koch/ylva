@@ -1275,7 +1275,10 @@ motivating case.
   `UiUpdate::AgentMessageQueued` stages it per run and `AgentMessagesCommitted` moves it to the
   transcript tail at the injection safe point. Discarding `pending_steers` (stream error, tool-call
   limit, cancel) also commits, so staged messages never linger. Only a reply to an open
-  `message_parent` wait, or an idle recipient without pending tools, shows immediately.
+  `message_parent` wait, or an idle recipient without pending tools, shows immediately. The staged
+  view model owns the bubble ID and expansion state before delivery, so queued messages use the same
+  Markdown body, mouse hit-testing and expansion feedback as committed ones; commit moves that
+  identity and state into the transcript without reapplying the arrival configuration.
 - `PendingTool::execute` drops the tool future on cancel, so `message_parent` clears its
   open wait with a drop guard.
 

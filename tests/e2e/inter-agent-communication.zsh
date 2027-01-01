@@ -60,6 +60,27 @@ __EOT__
 
 separator
 
+# expect: the parent is busy when the intermediate message arrives, so it
+#         finishes its own work before handling the subagent's message
+ylva << '__EOT__'
+Spawn a subagent named "Reporter" with this task:
+
+1. Run `tests/e2e/long-running.bash 3`.
+2. Send me an intermediate message with message_parent containing exactly:
+   QUEUED-MESSAGE-MARKER: intermediate finding
+   Use no reply wait.
+2. Then read every Rust file directly under src/agent/tools/, one at a time,
+   and write a one-sentence summary of each file.
+
+Meanwhile, do not wait for the subagent. Immediately after spawning it, run
+`tests/e2e/long-running.bash 10`.
+Do this before processing any message from the subagent. When your own work is
+finished, report the subagent's final summary and whether its intermediate
+message arrived while you were still busy.
+__EOT__
+
+separator
+
 # expect: the subagent waits for a reply, the parent answers via steer_subagent
 #         (reply_delivered), the subagent continues"
 ylva << '__EOT__'

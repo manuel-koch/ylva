@@ -150,7 +150,7 @@ fn agent_message_bubble_shows_direction_and_wrapped_text() {
 fn expanded_agent_message_body_is_indented_past_the_title() {
     let mut lines = vec![];
     crate::tui_widgets::bubbles::append_agent_message_lines(
-        &mut lines, "parent", "", "go on", false, 40,
+        &mut lines, "parent", "", "go on", false, 40, false,
     );
     let rendered: Vec<String> = lines
         .iter()

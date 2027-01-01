@@ -100,7 +100,8 @@ impl BubbleStyle {
 
 /// Render a message received from another agent as a notice-colored bubble:
 /// a bold title (`Message from <from>:` in the notice color, then the bold
-/// white `subject`) above the Markdown body.
+/// white `subject`) above the Markdown body. Queued messages retain their
+/// queued suffix and dim styling while using the same expandable body.
 pub(super) fn append_agent_message_lines(
     lines: &mut Vec<Line<'static>>,
     from: &str,
@@ -108,8 +109,14 @@ pub(super) fn append_agent_message_lines(
     text: &str,
     collapsed: bool,
     width: usize,
+    queued: bool,
 ) {
     let style = BubbleStyle::new(notice_color());
+    let title_style = if queued {
+        Style::default().add_modifier(Modifier::DIM)
+    } else {
+        Style::default()
+    };
     let indicator = if collapsed { "▶ " } else { "▼ " };
     let mut title = vec![
         Span::styled(indicator, Style::default().fg(notice_color())),
@@ -128,7 +135,13 @@ pub(super) fn append_agent_message_lines(
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    lines.push(style.content_line(title, Style::default()));
+    if queued {
+        title.push(Span::styled(
+            " · queued",
+            Style::default().fg(notice_color()),
+        ));
+    }
+    lines.push(style.content_line(title, title_style));
     if !collapsed {
         // One level deeper than the title, like the body of an expanded tool bubble.
         let mut wrapped = render_markdown(text, width.saturating_sub(2).max(1));
@@ -138,34 +151,9 @@ pub(super) fn append_agent_message_lines(
         for line in wrapped {
             let mut spans = vec![Span::raw("  ")];
             spans.extend(line.spans);
-            lines.push(style.content_line(spans, Style::default()));
+            lines.push(style.content_line(spans, title_style));
         }
     }
-}
-
-/// A received agent message the model has not seen yet: one dimmed title line
-/// (no body) marked as queued, shown below the live content until committed.
-pub(super) fn append_queued_agent_message_lines(
-    lines: &mut Vec<Line<'static>>,
-    from: &str,
-    subject: &str,
-) {
-    let style = BubbleStyle::new(notice_color());
-    let dim = Style::default()
-        .fg(notice_color())
-        .add_modifier(Modifier::DIM);
-    let subject = if subject.is_empty() {
-        String::new()
-    } else {
-        format!(" {subject}")
-    };
-    lines.push(style.content_line(
-        vec![Span::styled(
-            format!("▶ Message from {from}:{subject} · queued"),
-            dim,
-        )],
-        dim,
-    ));
 }
 
 /// Render a committed assistant message as a blue-bordered bubble.

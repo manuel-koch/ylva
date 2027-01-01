@@ -35,9 +35,8 @@ use crate::tui_reducer_state::{BubbleExpansionTarget, ChatEntry, ToolCallState, 
 use crate::tui_render_state::TuiState;
 
 use super::super::bubbles::{
-    append_agent_message_lines, append_assistant_lines, append_queued_agent_message_lines,
-    append_streaming_lines, append_streaming_thinking_lines, append_thinking_lines,
-    append_user_lines, BubbleStyle,
+    append_agent_message_lines, append_assistant_lines, append_streaming_lines,
+    append_streaming_thinking_lines, append_thinking_lines, append_user_lines, BubbleStyle,
 };
 use super::super::footer::plural_noun;
 use super::super::tool_bubble::{append_tool_layout, ToolBubbleArgs};
@@ -325,6 +324,7 @@ pub(super) fn build_entry(
                 text,
                 collapsed,
                 body_width,
+                false,
             );
             layout
                 .tools
@@ -586,20 +586,29 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
         ));
     }
     for (index, message) in source.queued_agents.iter().enumerate() {
+        let collapsed = message.collapsed
+            || source.expansion_feedback == Some(BubbleExpansionTarget::Tool(message.id));
         layouts.push(cache.get_or_build(
             layout_key(
                 EntrySlot::QueuedAgent(index),
                 source.queued_revision,
                 width,
-                false,
+                collapsed,
             ),
             || {
                 let mut layout = EntryLayout::default();
-                append_queued_agent_message_lines(
+                append_agent_message_lines(
                     &mut layout.rows,
                     &message.from,
                     &message.subject,
+                    &message.text,
+                    collapsed,
+                    body_width,
+                    true,
                 );
+                layout
+                    .tools
+                    .push((0, layout.rows.len().saturating_sub(1), message.id));
                 layout.rows.push(Line::default());
                 finish_layout(layout, width)
             },

@@ -311,16 +311,30 @@ impl AppState {
                 _ => None,
             })
         });
-        let expanded = agent_expanded.or_else(|| {
-            if let Some(ChatEntry::ToolBubble { collapsed, .. }) =
-                self.find_tool_bubble_for_render_mutation(target_id, false)
-            {
-                *collapsed = !*collapsed;
-                Some(!*collapsed)
-            } else {
-                None
-            }
-        });
+        let expanded = agent_expanded
+            .or_else(|| {
+                let queued = match self.active_view {
+                    ConversationView::Root => &mut self.queued_agent_messages,
+                    ConversationView::Subagent { run_id, .. } => self
+                        .subagent_conversations
+                        .get_mut(&run_id)
+                        .map(|conversation| &mut conversation.queued_agent_messages)?,
+                };
+                let message = queued.iter_mut().find(|message| message.id == target_id)?;
+                message.collapsed = !message.collapsed;
+                self.queued_render_revision += 1;
+                Some(!message.collapsed)
+            })
+            .or_else(|| {
+                if let Some(ChatEntry::ToolBubble { collapsed, .. }) =
+                    self.find_tool_bubble_for_render_mutation(target_id, false)
+                {
+                    *collapsed = !*collapsed;
+                    Some(!*collapsed)
+                } else {
+                    None
+                }
+            });
         if let Some(expanded) = expanded {
             self.pending_bubble_expansion =
                 expanded.then_some(BubbleExpansionTarget::Tool(target_id));

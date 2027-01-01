@@ -58,9 +58,11 @@ Rules:
   bold `Message from parent:` or `Message from subagent:` in `notice_color`, followed by the bold
   white `<label> (<short run id>)` (no subject for the parent). The body is rendered as Markdown,
   indented two columns past the title like an expanded tool bubble's body.
-- A received message the model has not seen yet is shown as a single dimmed, collapsed line
-  `▶ Message from <sender>: <label> · queued` below the conversation content. At injection time it
-  becomes the regular bubble at the transcript tail.
+- A received message the model has not seen yet is shown below the conversation content as a dimmed
+  bubble titled `▶ Message from <sender>: <label> · queued`. Clicking its title or left border
+  toggles it to `▼` and reveals the same Markdown body as a committed message, with dimmed styling
+  and the `· queued` suffix retained. At injection time it becomes the regular bubble at the
+  transcript tail, preserving its identity and expansion state and losing only the queued styling.
 - The sending `steer_subagent` / `message_parent` bubble uses the same layout in
   `tool_bubble_border_color`: `Message to subagent: <label> (<short run id>)` or
   `Message to parent: waiting up to Ns for a reply`, without the generic tool chrome and without a

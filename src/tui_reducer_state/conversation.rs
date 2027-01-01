@@ -502,9 +502,11 @@ pub struct SubagentConversation {
 /// An agent message waiting for the recipient's next safe point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedAgentMessage {
+    pub id: Uuid,
     pub from: String,
     pub subject: String,
     pub text: String,
+    pub collapsed: bool,
 }
 
 /// Terminal result of a subagent run, derived from the `status` of
@@ -924,11 +926,14 @@ impl AppState {
         text: String,
     ) {
         self.queued_render_revision += 1;
+        let collapsed = !self.tui_config.auto_expand_inter_agent_messages;
         self.queued_agent_messages_mut(run_id)
             .push(QueuedAgentMessage {
+                id: Uuid::new_v4(),
                 from,
                 subject,
                 text,
+                collapsed,
             });
     }
 
@@ -937,7 +942,14 @@ impl AppState {
         self.queued_render_revision += 1;
         let queued = std::mem::take(self.queued_agent_messages_mut(run_id));
         for message in queued {
-            self.push_agent_message_to(run_id, message.from, message.subject, message.text);
+            self.target_messages_mut(run_id)
+                .push(ChatEntry::AgentMessage {
+                    id: message.id,
+                    from: message.from,
+                    subject: message.subject,
+                    text: message.text,
+                    collapsed: message.collapsed,
+                });
         }
     }
 

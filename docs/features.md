@@ -837,11 +837,14 @@ recipient shows the message as a bubble with the notice-colored left border: a b
 (`Message from parent:` in the subagent's conversation,
 `Message from subagent: <label> (<short run id>)` in the parent's) above the Markdown body. A
 message that the recipient has not yet processed (it is busy with a model request or tools) first
-shows as a dimmed `· queued` line and becomes the bubble when it is delivered to the model, so the
-transcript order matches what the model saw. Click the title or left border to expand (`▼`) or
-collapse (`▶`) either kind of message bubble. They start collapsed by default, including sent and
-received bubbles on replay; set `[tui] auto_expand_inter_agent_messages` to `true` to start them
-expanded. Sending bubbles also follow `auto_expand_tool` and `auto_expand_approval`. The tool
+shows as a dimmed bubble with a `· queued` suffix and becomes the regular bubble when it is
+delivered to the model, so the transcript order matches what the model saw. Click the title or left
+border to expand (`▼`) or collapse (`▶`) committed and queued message bubbles alike; expanding a
+queued message reveals its Markdown body without delivering it or changing transcript order. They
+start collapsed by default, including sent and received bubbles on replay; set `[tui]
+auto_expand_inter_agent_messages` to `true` to start them expanded. A queued message keeps its
+identity and manual expansion state when committed. Sending bubbles also follow `auto_expand_tool`
+and `auto_expand_approval`. The tool
 descriptions ask the model to write messages in Markdown. Messages persist as hidden transcript
 messages that record the sender and raw text, and as tool results, so a resumed session shows the
 same bubbles. `allowed_tools` can remove the three tools from an agent.
