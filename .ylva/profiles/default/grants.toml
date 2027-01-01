@@ -71,6 +71,18 @@ rule = "bd ready *"
 
 [[grants]]
 tool = "bash"
+rule = "bd --help"
+
+[[grants]]
+tool = "bash"
+rule = "bd note --help"
+
+[[grants]]
+tool = "bash"
+rule = "bd comment --help"
+
+[[grants]]
+tool = "bash"
 rule = "make test-coverage"
 
 [[grants]]
