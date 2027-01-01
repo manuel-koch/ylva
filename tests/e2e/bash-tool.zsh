@@ -14,6 +14,7 @@
 # limitations under the License.
 
 source_script_path="${(%):-%x}"
+LOG_PREFIX=$(basename "${source_script_path}" .zsh)
 source "${source_script_path:h}/lib.zsh"
 e2e_init || exit 1
 
@@ -34,7 +35,7 @@ separator
 ylva << '__EOT__'
 Run the following command exactly like given (as-is, don't re-write/collapse linebreaks ) in bash:
 ```shell
-for n in seq 1 5 ; do
+for n in $(seq 1 5) ; do
   echo "$(date) lorem ipsum"
   sleep 3
 done
@@ -46,7 +47,7 @@ separator
 ylva --auto-approve-bash << '__EOT__'
 Run the following command exactly like given (as-is, don't re-write/collapse linebreaks, supply a label for it ) in bash:
 ```shell
-for n in seq 1 5 ; do
+for n in $(seq 1 5) ; do
   echo "$(date) lorem ipsum"
   sleep 3
 done

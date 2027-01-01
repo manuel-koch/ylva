@@ -26,6 +26,7 @@
 #                                     # process environment implicitly)
 
 source_script_path="${(%):-%x}"
+LOG_PREFIX=$(basename "${source_script_path}" .zsh)
 source "${source_script_path:h}/lib.zsh"
 e2e_init || exit 1
 

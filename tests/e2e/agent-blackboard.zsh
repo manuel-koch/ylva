@@ -18,6 +18,7 @@
 # in the run reports of the baseline and the board run of the comparison prompt.
 
 source_script_path="${(%):-%x}"
+LOG_PREFIX=$(basename "${source_script_path}" .zsh)
 source "${source_script_path:h}/lib.zsh"
 e2e_init || exit 1
 

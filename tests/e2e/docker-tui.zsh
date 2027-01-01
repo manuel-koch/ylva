@@ -14,9 +14,9 @@
 # limitations under the License.
 
 source_script_path="${(%):-%x}"
+LOG_PREFIX=$(basename "${source_script_path}" .zsh)
 source "${source_script_path:h}/lib.zsh"
 
-PREFIX=$(basename "${source_script_path}" .zsh)
 LOG_DIR=./tmp
 LOG_FORMAT=${LOG_FORMAT:-text}
 YLVA_PROFILE=${YLVA_PROFILE:-default}
