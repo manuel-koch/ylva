@@ -274,6 +274,36 @@ async fn tab_and_enter_accept_mid_draft_without_provider_activity() {
 }
 
 #[tokio::test]
+async fn sequential_acceptances_replace_the_new_token_after_an_earlier_line_wraps() {
+    for acceptance in [KeyCode::Tab, KeyCode::Enter] {
+        let run = CompletionTuiRun::new(20, 24, &[("code-review", "Review code")]);
+        run.type_text("prefix with a long line that wraps @code")
+            .await;
+        run.wait_for_text("Review code").await;
+        run.key(acceptance).await;
+        run.wait_for_text("skill code-review").await;
+
+        run.send(AppAction::KeyInput(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::SHIFT,
+        )))
+        .await;
+        run.type_text("@code").await;
+        run.wait_for_text("Review code").await;
+        run.key(acceptance).await;
+        run.key(KeyCode::Enter).await;
+        run.wait_for_request().await;
+
+        let state = run.close().await;
+        assert_eq!(
+            state.input_history,
+            ["prefix with a long line that wraps skill code-review\nskill code-review"],
+            "{acceptance:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn navigating_selects_an_explicit_nonfirst_candidate() {
     for acceptance in [KeyCode::Tab, KeyCode::Enter] {
         let run = CompletionTuiRun::new(

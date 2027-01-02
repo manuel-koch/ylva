@@ -480,16 +480,24 @@ pub(super) fn replace_validated_span(
 
     // All checks precede this first mutation. Work on a clone so an
     // unexpected textarea API failure cannot partially alter the draft.
+    // Logical coordinates must not be navigated through the wrapped screen
+    // map: acceptance can change that map before the next frame is drawn.
     let mut replacement_textarea = textarea.clone();
     replacement_textarea.cancel_selection();
-    move_to_logical_position(
+    if !move_to_logical_position(
         &mut replacement_textarea,
         contract.expected_range.end.row,
         contract.expected_range.end.column,
-    );
+    ) {
+        return false;
+    }
     replacement_textarea.start_selection();
-    for _ in contract.expected_range.start.column..contract.expected_range.end.column {
-        replacement_textarea.move_cursor(CursorMove::Back);
+    if !move_to_logical_position(
+        &mut replacement_textarea,
+        contract.expected_range.start.row,
+        contract.expected_range.start.column,
+    ) {
+        return false;
     }
     replacement_textarea.insert_str(&contract.replacement);
     replacement_textarea.cancel_selection();
@@ -506,13 +514,10 @@ fn scalar_byte_offset(line: &str, column: usize) -> Option<usize> {
     line.char_indices().nth(column).map(|(index, _)| index)
 }
 
-fn move_to_logical_position(textarea: &mut TextArea<'_>, row: usize, column: usize) {
-    textarea.move_cursor(CursorMove::Top);
-    for _ in 0..row {
-        textarea.move_cursor(CursorMove::Down);
-    }
-    textarea.move_cursor(CursorMove::Head);
-    for _ in 0..column {
-        textarea.move_cursor(CursorMove::Forward);
-    }
+fn move_to_logical_position(textarea: &mut TextArea<'_>, row: usize, column: usize) -> bool {
+    let (Ok(logical_row), Ok(logical_column)) = (u16::try_from(row), u16::try_from(column)) else {
+        return false;
+    };
+    textarea.move_cursor(CursorMove::Jump(logical_row, logical_column));
+    textarea.cursor() == (row, column)
 }
