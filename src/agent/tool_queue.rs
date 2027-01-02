@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::runtime::compaction_updates::sweep_compaction_and_report;
-use super::runtime::{apply_model_changes, PendingModelChange};
+use super::runtime::{apply_model_changes, PendingModelChange, RunningTool};
 use super::*;
 use crate::sandbox::{ApprovalCheck, ApprovalVerdict, DecisionMaker};
 use approval_trail::{Disposition, Phase, PublishedApproval};
@@ -225,7 +225,7 @@ pub(super) async fn advance_tool_queue(
     context: &mut Context,
     mode: &mut AgentMode,
     current_cancel: &mut Option<CancellationToken>,
-    current_tool_cancel: &mut Option<CancellationToken>,
+    active_tool: &mut Option<RunningTool>,
     iterations: &mut usize,
     max_tool_iterations: usize,
     increment_iterations: bool,
@@ -450,12 +450,19 @@ pub(super) async fn advance_tool_queue(
                         let content_sections = pending.call.pending_content_sections();
                         let title_arguments = pending.call.title_arguments();
                         let max_output_tokens = result_allowance;
-                        *current_tool_cancel = Some(PendingTool::execute(
+                        let user_abortable = pending.call.user_abortable();
+                        let cancel = PendingTool::execute(
                             pending,
                             agent_tx.clone(),
                             generation,
                             max_output_tokens,
                             own_run_id.or(root_conversation_id),
+                        );
+                        *active_tool = Some(RunningTool::new(
+                            call_id,
+                            name.clone(),
+                            user_abortable,
+                            cancel,
                         ));
                         let _ = ui_tx
                             .send(UiUpdate::ToolStart {

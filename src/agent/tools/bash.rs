@@ -29,8 +29,8 @@
 //! Process-group kill is performed by a [`ProcessGroupGuard`] whose `Drop`
 //! implementation sends `SIGKILL` to the whole group. The guard lives in the
 //! [`run_bash`] async function, so it is dropped — killing the group — on any
-//! exit path: normal completion, timeout, or future cancellation (when the
-//! caller drops the `BoxFuture` returned by [`ToolCall::run`]).
+//! exit path: normal completion, timeout, cooperative cancellation through the
+//! token passed to [`ToolCall::run`], or future drop by the caller.
 
 mod execution;
 mod output;
@@ -154,6 +154,10 @@ impl ToolCall for BashCall {
         self.runtime_output_token_limit = max_output_tokens;
     }
 
+    fn user_abortable(&self) -> bool {
+        BashTool::default().user_abortable()
+    }
+
     fn timeout_secs(&self) -> u64 {
         // Return internal timeout plus a grace period so the outer wrapper
         // timeout in agent.rs always fires after bash's own internal timeout,
@@ -173,6 +177,7 @@ impl ToolCall for BashCall {
 
     fn run(
         self: Box<Self>,
+        cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         let serialized = serde_json::to_string(&self.raw_arguments).unwrap_or_default();
         let span = tracing::info_span!("tool_args", args = %serialized);
@@ -182,7 +187,7 @@ impl ToolCall for BashCall {
                 let args = serde_json::from_value::<BashInputArgs>(self.raw_arguments).map_err(
                     |error| ToolError::failed("bash", format!("invalid arguments: {error}")),
                 )?;
-                run_bash(args, self.timeout_secs).await.map(
+                run_bash(args, self.timeout_secs, cancel).await.map(
                     |mut result| -> Box<dyn ToolCallResult> {
                         if let Some(max_output_tokens) = runtime_output_token_limit {
                             result.truncate_to_token_budget(max_output_tokens);
@@ -275,6 +280,10 @@ impl Tool for BashTool {
 
     fn input_schema(&self) -> schemars::Schema {
         crate::agent::tools::tool_schema_for::<BashInputArgs>()
+    }
+
+    fn user_abortable(&self) -> bool {
+        true
     }
 
     /// Delegates to the sandbox, which structurally analyses the command

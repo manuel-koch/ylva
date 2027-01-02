@@ -231,7 +231,10 @@ fn runtime_token_budget_cannot_expand_the_model_supplied_read_limit() {
         let mut call = call;
         call.set_runtime_output_token_limit(Some(100));
 
-        let result = call.run().await.expect("read result");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("read result");
 
         assert_eq!(result.text(), "alpha\nbeta\ngamma");
     });
@@ -249,7 +252,10 @@ fn runtime_token_budget_caps_read_content_and_marks_it_truncated() {
         );
         call.set_runtime_output_token_limit(Some(2));
 
-        let result = call.run().await.expect("read result");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("read result");
 
         assert!(crate::llm::TokenEstimator::Tiktoken.estimate_tokens(&result.text()) <= 2);
         assert_eq!(result.metadata().expect("metadata")["truncated"], true);
@@ -332,7 +338,7 @@ async fn run_refuses_symlink_swapped_after_approval() {
     std::fs::remove_file(&path).expect("remove note");
     std::os::unix::fs::symlink(&secret, &path).expect("plant symlink");
 
-    let Err(error) = call.run().await else {
+    let Err(error) = call.run(tokio_util::sync::CancellationToken::new()).await else {
         panic!("swap must be refused");
     };
     assert!(error.to_string().contains("now resolves"), "{error}");
@@ -770,7 +776,10 @@ fn read_call_rejects_incompatible_encoding_before_file_io() {
                 "encoding": "base64",
             }),
         );
-        let error = call.run().await.expect_err("incompatible call must fail");
+        let error = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect_err("incompatible call must fail");
         assert!(
             error
                 .to_string()
@@ -865,7 +874,7 @@ fn read_file_logs_start_and_result_size() {
             uuid::Uuid::nil(),
             serde_json::json!({ "path": path.display().to_string() }),
         );
-        let result = call.run().await;
+        let result = call.run(tokio_util::sync::CancellationToken::new()).await;
         assert!(result.is_ok());
     });
     assert!(
@@ -894,7 +903,10 @@ fn read_log_distinguishes_full_source_from_capped_returned_text() {
             uuid::Uuid::nil(),
             serde_json::json!({ "path": path.display().to_string() }),
         );
-        let result = call.run().await.expect("read succeeds");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("read succeeds");
         assert_eq!(result.metadata().expect("metadata")["truncated"], true);
     });
 
@@ -930,7 +942,7 @@ fn read_tool_run_records_non_default_arguments_in_span() {
                 "offset": 0,
             }),
         );
-        let result = call.run().await;
+        let result = call.run(tokio_util::sync::CancellationToken::new()).await;
         assert!(result.is_ok());
     });
     assert!(

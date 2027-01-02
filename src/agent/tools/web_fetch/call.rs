@@ -95,6 +95,7 @@ impl ToolCall for WebFetchCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         // A span containing arguments would also expose them in hop trail records.
         Box::pin(async move {

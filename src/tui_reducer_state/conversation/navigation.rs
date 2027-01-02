@@ -106,6 +106,11 @@ impl AppState {
 
     pub(in crate::tui_reducer_state) fn resume_pending_tool_approval(&mut self) {
         self.prune_pending_approval_order();
+        // An open abort confirmation owns the lower prompt area. Agent-triggered
+        // approvals and clarifies stay queued until that confirmation closes.
+        if self.abort_confirm.is_some() {
+            return;
+        }
         if self.focus.is_modal() {
             self.agents_popup_restore = None;
             return;
@@ -178,7 +183,8 @@ impl AppState {
     /// Whether the user is already busy with, or has queued, an approval or
     /// clarify prompt — a newly arrived one must wait its turn.
     pub(crate) fn has_outstanding_interaction(&self) -> bool {
-        matches!(self.focus, Focus::ToolApproval { .. })
+        self.abort_confirm.is_some()
+            || matches!(self.focus, Focus::ToolApproval { .. })
             || matches!(self.mode, TuiMode::ClarifyPending { .. })
             || self.next_pending_interaction().is_some()
     }

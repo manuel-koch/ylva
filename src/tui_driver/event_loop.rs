@@ -546,7 +546,9 @@ where
                             | MouseEventKind::Drag(_)
                             | MouseEventKind::Moved
                     );
-                    if scroll_input_at_mouse(&state, &mut textarea, mouse) {
+                    if state.abort_confirm.is_none()
+                        && scroll_input_at_mouse(&state, &mut textarea, mouse)
+                    {
                         skip_frame = !action_rx.is_empty();
                         continue;
                     }
@@ -619,6 +621,7 @@ where
                 let session_action_before = session_picker_action(&state);
                 let parameter_cursor_before = state.model_parameters_mut().map(|edit| edit.cursor);
                 let grant_focus_before = state.grant_dialog.as_ref().map(|dialog| dialog.focused);
+                let abort_focus_before = state.abort_confirm.as_ref().map(|dialog| dialog.focus);
                 let engine_save_focus_before = state.engine_save_form().map(|form| form.focus);
                 let is_key_event = matches!(event, TuiEvent::Input(_));
                 let effects = presenter::update(&mut state, event, &textarea_ctx);
@@ -635,6 +638,12 @@ where
                 if is_key_event
                     && grant_focus_before.is_some()
                     && state.grant_dialog.as_ref().map(|dialog| dialog.focused) != grant_focus_before
+                {
+                    mouse_pos = None;
+                }
+                if is_key_event
+                    && abort_focus_before.is_some()
+                    && state.abort_confirm.as_ref().map(|dialog| dialog.focus) != abort_focus_before
                 {
                     mouse_pos = None;
                 }

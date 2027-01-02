@@ -308,6 +308,28 @@ token does not expose its internal signal instant. See
   They must **not** enqueue `AgentEvent::ToolError`: that path clears the
   active tool's cancellation token and advances the queue, which could start
   overlapping requests and reset another stream's pending approval to idle.
+- Every cancelled call must still produce exactly one tool result. A user abort
+  rewrites that result to the abort headline, preserves any gathered output and
+  advances the remaining batch; a whole-turn `Stop` writes the running call's
+  owed error before returning to idle. The `ToolKilled` path writes the running
+  call's owed tool result so the requesting assistant message has a matching tool
+  message on the next provider request; resume-only hydration cannot repair the
+  live turn.
+
+## Cooperative tool cancellation
+
+`ToolCall::run` receives the call's `CancellationToken`, and the executor polls
+the tool before its biased drop branch. A cooperating tool can therefore return
+its own result in the cancellation poll instead of losing everything accumulated
+in its future. `bash` opts in and returns collected stdout/stderr as truncated
+partial output; `board_wait` is user-abortable through the ordinary drop path
+because its wait carries no partial output. These are the only tools that expose
+the user-abort affordance; `write`, `edit` and all other tools keep the drop
+fallback, which also preserves `Stop` behavior for every tool. The runtime
+records the running call id, name, abortability and cancellation reason, and
+rechecks the id on every abort command so a stale confirmation cannot cancel a
+later call. Its confirmation reserves two rows in the lower TUI region like tool
+approval instead of covering the conversation with a popup.
 
 ## Binary result projection
 
@@ -1279,8 +1301,8 @@ motivating case.
   view model owns the bubble ID and expansion state before delivery, so queued messages use the same
   Markdown body, mouse hit-testing and expansion feedback as committed ones; commit moves that
   identity and state into the transcript without reapplying the arrival configuration.
-- `PendingTool::execute` drops the tool future on cancel, so `message_parent` clears its
-  open wait with a drop guard.
+- `PendingTool::execute` drops a non-cooperating tool future on cancel, so
+  `message_parent` clears its open wait with a drop guard.
 
 ## Shared blackboard
 

@@ -26,6 +26,28 @@ use crate::tui_reducer_state::ToolCallState;
 
 use super::bubbles::BubbleStyle;
 
+/// The running-call abort control, immediately left of the duration.
+pub(super) const ABORT_BUTTON_LABEL: &str = "[ ⊘ ]";
+
+pub(super) fn abort_button_width() -> usize {
+    Line::from(ABORT_BUTTON_LABEL).width()
+}
+
+/// Display column of the painted abort button, identified by its exact label
+/// and normal button foreground so argument text cannot become a hit target.
+pub(super) fn abort_button_column(line: &Line<'_>) -> Option<usize> {
+    let mut column = 0;
+    for span in &line.spans {
+        if span.content == ABORT_BUTTON_LABEL
+            && span.style.fg == Some(crate::theme::deny_background_color())
+        {
+            return Some(column);
+        }
+        column += span.width();
+    }
+    None
+}
+
 /// Per-bubble inputs for [`append_tool_bubble_lines`].
 #[derive(Clone, Copy)]
 pub(super) struct ToolBubbleArgs<'a> {
@@ -56,6 +78,24 @@ pub(super) struct ToolBubbleArgs<'a> {
     pub(super) subtype_argument: Option<&'a str>,
     /// Declared filesystem argument keys; also identify matching result attributes.
     pub(super) path_like_arguments: &'static [&'static str],
+    /// Whether this exact running call may be aborted by the user. Supplied by
+    /// the render-time registry; the Presenter never consults a registry.
+    pub(super) user_abortable: bool,
+    /// Suppress every abort button while a dialog targets another call id.
+    pub(super) abort_button_enabled: bool,
+}
+
+impl ToolBubbleArgs<'_> {
+    /// Width reserved before the right-aligned duration for `[ ⊘ ]` and its gap.
+    pub(super) fn abort_button_reserved_width(&self) -> usize {
+        usize::from(self.shows_abort_button()) * (abort_button_width() + 1)
+    }
+
+    pub(super) fn shows_abort_button(&self) -> bool {
+        self.user_abortable
+            && self.abort_button_enabled
+            && matches!(self.state, ToolCallState::Running { .. })
+    }
 }
 
 impl ToolBubbleArgs<'_> {

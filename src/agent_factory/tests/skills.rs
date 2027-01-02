@@ -167,7 +167,7 @@ fn root_subagent_and_storeless_factory_copies_keep_independent_catalogs() {
             .get("load_skill")
             .unwrap()
             .create_call(Uuid::new_v4(), serde_json::json!({"name":"beta"}))
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         assert!(loaded.text().contains("beta PRIVATE BODY"));
@@ -342,7 +342,7 @@ fn completion_eligibility_and_actual_loader_preserve_selection_and_policy() {
         // agent loop's user-approval or grant decision itself.
         let loaded = loader
             .create_call(Uuid::new_v4(), alpha.clone())
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         assert!(loaded.text().contains("alpha PRIVATE BODY"));
@@ -360,7 +360,11 @@ fn completion_eligibility_and_actual_loader_preserve_selection_and_policy() {
             loader.grant_subjects(&beta),
             crate::grants::GrantSubjects::NotGrantable
         );
-        let error = match loader.create_call(Uuid::new_v4(), beta).run().await {
+        let error = match loader
+            .create_call(Uuid::new_v4(), beta)
+            .run(CancellationToken::new())
+            .await
+        {
             Ok(_) => panic!("excluded skill must not load"),
             Err(error) => error,
         };
@@ -446,7 +450,7 @@ fn factory_root_catalog_is_retained_and_immutable_across_source_edits() {
             assert_eq!(loader.grant_subjects(&arguments), expected_grant);
             let loaded = loader
                 .create_call(Uuid::new_v4(), arguments)
-                .run()
+                .run(CancellationToken::new())
                 .await
                 .unwrap();
             assert!(loaded.text().contains(expected_body));
@@ -459,7 +463,7 @@ fn factory_root_catalog_is_retained_and_immutable_across_source_edits() {
         ));
         assert!(loader
             .create_call(Uuid::new_v4(), gamma_arguments)
-            .run()
+            .run(CancellationToken::new())
             .await
             .is_err());
 
@@ -497,7 +501,7 @@ fn factory_root_catalog_is_retained_and_immutable_across_source_edits() {
             .get("load_skill")
             .unwrap()
             .create_call(Uuid::new_v4(), serde_json::json!({"name": "alpha"}))
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         assert!(loaded.text().contains("CHANGED PRIVATE BODY"));

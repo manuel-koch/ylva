@@ -22,6 +22,242 @@ use super::super::input::completion_textarea_context;
 use crate::skills::policy::{EligibleSkill, SkillCompletionCatalog};
 use crate::tui_reducer_state::{DraftPreservationContract, InlineCompletionLayout};
 
+fn tool_start_update(id: Uuid, run_id: Option<Uuid>) -> UiUpdate {
+    UiUpdate::ToolStart {
+        id,
+        name: "bash".to_string(),
+        arguments: serde_json::json!({"command": "sleep 300"}),
+        content_sections: vec![],
+        title_arguments: vec![],
+        run_id,
+    }
+}
+
+fn tool_done_update(id: Uuid, run_id: Option<Uuid>) -> UiUpdate {
+    UiUpdate::ToolDone {
+        id,
+        name: "bash".to_string(),
+        result_section: crate::tui_reducer_state::ResultSection::plain("done"),
+        summary: vec![],
+        duration: Duration::ZERO,
+        duration_available: true,
+        content_sections: vec![],
+        run_id,
+    }
+}
+
+fn tool_error_update(id: Uuid, run_id: Option<Uuid>) -> UiUpdate {
+    UiUpdate::ToolError {
+        id,
+        error: "failed".to_string(),
+        duration: Duration::ZERO,
+        duration_available: true,
+        content_sections: vec![],
+        run_id,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TerminalToolUpdate {
+    Done,
+    Error,
+    Killed,
+}
+
+impl TerminalToolUpdate {
+    fn for_call(self, id: Uuid) -> UiUpdate {
+        match self {
+            Self::Done => tool_done_update(id, None),
+            Self::Error => tool_error_update(id, None),
+            Self::Killed => UiUpdate::ToolKilled { id, run_id: None },
+        }
+    }
+}
+
+async fn record_driver_update(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    command_tx: &mpsc::Sender<AgentCommand>,
+    update: &UiUpdate,
+    pending_run_ids: &mut PendingRunIds,
+) {
+    let context = textarea_ctx_from(textarea);
+    process_one_update(
+        state,
+        textarea,
+        command_tx,
+        &context,
+        update,
+        &mut MouseDrag::default(),
+        &mut NoopClipboard,
+        pending_run_ids,
+    )
+    .await;
+}
+
+async fn execute_abort_effect(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    command_tx: &mpsc::Sender<AgentCommand>,
+    id: Uuid,
+    reason: &str,
+    pending_run_ids: &mut PendingRunIds,
+) {
+    let outcome = execute_effects(
+        state,
+        textarea,
+        command_tx,
+        vec![Effect::AbortTool {
+            id,
+            reason: reason.to_string(),
+        }],
+        &mut MouseDrag::default(),
+        &mut NoopClipboard,
+        pending_run_ids,
+    )
+    .await;
+    assert_eq!(outcome, ActionOutcome::Continue);
+}
+
+#[tokio::test]
+async fn abort_tool_routes_a_root_call_as_a_bare_command_with_the_reason_verbatim() {
+    let (mut state, mut textarea, command_tx, mut command_rx) = setup();
+    let mut pending_run_ids = PendingRunIds::default();
+    let tool_id = Uuid::new_v4();
+    let reason = "  stop: wrong arguments\nand this line stays intact  ";
+
+    record_driver_update(
+        &mut state,
+        &mut textarea,
+        &command_tx,
+        &tool_start_update(tool_id, None),
+        &mut pending_run_ids,
+    )
+    .await;
+    execute_abort_effect(
+        &mut state,
+        &mut textarea,
+        &command_tx,
+        tool_id,
+        reason,
+        &mut pending_run_ids,
+    )
+    .await;
+
+    assert_eq!(
+        command_rx.try_recv(),
+        Ok(AgentCommand::AbortTool {
+            id: tool_id,
+            reason: reason.to_string(),
+        })
+    );
+    assert!(command_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn abort_tool_routes_a_subagent_call_to_its_owning_run() {
+    let (mut state, mut textarea, command_tx, mut command_rx) = setup();
+    let mut pending_run_ids = PendingRunIds::default();
+    let tool_id = Uuid::new_v4();
+    let subagent_run_id = Uuid::new_v4();
+    state.start_subagent_run(crate::tui_reducer_state::SubagentRunInfo {
+        run_id: subagent_run_id,
+        bubble_id: Uuid::new_v4(),
+        agent_type: "reviewer".to_string(),
+        task: "review".to_string(),
+        label: "Review".to_string(),
+    });
+
+    record_driver_update(
+        &mut state,
+        &mut textarea,
+        &command_tx,
+        &tool_start_update(tool_id, Some(subagent_run_id)),
+        &mut pending_run_ids,
+    )
+    .await;
+    execute_abort_effect(
+        &mut state,
+        &mut textarea,
+        &command_tx,
+        tool_id,
+        "subagent reason",
+        &mut pending_run_ids,
+    )
+    .await;
+
+    assert_eq!(
+        command_rx.try_recv(),
+        Ok(AgentCommand::ForSubagent {
+            run_id: subagent_run_id,
+            command: Box::new(AgentCommand::AbortTool {
+                id: tool_id,
+                reason: "subagent reason".to_string(),
+            }),
+        })
+    );
+    assert!(command_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn abort_tool_sends_nothing_for_an_unknown_or_already_finished_call() {
+    for terminal_update in [
+        TerminalToolUpdate::Done,
+        TerminalToolUpdate::Error,
+        TerminalToolUpdate::Killed,
+    ] {
+        let (mut state, mut textarea, command_tx, mut command_rx) = setup();
+        let mut pending_run_ids = PendingRunIds::default();
+        let tool_id = Uuid::new_v4();
+
+        execute_abort_effect(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            tool_id,
+            "unknown",
+            &mut pending_run_ids,
+        )
+        .await;
+        assert!(
+            command_rx.try_recv().is_err(),
+            "an unknown call id must not default to a root abort"
+        );
+
+        record_driver_update(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            &tool_start_update(tool_id, None),
+            &mut pending_run_ids,
+        )
+        .await;
+        let terminal_update = terminal_update.for_call(tool_id);
+        record_driver_update(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            &terminal_update,
+            &mut pending_run_ids,
+        )
+        .await;
+        execute_abort_effect(
+            &mut state,
+            &mut textarea,
+            &command_tx,
+            tool_id,
+            "finished",
+            &mut pending_run_ids,
+        )
+        .await;
+
+        assert!(
+            command_rx.try_recv().is_err(),
+            "a terminal update must make a later abort a no-op: {terminal_update:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn terminal_updates_preserve_duration_availability_into_bubbles() {
     for (is_error, duration_available, duration) in [

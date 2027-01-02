@@ -239,6 +239,10 @@ impl Tool for BoardWaitTool {
         ApprovalCheck::tool(ApprovalVerdict::AutoApproved, Self::APPROVAL_RULE)
     }
 
+    fn user_abortable(&self) -> bool {
+        true
+    }
+
     fn grant_subjects(&self, _arguments: &Value) -> crate::grants::GrantSubjects {
         crate::grants::GrantSubjects::Single(crate::grants::GrantSubject::Unconditional)
     }
@@ -287,6 +291,10 @@ impl ToolCall for BoardWaitCall {
         self.effective_seconds() + TIMEOUT_MARGIN_SECS
     }
 
+    fn user_abortable(&self) -> bool {
+        true
+    }
+
     fn argument_order(&self, key: &str) -> usize {
         self.as_tool().argument_order(key)
     }
@@ -302,6 +310,7 @@ impl ToolCall for BoardWaitCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         async move {
             let failed = |message: String| ToolError::failed(BoardWaitTool::NAME, message);

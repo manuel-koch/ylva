@@ -1011,7 +1011,7 @@ fn loader_delivers_snapshot_and_rejects_adversarial_names_without_side_effects()
         );
         let first = tool
             .create_call(uuid::Uuid::new_v4(), serde_json::json!({"name":"alpha"}))
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         assert!(first.requires_complete_delivery());
@@ -1036,7 +1036,7 @@ fn loader_delivers_snapshot_and_rejects_adversarial_names_without_side_effects()
         std::fs::remove_file(temporary.path().join("alpha/SKILL.md")).unwrap();
         let repeated = tool
             .create_call(uuid::Uuid::new_v4(), serde_json::json!({"name":"alpha"}))
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(first.text(), repeated.text());
@@ -1048,7 +1048,7 @@ fn loader_delivers_snapshot_and_rejects_adversarial_names_without_side_effects()
             ));
             assert!(tool
                 .create_call(uuid::Uuid::new_v4(), args)
-                .run()
+                .run(tokio_util::sync::CancellationToken::new())
                 .await
                 .is_err());
         }
@@ -1067,7 +1067,7 @@ fn loader_delivers_snapshot_and_rejects_adversarial_names_without_side_effects()
         let denied = crate::agent::tools::load_skill::LoadSkillTool::new(callable, denied_context);
         assert!(denied
             .create_call(uuid::Uuid::new_v4(), serde_json::json!({"name":"alpha"}))
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .is_err());
     });

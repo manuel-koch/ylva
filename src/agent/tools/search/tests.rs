@@ -344,7 +344,10 @@ fn runtime_token_budget_caps_search_results_and_marks_them_truncated() {
         );
         call.set_runtime_output_token_limit(Some(3));
 
-        let result = call.run().await.expect("search result");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("search result");
 
         assert!(crate::llm::TokenEstimator::Tiktoken.estimate_tokens(&result.text()) <= 3);
         assert_eq!(result.metadata().expect("metadata")["truncated"], true);

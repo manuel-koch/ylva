@@ -263,10 +263,11 @@ impl ToolCall for GatedReadCall {
     }
     fn run(
         self: Box<Self>,
+        cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Box<dyn tools::ToolCallResult>, tools::ToolError>> {
         Box::pin(async move {
             self.release.notified().await;
-            self.inner.run().await
+            self.inner.run(cancel).await
         })
     }
 }

@@ -211,7 +211,7 @@ impl AppState {
     /// Gives back the overlay parked by `park_slash_overlay` once no prompt
     /// is visible any more.
     pub(crate) fn restore_slash_overlay(&mut self) {
-        if self.is_approval_pending() {
+        if self.prompt_is_visible() || self.abort_confirm.is_some() {
             return;
         }
         if let Some(overlay) = self.parked_slash_overlay.take() {

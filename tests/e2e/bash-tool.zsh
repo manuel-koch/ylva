@@ -53,3 +53,26 @@ for n in $(seq 1 5) ; do
 done
 ```
 __EOT__
+
+
+separator
+
+ylva --auto-approve-spawn --auto-approve-bash << '__EOT__'
+Run the following two tasks sequentially in same subagent and let it report the output:
+- read documents and summarize each document by five sentences
+    - `docs/cli-options.md`
+    - `docs/configuration.md`
+    - `docs/persistence.md`
+    - `docs/architecture-design-records/0001-use-lefthook-and-conventional-commits-for-git-conventions.md`
+- run `tests/e2e/long-running.bash 5`
+
+While the subagent is busy, do the following:
+
+Run the following command exactly like given (as-is, don't re-write/collapse linebreaks, supply a label for it ) in bash:
+```shell
+for n in $(seq 1 30) ; do
+  echo "$(date) lorem ipsum"
+  sleep 3
+done
+```
+__EOT__

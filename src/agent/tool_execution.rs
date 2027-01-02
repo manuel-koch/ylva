@@ -13,6 +13,11 @@
 // limitations under the License.
 
 use super::*;
+
+/// Short upper bound for a cooperative tool to drain partial output after
+/// cancellation. Non-cooperative tools still use the drop fallback.
+const CANCELLATION_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// A queued tool call awaiting approval, with its tool-defined timeout.
 ///
 /// Once approved, [`PendingTool::execute`] runs the tool in its own task and
@@ -71,28 +76,35 @@ impl PendingTool {
         tokio::spawn(crate::active_session::scope(
             session_id,
             async move {
-                let mut started_at = None;
+                let started_at = std::time::Instant::now();
+                let mut tool_future = Box::pin(async {
+                    let result = self.call.run(run_cancel.clone()).await;
+                    let elapsed = started_at.elapsed();
+                    (result, elapsed)
+                });
                 let outcome = tokio::select! {
                     biased;
+                    result = tokio::time::timeout(Duration::from_secs(timeout_secs), &mut tool_future) => result,
                     _ = run_cancel.cancelled() => {
-                        let _ = agent_tx
-                            .send((
-                                generation,
-                                AgentEvent::ToolKilled {
-                                    id,
-                                    name: name.clone(),
-                                },
-                            ))
-                            .await;
-                        return;
+                        // Cancellation is cooperative: give the tool one short
+                        // chance to drain and return partial output before the
+                        // drop fallback discards it.
+                        match tokio::time::timeout(CANCELLATION_DRAIN_TIMEOUT, &mut tool_future).await {
+                            Ok(result) => Ok(result),
+                            Err(_) => {
+                                let _ = agent_tx
+                                    .send((
+                                        generation,
+                                        AgentEvent::ToolKilled {
+                                            id,
+                                            name: name.clone(),
+                                        },
+                                    ))
+                                    .await;
+                                return;
+                            }
+                        }
                     }
-                    result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
-                        let start = std::time::Instant::now();
-                        started_at = Some(start);
-                        let result = self.call.run().await;
-                        let elapsed = start.elapsed();
-                        (result, elapsed)
-                    }) => result,
                 };
                 match outcome {
                     Ok((Ok(tool_output), duration)) => {
@@ -166,7 +178,6 @@ impl PendingTool {
                             .await;
                     }
                     Err(_elapsed) => {
-                        let measured_duration = started_at.map(|start| start.elapsed());
                         let message = format!("Tool '{name}' timed out after {timeout_secs}s");
                         let _ = agent_tx
                             .send((
@@ -177,8 +188,8 @@ impl PendingTool {
                                     error: message,
                                     output: None,
                                     is_output_truncated: false,
-                                    duration: measured_duration.unwrap_or_default(),
-                                    duration_measured: measured_duration.is_some(),
+                                    duration: started_at.elapsed(),
+                                    duration_measured: true,
                                     content_sections: pending_content_sections,
                                 },
                             ))

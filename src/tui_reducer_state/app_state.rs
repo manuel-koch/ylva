@@ -153,6 +153,8 @@ pub struct AppState {
 
     /// Second page of the tool-approval prompt, shown over it.
     pub grant_dialog: Option<GrantDialogState>,
+    /// Modal confirmation for aborting one exact running tool call.
+    pub abort_confirm: Option<super::AbortConfirmState>,
 
     // ── clarify banner ───────────────────────────────────────────────────────
     pub clarify_banner_state: ClarifyBannerState,
@@ -416,6 +418,7 @@ impl AppState {
             board_popup: BoardPopupState::default(),
             board: None,
             grant_dialog: None,
+            abort_confirm: None,
 
             clarify_banner_state: ClarifyBannerState::default(),
 

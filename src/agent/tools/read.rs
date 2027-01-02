@@ -413,6 +413,7 @@ impl ToolCall for ReadCall {
     }
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         let raw_arguments = self.raw_arguments;
         let runtime_output_token_limit = self.runtime_output_token_limit;

@@ -64,6 +64,8 @@ fn tool_bubble_abbreviates_only_declared_home_path_attributes() {
                             display_title_override: None,
                             subtype_argument: None,
                             path_like_arguments: if declared { &["path"] } else { &[] },
+                            user_abortable: false,
+                            abort_button_enabled: false,
                         },
                         &mut vec![],
                         1024,
@@ -157,6 +159,8 @@ fn skill_source_uses_home_label_without_rewriting_instructions() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut vec![],
         1024,
@@ -208,7 +212,7 @@ fn load_skill_bubble_keeps_name_primary_and_source_in_expanded_body() {
         let arguments = serde_json::json!({"name": "unslop"});
         let result = tool
             .create_call(uuid::Uuid::new_v4(), arguments.clone())
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         let canonical_source = source
@@ -295,6 +299,8 @@ fn load_skill_bubble_keeps_name_primary_and_source_in_expanded_body() {
                         display_title_override: None,
                         subtype_argument: None,
                         path_like_arguments: &[],
+                        user_abortable: false,
+                        abort_button_enabled: false,
                     },
                     &mut vec![],
                     512,
@@ -401,6 +407,8 @@ fn split_tool_layout_preserves_chrome_body_and_hit_ranges() {
                     display_title_override: None,
                     subtype_argument: None,
                     path_like_arguments: &[],
+                    user_abortable: false,
+                    abort_button_enabled: false,
                 };
                 let mut complete = vec![Line::from("preceding entry")];
                 let mut hit_ranges = vec![];
@@ -498,6 +506,8 @@ fn tool_bubble_renders_markdown_content_section_as_prose_not_code() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -562,6 +572,8 @@ fn tool_bubble_renders_execution_error_content_literally() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -615,6 +627,8 @@ fn bash_exit_error_collapsed_shows_header_only_and_expanded_output_is_neutral() 
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut bubble_title_rows,
             80,
@@ -697,6 +711,8 @@ fn edit_error_bubble_collapsed_shows_error_only_and_expanded_shows_searched_text
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &["path"],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut bubble_title_rows,
             80,
@@ -765,6 +781,8 @@ fn replayed_error_bubble_shows_only_measured_duration_including_zero() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             80,
@@ -813,6 +831,8 @@ fn completed_subagent_bubble_omits_unknown_duration_but_shows_measured_zero() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             80,
@@ -859,6 +879,8 @@ fn failed_subagent_status_is_red_in_root_and_header_bubble_titles() {
                     display_title_override,
                     subtype_argument: None,
                     path_like_arguments: &[],
+                    user_abortable: false,
+                    abort_button_enabled: false,
                 },
                 &mut bubble_title_rows,
                 80,
@@ -911,6 +933,8 @@ fn queued_subagent_bubble_shows_static_glyph_not_spinner() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -962,6 +986,8 @@ fn running_subagent_bubble_shows_spinner_not_queued_glyph() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -1007,6 +1033,8 @@ fn running_bash_bubble_shows_elapsed_seconds() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -1044,6 +1072,8 @@ fn running_board_wait_title(title_arguments: Vec<(String, serde_json::Value)>) -
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -1118,6 +1148,8 @@ fn subagent_bubble_hides_run_id_from_title() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -1173,6 +1205,8 @@ fn display_title_override_replaces_title_cased_tool_name() {
             display_title_override: Some("Subagent"),
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut bubble_title_rows,
         80,
@@ -1224,6 +1258,8 @@ fn collapsed_bash_shows_label_below_primary_and_right_aligned_time() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             width,
@@ -1293,6 +1329,8 @@ fn collapsed_bash_label_matches_expanded_content_style() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             80,
@@ -1369,6 +1407,8 @@ fn collapsed_bash_label_is_visible_in_each_call_state() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             80,
@@ -1441,6 +1481,8 @@ fn collapsed_bash_label_wraps_and_blank_labels_are_omitted() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             18,
@@ -1478,6 +1520,8 @@ fn collapsed_bash_label_is_not_a_command_when_command_is_missing() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut vec![],
         40,
@@ -1533,6 +1577,8 @@ fn expanded_body_lists_result_pairs_first_and_output_last() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut vec![],
         60,
@@ -1579,6 +1625,8 @@ fn expanded_arguments_render_under_arguments_section() {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         },
         &mut vec![],
         80,
@@ -1636,6 +1684,8 @@ fn board_write_expanded_arguments_omit_the_multiline_text_but_keep_other_argumen
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             80,
@@ -1688,6 +1738,8 @@ fn board_write_text_section_renders_as_markdown() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut vec![],
             80,
@@ -1750,6 +1802,8 @@ fn canonical_path_prop_is_abbreviated_like_other_path_arguments() {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &["path", "canonical_path"],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &mut bubble_title_rows,
             120,
@@ -1776,4 +1830,102 @@ fn canonical_path_prop_is_abbreviated_like_other_path_arguments() {
         !collapsed.contains("canonical_path="),
         "the collapsed line keeps the supplied path only: {collapsed:?}"
     );
+}
+
+fn abort_title(collapsed: bool, enabled: bool, abortable: bool, width: usize) -> Line<'static> {
+    let state = ToolCallState::Running {
+        arguments: serde_json::json!({"command": "a very long command that must be truncated"}),
+        content_sections: vec![],
+        title_arguments: vec![(
+            "command".to_string(),
+            serde_json::json!("a very long command that must be truncated"),
+        )],
+        progress_arguments: vec![],
+    };
+    let mut lines = vec![];
+    append_tool_bubble_lines(
+        &mut lines,
+        ToolBubbleArgs {
+            id: uuid::Uuid::new_v4(),
+            name: "bash",
+            state: &state,
+            collapsed,
+            spinner_frame: 0,
+            elapsed_seconds: Some(12),
+            display_title_override: None,
+            subtype_argument: None,
+            path_like_arguments: &[],
+            user_abortable: abortable,
+            abort_button_enabled: enabled,
+        },
+        &mut vec![],
+        width,
+    );
+    lines.remove(0)
+}
+
+#[test]
+fn abort_button_sits_immediately_left_of_duration_in_both_title_modes() {
+    for collapsed in [true, false] {
+        let line = abort_title(collapsed, true, true, 60);
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(text.ends_with("[ ⊘ ] 12s"), "{collapsed}: {text:?}");
+        assert_eq!(line.width(), 3 + 60, "{collapsed}: {text:?}");
+        let button = line
+            .spans
+            .iter()
+            .find(|span| span.content == super::ABORT_BUTTON_LABEL)
+            .expect("abort span");
+        assert_eq!(button.style.fg, Some(crate::theme::deny_background_color()));
+        assert!(super::abort_button_column(&line).is_some());
+    }
+}
+
+#[test]
+fn abort_button_requires_running_abortable_and_dialog_enabled_call() {
+    for (enabled, abortable) in [(false, true), (true, false), (false, false)] {
+        for collapsed in [true, false] {
+            let line = abort_title(collapsed, enabled, abortable, 60);
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert!(!text.contains("[ ⊘ ]"), "{text:?}");
+            assert!(text.ends_with("12s"), "{text:?}");
+            assert!(super::abort_button_column(&line).is_none());
+        }
+    }
+}
+
+#[test]
+fn non_running_abortable_call_never_shows_abort_button() {
+    let state = ToolCallState::Done {
+        arguments: serde_json::json!({}),
+        content_sections: vec![],
+        title_arguments: vec![],
+        result_section: crate::tui_reducer_state::ResultSection::plain(""),
+        summary: vec![],
+        duration: std::time::Duration::from_secs(12),
+        duration_available: true,
+    };
+    let bubble = ToolBubbleArgs {
+        id: uuid::Uuid::new_v4(),
+        name: "bash",
+        state: &state,
+        collapsed: true,
+        spinner_frame: 0,
+        elapsed_seconds: None,
+        display_title_override: None,
+        subtype_argument: None,
+        path_like_arguments: &[],
+        user_abortable: true,
+        abort_button_enabled: true,
+    };
+    assert!(!bubble.shows_abort_button());
+    assert_eq!(bubble.abort_button_reserved_width(), 0);
 }

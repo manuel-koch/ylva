@@ -212,7 +212,9 @@ async fn nonexistent_file_returns_error() {
     let args = make_args_search_replace("/no/such/file.txt", "x", "y");
     let id = uuid::Uuid::new_v4();
     let call = create_edit_call(id, args, DEFAULT_TOOL_TIMEOUT_SECS);
-    let result = Box::new(call).run().await;
+    let result = Box::new(call)
+        .run(tokio_util::sync::CancellationToken::new())
+        .await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("does not exist"));
 }
@@ -222,7 +224,9 @@ async fn nonexistent_file_via_line_range_returns_error() {
     let args = make_args_line_range("/no/such/file.txt", 1, 1, "x");
     let id = uuid::Uuid::new_v4();
     let call = create_edit_call(id, args, DEFAULT_TOOL_TIMEOUT_SECS);
-    let result = Box::new(call).run().await;
+    let result = Box::new(call)
+        .run(tokio_util::sync::CancellationToken::new())
+        .await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("does not exist"));
 }
@@ -286,7 +290,10 @@ async fn run_writes_patched_content() {
     let args = make_args_search_replace(&path, "beta", "gamma");
     let id = uuid::Uuid::new_v4();
     let call = create_edit_call(id, args, DEFAULT_TOOL_TIMEOUT_SECS);
-    Box::new(call).run().await.unwrap();
+    Box::new(call)
+        .run(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(written, "alpha\ngamma\n");
 }
@@ -306,7 +313,10 @@ async fn run_refuses_symlink_swapped_after_approval() {
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&victim, &path).unwrap();
 
-    let Err(error) = Box::new(call).run().await else {
+    let Err(error) = Box::new(call)
+        .run(tokio_util::sync::CancellationToken::new())
+        .await
+    else {
         panic!("swap must be refused");
     };
     assert!(error.to_string().contains("now resolves"), "{error}");
@@ -379,7 +389,10 @@ async fn edit_result_content_sections_returns_diff_after_run() {
     let path = file.path().to_str().unwrap().to_string();
     let args = make_args_search_replace(&path, "hello", "hi");
     let call = create_edit_call(uuid::Uuid::new_v4(), args, DEFAULT_TOOL_TIMEOUT_SECS);
-    let result = Box::new(call).run().await.unwrap();
+    let result = Box::new(call)
+        .run(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
     let sections = result.content_sections();
     assert_eq!(sections.len(), 1, "diff section must be present after run");
     assert!(
@@ -569,7 +582,7 @@ async fn failing_edit_call_run_returns_error() {
     let id = uuid::Uuid::new_v4();
     let args = make_args_search_replace("/no/such/file.txt", "x", "y");
     let call = tool.create_call(id, args);
-    let result = call.run().await;
+    let result = call.run(tokio_util::sync::CancellationToken::new()).await;
     assert!(result.is_err());
 }
 

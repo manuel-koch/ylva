@@ -25,6 +25,17 @@ fn make_bash_args(command: &str) -> BashInputArgs {
     }
 }
 
+fn run_bash_without_cancellation(
+    args: BashInputArgs,
+    timeout_secs: u64,
+) -> impl std::future::Future<Output = Result<BashResult, ToolError>> {
+    run_bash(
+        args,
+        timeout_secs,
+        tokio_util::sync::CancellationToken::new(),
+    )
+}
+
 // ── needs_approval ────────────────────────────────────────────────────────
 
 #[test]
@@ -439,7 +450,7 @@ fn needs_approval_is_unaffected_by_label() {
 #[test]
 fn bash_happy_path_echo() {
     run_locked(async {
-        let result = run_bash(make_bash_args("echo hello"), 5).await;
+        let result = run_bash_without_cancellation(make_bash_args("echo hello"), 5).await;
         let result = result.expect("echo should succeed");
         assert!(
             result.output.contains("hello"),
@@ -453,9 +464,10 @@ fn bash_happy_path_echo() {
 fn bash_merges_stdout_and_stderr() {
     run_locked(async {
         // Write to both stdout and stderr; both should appear in output.
-        let result = run_bash(make_bash_args("echo stdout; echo stderr >&2"), 5)
-            .await
-            .expect("command should succeed");
+        let result =
+            run_bash_without_cancellation(make_bash_args("echo stdout; echo stderr >&2"), 5)
+                .await
+                .expect("command should succeed");
         assert!(result.output.contains("stdout"), "stdout missing");
         assert!(result.output.contains("stderr"), "stderr missing");
     });
@@ -466,7 +478,7 @@ fn bash_merges_stdout_and_stderr() {
 #[test]
 fn bash_non_zero_exit_returns_tool_error() {
     run_locked(async {
-        let result = run_bash(make_bash_args("exit 42"), 5).await;
+        let result = run_bash_without_cancellation(make_bash_args("exit 42"), 5).await;
         let error = result.expect_err("non-zero exit must be an error");
         let message = error.to_string();
         assert!(
@@ -479,7 +491,8 @@ fn bash_non_zero_exit_returns_tool_error() {
 #[test]
 fn bash_non_zero_exit_keeps_header_single_line_and_output_separate() {
     run_locked(async {
-        let result = run_bash(make_bash_args("echo before_exit; exit 1"), 5).await;
+        let result =
+            run_bash_without_cancellation(make_bash_args("echo before_exit; exit 1"), 5).await;
         let error = result.expect_err("non-zero exit must be an error");
         assert_eq!(
             error.to_string(),
@@ -502,7 +515,8 @@ fn bash_non_zero_exit_keeps_header_single_line_and_output_separate() {
 #[test]
 fn bash_timeout_header_names_timeout_and_keeps_partial_output() {
     run_locked(async {
-        let result = run_bash(make_bash_args("echo before_timeout; sleep 30"), 1).await;
+        let result =
+            run_bash_without_cancellation(make_bash_args("echo before_timeout; sleep 30"), 1).await;
         let error = result.expect_err("timeout must be an error");
         assert_eq!(
             error.to_string(),
@@ -523,7 +537,11 @@ fn bash_child_does_not_inherit_the_run_report_path() {
     run_locked(async {
         let name = crate::run_report::RUN_REPORT_PATH_ENVIRONMENT_VARIABLE;
         std::env::set_var(name, "/home/user/report.json");
-        let result = run_bash(make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")), 10).await;
+        let result = run_bash_without_cancellation(
+            make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")),
+            10,
+        )
+        .await;
         std::env::remove_var(name);
         let result = result.expect("command should succeed");
         assert_eq!(result.output.trim(), "[unset]");
@@ -535,7 +553,11 @@ fn bash_child_does_not_inherit_the_request_dump_path() {
     run_locked(async {
         let name = crate::http::REQUEST_DUMP_PATH_ENVIRONMENT_VARIABLE;
         std::env::set_var(name, "/home/user/dumps/request");
-        let result = run_bash(make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")), 10).await;
+        let result = run_bash_without_cancellation(
+            make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")),
+            10,
+        )
+        .await;
         std::env::remove_var(name);
         let result = result.expect("command should succeed");
         assert_eq!(result.output.trim(), "[unset]");
@@ -547,7 +569,11 @@ fn bash_child_does_not_inherit_the_token_usage_dump_path() {
     run_locked(async {
         let name = crate::llm::token_usage::TOKEN_USAGE_DUMP_PATH_ENVIRONMENT_VARIABLE;
         std::env::set_var(name, "/home/user/dumps/token_usage.jsonl");
-        let result = run_bash(make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")), 10).await;
+        let result = run_bash_without_cancellation(
+            make_bash_args(&format!("echo \"[${{{name}-unset}}]\"")),
+            10,
+        )
+        .await;
         std::env::remove_var(name);
         let result = result.expect("command should succeed");
         assert_eq!(result.output.trim(), "[unset]");
@@ -560,11 +586,13 @@ fn bash_child_sees_the_calling_session_id_and_never_an_inherited_one() {
         let name = crate::active_session::SESSION_ID_ENVIRONMENT_VARIABLE;
         let command = format!("echo \"[${{{name}-unset}}]\"");
         std::env::set_var(name, "inherited");
-        let without_session = run_bash(make_bash_args(&command), 10).await;
+        let without_session = run_bash_without_cancellation(make_bash_args(&command), 10).await;
         let session_id = uuid::Uuid::new_v4();
-        let with_session =
-            crate::active_session::scope(Some(session_id), run_bash(make_bash_args(&command), 10))
-                .await;
+        let with_session = crate::active_session::scope(
+            Some(session_id),
+            run_bash_without_cancellation(make_bash_args(&command), 10),
+        )
+        .await;
         std::env::remove_var(name);
         assert_eq!(without_session.expect("run").output.trim(), "[unset]");
         assert_eq!(
@@ -581,7 +609,7 @@ fn bash_non_zero_exit_code_is_preserved_when_output_is_capped() {
             "for ((i=0; i<{}; i++)); do echo line; done; exit 7",
             BASH_OUTPUT_LIMIT_LINES + 1
         );
-        let error = run_bash(make_bash_args(&command), 10)
+        let error = run_bash_without_cancellation(make_bash_args(&command), 10)
             .await
             .expect_err("exit 7 must fail even when output is capped");
         assert!(error.to_string().contains("code 7"), "{error}");
@@ -599,7 +627,7 @@ fn bash_non_zero_exit_code_is_preserved_when_output_is_capped() {
 fn bash_output_truncated_at_cap() {
     run_locked(async {
         // Generate more lines than the 1000-line cap so truncation kicks in.
-        let result = run_bash(make_bash_args("yes | head -n 2000"), 10)
+        let result = run_bash_without_cancellation(make_bash_args("yes | head -n 2000"), 10)
             .await
             .expect("command should succeed");
         assert!(result.truncated, "output should be marked as truncated");
@@ -626,7 +654,7 @@ fn bash_output_truncated_at_byte_cap_with_few_huge_lines() {
             "for i in 1 2 3; do head -c {} /dev/zero | tr '\\0' 'a'; echo; done",
             BASH_OUTPUT_LIMIT_BYTES
         );
-        let result = run_bash(make_bash_args(&command), 10)
+        let result = run_bash_without_cancellation(make_bash_args(&command), 10)
             .await
             .expect("command should succeed");
         assert!(result.truncated, "output should be marked as truncated");
@@ -670,7 +698,7 @@ fn bash_output_far_above_the_cap_is_drained_and_capped() {
         // command must not block on a full pipe, and only the cap is kept.
         let command = "head -c 100000000 /dev/zero | tr '\\0' 'a' | fold -w 80; \
             head -c 50000000 /dev/zero | tr '\\0' 'b'";
-        let result = run_bash(make_bash_args(command), 60)
+        let result = run_bash_without_cancellation(make_bash_args(command), 60)
             .await
             .expect("command should succeed");
         assert!(result.truncated);
@@ -682,9 +710,10 @@ fn bash_output_far_above_the_cap_is_drained_and_capped() {
 #[test]
 fn bash_invalid_utf8_output_does_not_stop_later_lines() {
     run_locked(async {
-        let result = run_bash(make_bash_args("printf 'a\\377b\\nlater\\n'"), 10)
-            .await
-            .expect("command should succeed");
+        let result =
+            run_bash_without_cancellation(make_bash_args("printf 'a\\377b\\nlater\\n'"), 10)
+                .await
+                .expect("command should succeed");
         assert!(result.output.contains("later"), "{:?}", result.output);
     });
 }
@@ -699,7 +728,7 @@ fn bash_single_unterminated_line_over_byte_cap_keeps_prefix() {
             "head -c {} /dev/zero | tr '\\0' 'a'",
             BASH_OUTPUT_LIMIT_BYTES + 50_000
         );
-        let result = run_bash(make_bash_args(&command), 10)
+        let result = run_bash_without_cancellation(make_bash_args(&command), 10)
             .await
             .expect("command should succeed");
         assert!(result.truncated, "output should be marked as truncated");
@@ -731,7 +760,9 @@ fn bash_timeout_kills_process_group() {
         // `sleep 60` will be killed well before 60 s because we pass a 1 s
         // timeout. We create a sub-shell that itself spawns a background
         // grandchild; the process-group kill must reap it too.
-        let result = run_bash(make_bash_args("bash -c 'sleep 60 &' ; sleep 60"), 1).await;
+        let result =
+            run_bash_without_cancellation(make_bash_args("bash -c 'sleep 60 &' ; sleep 60"), 1)
+                .await;
         let error = result.expect_err("sleep should be killed by timeout");
         assert!(
             error.to_string().contains("timed out"),
@@ -741,7 +772,89 @@ fn bash_timeout_kills_process_group() {
     });
 }
 
-// ── cancellation (future drop) ────────────────────────────────────────────
+// ── cancellation ──────────────────────────────────────────────────────────
+
+#[test]
+fn bash_cancellation_keeps_collected_output_and_marks_it_truncated() {
+    run_locked(async {
+        let directory = tempfile::TempDir::new().expect("tempdir");
+        let started_marker = directory.path().join("started");
+        let command = format!(
+            "printf 'first line\\nsecond line\\n'; touch '{}'; sleep 30",
+            started_marker.display()
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let handle = tokio::spawn(run_bash(make_bash_args(&command), 30, cancel.clone()));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !tokio::fs::try_exists(&started_marker)
+                .await
+                .expect("started marker can be inspected")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Let the pipe readers consume the lines written before the marker.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        })
+        .await
+        .expect("command prints its lines and starts sleeping");
+        cancel.cancel();
+
+        let error = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cancellation finishes promptly")
+            .expect("bash task does not panic")
+            .expect_err("cancellation must return a ToolError");
+        assert_eq!(error.to_string(), "Tool 'bash' failed: aborted by user");
+        let output = error
+            .output()
+            .expect("collected output survives cancellation");
+        assert!(output.contains("first line"), "{output:?}");
+        assert!(output.contains("second line"), "{output:?}");
+        assert!(
+            error.is_output_truncated(),
+            "a process killed before finishing always has partial output"
+        );
+    });
+}
+
+#[test]
+fn bash_cancellation_preserves_output_even_when_the_collector_hit_its_cap() {
+    run_locked(async {
+        let directory = tempfile::TempDir::new().expect("tempdir");
+        let started_marker = directory.path().join("started");
+        let command = format!(
+            "yes collected-line | head -n {}; touch '{}'; sleep 30",
+            BASH_OUTPUT_LIMIT_LINES + 100,
+            started_marker.display()
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let handle = tokio::spawn(run_bash(make_bash_args(&command), 30, cancel.clone()));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !tokio::fs::try_exists(&started_marker)
+                .await
+                .expect("started marker can be inspected")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        })
+        .await
+        .expect("command fills the output cap and starts sleeping");
+        cancel.cancel();
+
+        let error = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cancellation finishes promptly")
+            .expect("bash task does not panic")
+            .expect_err("cancellation must return a ToolError");
+        let output = error.output().expect("capped output survives cancellation");
+        assert_eq!(output.lines().count(), BASH_OUTPUT_LIMIT_LINES);
+        assert!(output.lines().all(|line| line == "collected-line"));
+        assert!(error.is_output_truncated());
+    });
+}
 
 #[test]
 fn bash_future_drop_kills_process_group() {
@@ -749,7 +862,10 @@ fn bash_future_drop_kills_process_group() {
         // Spawn the bash future as a task, then abort it immediately.
         // The process group guard inside run_bash must clean up when the
         // async state machine is dropped.
-        let handle = tokio::spawn(run_bash(make_bash_args("sleep 60"), 30));
+        let handle = tokio::spawn(run_bash_without_cancellation(
+            make_bash_args("sleep 60"),
+            30,
+        ));
         // Give the process a moment to start so it actually spawns.
         tokio::time::sleep(Duration::from_millis(100)).await;
         handle.abort();

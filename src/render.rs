@@ -503,6 +503,7 @@ fn project_snapshot(state: &AppState, include_content: bool) -> TuiState {
         board_popup: board_popup_render_state(state),
         grant_dialog: state.visible_grant_dialog().cloned(),
         grant_dialog_layout: state.layout.grant_dialog.clone(),
+        abort_confirm: state.abort_confirm.clone(),
         clarify_banner_state: crate::tui_render_state::ClarifyBannerState {
             pending_clarify: if let crate::tui_reducer_state::TuiMode::ClarifyPending {
                 question,
@@ -630,17 +631,20 @@ fn sync_from_draw(state: &mut AppState, rendered: TuiState, button_areas: Option
     if let Some(completion_state) = state.completion.as_mut() {
         completion_state.first_visible_row = rendered.inline_completion.first_visible_row;
     }
-    if let Some(buttons) = button_areas {
-        state.layout.approve_button = buttons.approve;
-        state.layout.deny_button = buttons.deny;
-        state.layout.grant_button = buttons.grant;
-        state.layout.go_to_agent_button = buttons.go_to_agent;
-    } else {
-        state.layout.approve_button = ratatui::layout::Rect::default();
-        state.layout.deny_button = ratatui::layout::Rect::default();
-        state.layout.grant_button = ratatui::layout::Rect::default();
-        state.layout.go_to_agent_button = rendered.clarify_banner_state.go_to_agent_button;
-    }
+    let buttons = button_areas.unwrap_or(ButtonAreas {
+        approve: ratatui::layout::Rect::default(),
+        deny: ratatui::layout::Rect::default(),
+        grant: ratatui::layout::Rect::default(),
+        go_to_agent: rendered.clarify_banner_state.go_to_agent_button,
+        abort_buttons: Vec::new(),
+        abort_confirm: Default::default(),
+    });
+    state.layout.approve_button = buttons.approve;
+    state.layout.deny_button = buttons.deny;
+    state.layout.grant_button = buttons.grant;
+    state.layout.go_to_agent_button = buttons.go_to_agent;
+    state.layout.abort_buttons = buttons.abort_buttons;
+    state.layout.abort_confirm = buttons.abort_confirm;
     state.layout.clarify_ok_button = rendered.clarify_banner_state.ok_button;
     state.layout.clarify_cancel_button = rendered.clarify_banner_state.cancel_button;
     state.layout.subagent_back_button = rendered.subagent_view.back_button_area;
@@ -1835,6 +1839,136 @@ mod tests {
             !without_backend.contains("Brave"),
             "the fallback must not claim a backend: {without_backend:?}"
         );
+    }
+
+    fn running_bash_state(id: Uuid) -> AppState {
+        let mut state = AppState::new();
+        state.chat_entries.push(ChatEntry::ToolBubble {
+            id,
+            name: crate::agent::tools::bash::BashTool::NAME.to_string(),
+            state: Box::new(ToolCallState::Running {
+                arguments: serde_json::json!({"command": "sleep 10"}),
+                content_sections: vec![],
+                title_arguments: vec![("command".to_string(), serde_json::json!("sleep 10"))],
+                progress_arguments: vec![],
+            }),
+            collapsed: true,
+        });
+        state
+    }
+
+    fn abort_registry() -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        registry.register(std::sync::Arc::new(
+            crate::agent::tools::bash::BashTool::default(),
+        ));
+        registry
+    }
+
+    #[test]
+    fn cached_render_records_exact_abort_hit_rect_and_paint_time_hover() {
+        let id = Uuid::new_v4();
+        let mut state = running_bash_state(id);
+        let registry = abort_registry();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+        let mut textarea = ratatui_textarea::TextArea::default();
+        terminal
+            .draw(|frame| render(frame, &mut state, &mut textarea, None, None, &registry))
+            .expect("draw");
+        let [(area, hit_id)] = state.layout.abort_buttons.as_slice() else {
+            panic!("one exact abort hit area: {:?}", state.layout.abort_buttons);
+        };
+        let (area, hit_id) = (*area, *hit_id);
+        assert_eq!(hit_id, id);
+        assert!(area.width > 0 && area.height == 1);
+        let buffer = terminal.backend().buffer();
+        let idle_style = buffer[(area.x, area.y)].style();
+
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    &mut state,
+                    &mut textarea,
+                    None,
+                    Some((area.x, area.y)),
+                    &registry,
+                );
+            })
+            .expect("hover draw");
+        assert_eq!(state.layout.abort_buttons, vec![(area, id)]);
+        let hovered_style = terminal.backend().buffer()[(area.x, area.y)].style();
+        assert_ne!(idle_style.bg, hovered_style.bg);
+        assert_eq!(
+            hovered_style.bg,
+            Some(crate::theme::deny_hover_background_color())
+        );
+        assert_eq!(hovered_style.fg, Some(crate::theme::button_text_color()));
+    }
+
+    #[test]
+    fn abort_prompt_reserves_space_and_keeps_cancelled_command_visible() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let mut state = running_bash_state(first);
+        state.chat_entries.push(ChatEntry::ToolBubble {
+            id: second,
+            name: crate::agent::tools::bash::BashTool::NAME.to_string(),
+            state: Box::new(ToolCallState::Running {
+                arguments: serde_json::json!({}),
+                content_sections: vec![],
+                title_arguments: vec![],
+                progress_arguments: vec![],
+            }),
+            collapsed: true,
+        });
+        let registry = abort_registry();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+        let mut textarea = ratatui_textarea::TextArea::default();
+        terminal
+            .draw(|frame| render(frame, &mut state, &mut textarea, None, None, &registry))
+            .expect("draw");
+        let chat_area_without_prompt = state.layout.chat_area.rect;
+
+        assert!(state.open_abort_confirm(first, "draft".to_string()));
+        terminal
+            .draw(|frame| render(frame, &mut state, &mut textarea, None, None, &registry))
+            .expect("draw with abort prompt");
+        assert_eq!(
+            state
+                .layout
+                .abort_buttons
+                .iter()
+                .map(|(_, id)| *id)
+                .collect::<Vec<_>>(),
+            vec![first]
+        );
+        let prompt = state.layout.abort_confirm.rect;
+        assert!(!prompt.is_empty());
+        assert_eq!(
+            state.layout.chat_area.rect.height + 2,
+            chat_area_without_prompt.height,
+            "the prompt must reserve lower-region rows instead of covering chat"
+        );
+        assert_eq!(prompt.y, state.layout.chat_area.rect.bottom() + 1);
+        assert_eq!(state.layout.input_area.rect.y, prompt.bottom());
+        let text = (0..24)
+            .map(|row| {
+                (0..80)
+                    .map(|column| terminal.backend().buffer()[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("sleep 10"),
+            "the cancelled command stays visible: {text}"
+        );
+        assert!(text.contains(" Abort bash "), "{text}");
+        assert!(text.contains("[ ✗ Abort ]"), "{text}");
+        assert!(text.contains("[ ← Back ]"), "{text}");
     }
 
     #[test]

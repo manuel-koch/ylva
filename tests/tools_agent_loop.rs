@@ -265,7 +265,10 @@ impl ToolCall for GatedOutputCall {
     fn argument_order(&self, _key: &str) -> usize {
         usize::MAX
     }
-    fn run(self: Box<Self>) -> BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
+    fn run(
+        self: Box<Self>,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         Box::pin(async move {
             let index = self.arguments["index"].as_u64().expect("test index") as usize;
             self.execution_order
@@ -479,6 +482,7 @@ impl ToolCall for SleepToolCall {
     }
     fn run(
         self: Box<Self>,
+        _cancel: CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(600)).await;

@@ -284,6 +284,7 @@ impl ToolCall for SpawnSubagentCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         async move {
             Err(ToolError::failed(
@@ -493,7 +494,7 @@ mod tests {
     async fn run_returns_error_stub() {
         let tool = SpawnSubagentTool::new(false);
         let call = tool.create_call(Uuid::new_v4(), serde_json::json!({"task": "do it"}));
-        let result = call.run().await;
+        let result = call.run(tokio_util::sync::CancellationToken::new()).await;
         assert!(result.is_err());
     }
 }

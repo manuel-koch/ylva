@@ -111,7 +111,10 @@ mod tool_duration_workflow {
         fn non_default_redacted_arguments(&self) -> Vec<(String, Value)> {
             vec![]
         }
-        fn run(self: Box<Self>) -> BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
+        fn run(
+            self: Box<Self>,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
             Box::pin(async move {
                 self.started.store(true, Ordering::SeqCst);
                 std::future::pending().await

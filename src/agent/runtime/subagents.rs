@@ -164,7 +164,7 @@ impl RunState {
         canonical_event["result_reduced"] = serde_json::Value::Bool(false);
         let canonical_notice = projected_notice.replace(&result_text, &canonical_event.to_string());
         if self.poll_pacing.is_waiting()
-            || self.current_tool_cancel.is_some()
+            || self.active_tool.is_some()
             || !self.pending_tools.is_empty()
         {
             // A tool-call batch must have every result before a user-role notice.

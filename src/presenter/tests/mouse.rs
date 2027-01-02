@@ -2328,3 +2328,113 @@ fn engine_save_page_footer_drag_copies_the_displayed_text() {
         "save-page footer drag must copy the displayed text: {effects:?}"
     );
 }
+
+fn abort_mouse_state() -> (AppState, Uuid, Uuid) {
+    let mut state = AppState::new();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    for id in [first, second] {
+        state.chat_entries.push(ChatEntry::ToolBubble {
+            id,
+            name: "bash".to_string(),
+            state: Box::new(ToolCallState::Running {
+                arguments: serde_json::json!({"command": "sleep 10"}),
+                content_sections: vec![],
+                title_arguments: vec![],
+                progress_arguments: vec![],
+            }),
+            collapsed: true,
+        });
+    }
+    state.layout.abort_buttons = vec![
+        (ratatui::layout::Rect::new(40, 3, 6, 1), first),
+        (ratatui::layout::Rect::new(40, 5, 6, 1), second),
+    ];
+    (state, first, second)
+}
+
+fn abort_click(column: u16, row: u16) -> TuiEvent {
+    TuiEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+#[test]
+fn abort_click_saves_exact_id_and_draft_without_starting_abort() {
+    let (mut state, first, _) = abort_mouse_state();
+    let effects = update(
+        &mut state,
+        abort_click(41, 3),
+        &textarea_with("unrelated draft"),
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::ClearTextarea, Effect::ParkSlashOverlay]
+    );
+    let dialog = state.abort_confirm.as_ref().expect("dialog opens");
+    assert_eq!(dialog.id, first);
+    assert_eq!(dialog.saved_draft, "unrelated draft");
+
+    state.layout.abort_confirm = crate::tui_reducer_state::AbortConfirmLayout {
+        rect: ratatui::layout::Rect::new(0, 8, 60, 5),
+        abort_button: ratatui::layout::Rect::new(2, 11, 12, 1),
+        back_button: ratatui::layout::Rect::new(16, 11, 11, 1),
+    };
+    let effects = update(
+        &mut state,
+        abort_click(3, 11),
+        &textarea_with("wrong arguments"),
+    );
+    assert_eq!(
+        effects,
+        vec![
+            Effect::AbortTool {
+                id: first,
+                reason: "wrong arguments".to_string(),
+            },
+            Effect::ClearTextarea,
+            Effect::RestoreSlashOverlay,
+        ]
+    );
+    assert!(state.abort_confirm.is_none());
+}
+
+#[test]
+fn abort_dialog_mouse_is_modal_and_back_restores_saved_draft() {
+    let (mut state, first, _) = abort_mouse_state();
+    update(&mut state, abort_click(41, 3), &textarea_with("keep me"));
+    state.layout.abort_confirm = crate::tui_reducer_state::AbortConfirmLayout {
+        rect: ratatui::layout::Rect::new(0, 8, 60, 5),
+        abort_button: ratatui::layout::Rect::new(2, 11, 12, 1),
+        back_button: ratatui::layout::Rect::new(16, 11, 11, 1),
+    };
+    // A click on the other bubble cannot retarget or toggle the dialog's call.
+    assert!(update(&mut state, abort_click(41, 5), &empty_textarea()).is_empty());
+    assert_eq!(
+        state.abort_confirm.as_ref().map(|dialog| dialog.id),
+        Some(first)
+    );
+    assert_eq!(
+        update(&mut state, abort_click(17, 11), &empty_textarea()),
+        vec![
+            Effect::SetInputText("keep me".to_string()),
+            Effect::RestoreSlashOverlay,
+        ]
+    );
+    assert!(state.abort_confirm.is_none());
+}
+
+#[test]
+fn stale_abort_confirmation_closes_without_emitting_any_effect() {
+    let (mut state, first, _) = abort_mouse_state();
+    update(&mut state, abort_click(41, 3), &empty_textarea());
+    state
+        .chat_entries
+        .retain(|entry| !matches!(entry, ChatEntry::ToolBubble { id, .. } if *id == first));
+    state.layout.abort_confirm.abort_button = ratatui::layout::Rect::new(2, 11, 12, 1);
+    assert!(update(&mut state, abort_click(3, 11), &empty_textarea()).is_empty());
+    assert!(state.abort_confirm.is_none());
+}

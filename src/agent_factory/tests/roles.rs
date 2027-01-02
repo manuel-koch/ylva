@@ -249,7 +249,11 @@ fn agent_web_timeouts_reach_the_http_backends() {
             .create_call(Uuid::new_v4(), serde_json::json!({"terms": "timeout"}));
         let (fetch_result, search_result, requests_result) =
             tokio::time::timeout(Duration::from_secs(4), async {
-                tokio::join!(fetch.run(), search.run(), requests_received)
+                tokio::join!(
+                    fetch.run(CancellationToken::new()),
+                    search.run(CancellationToken::new()),
+                    requests_received
+                )
             })
             .await
             .expect("backend HTTP deadlines must fire before the outer tool deadlines");

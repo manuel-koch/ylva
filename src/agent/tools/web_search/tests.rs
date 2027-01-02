@@ -124,7 +124,7 @@ async fn execute(
     arguments: Value,
 ) -> Result<Box<dyn ToolCallResult>, ToolError> {
     tool.create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(tokio_util::sync::CancellationToken::new())
         .await
 }
 

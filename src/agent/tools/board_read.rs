@@ -178,6 +178,7 @@ impl ToolCall for BoardReadCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         async move {
             let args: BoardReadArgs = serde_json::from_value(self.raw_arguments.clone())

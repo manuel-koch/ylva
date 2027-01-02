@@ -1076,6 +1076,21 @@ See [TUI interaction and behavior](#tui-interaction-and-behavior).
   applies to subagent transcripts and their header bubble. The static indicator
   disappears when the expanded content is displayed; cold layout still runs
   synchronously, so the indicator does not animate during that work.
+- **Running-tool abort:** a running `bash` or `board_wait` bubble shows a `[ ⊘ ]`
+  button immediately left of its live duration. Clicking it opens an `Abort {tool}` confirmation
+  prompt above the input, bound to that exact call without covering the conversation. The input
+  accepts an optional reason; confirming cancels only that call, including when a subagent
+  owns it, while the rest of the tool batch and the turn continue. Other tools
+  show no button, and confirming after the call finished sends nothing. Opening
+  the dialog parks any existing draft and closing without confirming restores it.
+  The model receives exactly one tool error, `Tool '<name>' was aborted by the
+  user.` with the optional reason after a colon, and is requested again. Output
+  gathered before an aborted `bash` call was cancelled is retained: the bubble
+  shows it as `Partial output`, and the model receives it under
+  `Output (truncated):`. The aborted bubble shows the same full error text as
+  the model. Stopping the whole turn still cancels every tool, but now also
+  records the running call's single owed tool error so the next provider request
+  has a result for every requested call.
 - **Tool duration:** when a tool finishes, its execution time is shown in the
   bubble title. Running `spawn_subagent` bubbles also show a live elapsed timer
   in the root conversation and drill-in header, starting when the subagent

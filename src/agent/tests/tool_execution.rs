@@ -160,12 +160,195 @@ impl ToolCall for SlowFirstPollCall {
     }
     fn run(
         self: Box<Self>,
+        _cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Box<dyn tools::ToolCallResult>, tools::ToolError>> {
         Box::pin(async move {
             std::thread::sleep(Duration::from_millis(30));
             std::future::pending().await
         })
     }
+}
+
+struct CooperatingCancellationCall {
+    id: Uuid,
+    arguments: serde_json::Value,
+    started: Arc<tokio::sync::Notify>,
+    cancellation_delay: Duration,
+}
+
+impl ToolCall for CooperatingCancellationCall {
+    fn id(&self) -> Uuid {
+        self.id
+    }
+    fn name(&self) -> &str {
+        "cooperating"
+    }
+    fn arguments(&self) -> &serde_json::Value {
+        &self.arguments
+    }
+    fn timeout_secs(&self) -> u64 {
+        30
+    }
+    fn argument_order(&self, _key: &str) -> usize {
+        usize::MAX
+    }
+    fn non_default_redacted_arguments(&self) -> Vec<(String, serde_json::Value)> {
+        vec![]
+    }
+    fn run(
+        self: Box<Self>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<Box<dyn tools::ToolCallResult>, tools::ToolError>> {
+        Box::pin(async move {
+            self.started.notify_one();
+            cancel.cancelled().await;
+            tokio::time::sleep(self.cancellation_delay).await;
+            Err(tools::ToolError::failed_with_output(
+                "cooperating",
+                "aborted by user",
+                "collected output".to_string(),
+                true,
+            ))
+        })
+    }
+}
+
+#[test]
+fn cooperating_tool_result_wins_over_cancellation_drop() {
+    crate::test_support::run_locked(async {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (sender, mut receiver) = mpsc::channel(2);
+        let cancel = PendingTool::new(Box::new(CooperatingCancellationCall {
+            id: Uuid::new_v4(),
+            arguments: serde_json::json!({}),
+            started: Arc::clone(&started),
+            cancellation_delay: Duration::ZERO,
+        }))
+        .execute(sender, 0, None, None);
+
+        tokio::time::timeout(Duration::from_secs(1), started.notified())
+            .await
+            .expect("cooperating tool starts");
+        cancel.cancel();
+
+        let (_, event) = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("cooperating tool returns its own outcome")
+            .expect("event channel remains open");
+        match event {
+            AgentEvent::ToolError {
+                error,
+                output,
+                is_output_truncated,
+                duration_measured,
+                content_sections,
+                ..
+            } => {
+                assert!(error.contains("aborted by user"), "{error}");
+                assert_eq!(output.as_deref(), Some("collected output"));
+                assert!(is_output_truncated);
+                assert!(duration_measured);
+                assert!(content_sections.iter().any(|section| matches!(
+                    section,
+                    tools::Section::Content(tools::ContentSection { label, content, .. })
+                        if label.as_deref() == Some("Partial output")
+                            && content == "collected output"
+                )));
+            }
+            other => panic!("expected cooperating ToolError, got {other:?}"),
+        }
+    });
+}
+
+#[test]
+fn cooperative_tool_can_finish_partial_output_after_cancellation() {
+    crate::test_support::run_locked(async {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (sender, mut receiver) = mpsc::channel(2);
+        let cancel = PendingTool::new(Box::new(CooperatingCancellationCall {
+            id: Uuid::new_v4(),
+            arguments: serde_json::json!({}),
+            started: Arc::clone(&started),
+            cancellation_delay: Duration::from_millis(50),
+        }))
+        .execute(sender, 0, None, None);
+
+        tokio::time::timeout(Duration::from_secs(1), started.notified())
+            .await
+            .expect("cooperating tool starts");
+        cancel.cancel();
+
+        let (_, event) = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("cooperating tool returns its own outcome")
+            .expect("event channel remains open");
+        match event {
+            AgentEvent::ToolError { output, .. } => {
+                assert_eq!(output.as_deref(), Some("collected output"));
+            }
+            other => panic!("expected cooperating ToolError, got {other:?}"),
+        }
+    });
+}
+
+#[test]
+fn bash_cancellation_through_executor_preserves_partial_output() {
+    crate::test_support::run_locked(async {
+        let directory = tempfile::TempDir::new().expect("tempdir");
+        let started_marker = directory.path().join("started");
+        let command = format!(
+            "printf 'first line\\nsecond line\\n'; touch '{}'; sleep 30",
+            started_marker.display()
+        );
+        let sandbox =
+            crate::SandboxContext::new(Arc::new(std::sync::RwLock::new(crate::Sandbox::new())));
+        let tool = tools::bash::BashTool::with_timeout(30, sandbox);
+        let call = tools::Tool::create_call(
+            &tool,
+            Uuid::new_v4(),
+            serde_json::json!({"command": command}),
+        );
+        let (sender, mut receiver) = mpsc::channel(2);
+        let cancel = PendingTool::new(call).execute(sender, 0, None, None);
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !tokio::fs::try_exists(&started_marker)
+                .await
+                .expect("started marker can be inspected")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Let the pipe readers consume the lines written before the marker.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        })
+        .await
+        .expect("command prints its lines and starts sleeping");
+        cancel.cancel();
+
+        let (_, event) = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("bash returns after cancellation")
+            .expect("event channel remains open");
+        match event {
+            AgentEvent::ToolError {
+                output,
+                is_output_truncated,
+                content_sections,
+                ..
+            } => {
+                let output = output.expect("partial output reaches the tool event");
+                assert!(output.contains("first line"), "{output:?}");
+                assert!(output.contains("second line"), "{output:?}");
+                assert!(is_output_truncated);
+                assert!(content_sections.iter().any(|section| matches!(
+                    section,
+                    tools::Section::Content(tools::ContentSection { label, content, .. })
+                        if label.as_deref() == Some("Partial output") && content == &output
+                )));
+            }
+            other => panic!("expected bash ToolError, got {other:?}"),
+        }
+    });
 }
 
 #[test]

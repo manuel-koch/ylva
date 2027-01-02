@@ -144,6 +144,21 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
             content_sections: content_sections.clone(),
             run_id: *run_id,
         }),
+        UiUpdate::ToolError {
+            id,
+            error,
+            duration,
+            duration_available,
+            content_sections,
+            run_id,
+        } => Some(DomainEvent::ToolError {
+            id: *id,
+            error: error.clone(),
+            duration: *duration,
+            duration_available: *duration_available,
+            content_sections: content_sections.clone(),
+            run_id: *run_id,
+        }),
         UiUpdate::ToolKilled { id, run_id } => Some(DomainEvent::ToolKilled {
             id: *id,
             run_id: *run_id,
@@ -191,12 +206,11 @@ pub(super) fn ui_update_to_domain_event(update: &UiUpdate) -> Option<DomainEvent
             result: result.clone(),
             run_duration: *run_duration,
         }),
-        // ToolError, ToolAutoDenied and Notice are handled directly by the
-        // Driver via AppState; no corresponding DomainEvent exists in the
+        // ToolAutoDenied and Notice are handled directly by the Driver via
+        // AppState; no corresponding DomainEvent exists in the Presenter's
+        // surface.
         UiUpdate::StatusSnapshot(snapshot) => Some(DomainEvent::StatusSnapshot(snapshot.clone())),
-        // Presenter's surface.
-        UiUpdate::ToolError { .. }
-        | UiUpdate::ToolAutoDenied { .. }
+        UiUpdate::ToolAutoDenied { .. }
         | UiUpdate::Notice { .. }
         | UiUpdate::AgentMessage { .. }
         | UiUpdate::AgentMessageQueued { .. }
@@ -272,7 +286,7 @@ pub(super) fn prepare_subagent_replay_effects(
 }
 
 /// Process one [`UiUpdate`]: convert to a [`DomainEvent`] (or handle directly
-/// for `ToolError`) and run the resulting effects.
+/// for driver-owned updates) and run the resulting effects.
 #[expect(clippy::too_many_arguments)]
 pub(super) async fn process_one_update(
     state: &mut AppState,
@@ -285,6 +299,9 @@ pub(super) async fn process_one_update(
     pending_run_ids: &mut PendingRunIds,
 ) -> ActionOutcome {
     pending_run_ids.run_outcome.record_update(update);
+    // Record routing state before any early-return update handler (notably
+    // ToolError), so terminal updates always release their running call id.
+    pending_run_ids.record_update(update);
     let completion_before = super::inline_completion::LogicalDraftSnapshot::capture(textarea);
     let outcome = process_one_update_inner(
         state,
@@ -320,25 +337,6 @@ async fn process_one_update_inner(
     clipboard: &mut dyn ClipboardSink,
     pending_run_ids: &mut PendingRunIds,
 ) -> ActionOutcome {
-    if let UiUpdate::ToolError {
-        id,
-        error,
-        duration,
-        duration_available,
-        content_sections,
-        run_id,
-    } = update
-    {
-        state.apply_tool_error(
-            *id,
-            error.clone(),
-            *duration,
-            *duration_available,
-            content_sections.clone(),
-            *run_id,
-        );
-        return ActionOutcome::Continue;
-    }
     if let UiUpdate::ToolAutoDenied {
         id,
         name,
@@ -434,7 +432,6 @@ async fn process_one_update_inner(
         state.push_truncation_trailer_to(*run_id, text.clone());
         return ActionOutcome::Continue;
     }
-    pending_run_ids.record_update(update);
     if let Some(domain_event) = ui_update_to_domain_event(update) {
         let effects = presenter::update(state, TuiEvent::Domain(domain_event), textarea_ctx);
         execute_effects(
@@ -487,6 +484,7 @@ pub(super) fn app_state_to_tui_state(app: AppState) -> TuiState {
     TuiState {
         grant_dialog,
         grant_dialog_layout,
+        abort_confirm: app.abort_confirm,
         compacting: false,
         display_metadata: app.display_metadata,
         parent_agent_mode: agent_mode,

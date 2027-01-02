@@ -359,7 +359,7 @@ async fn advance_tool_queue_emits_clarify_pending_for_clarify_tool() {
     let mut context = Context::new();
     let mut mode = AgentMode::ToolPending;
     let mut current_cancel = None;
-    let mut current_tool_cancel = None;
+    let mut active_tool = None;
     let mut iterations = 1usize;
     let max_tool_iterations = DEFAULT_MAX_TOOL_USE_ITERATIONS;
     let mut clarify_started_at = None;
@@ -370,7 +370,7 @@ async fn advance_tool_queue_emits_clarify_pending_for_clarify_tool() {
         &mut context,
         &mut mode,
         &mut current_cancel,
-        &mut current_tool_cancel,
+        &mut active_tool,
         &mut iterations,
         max_tool_iterations,
         false,
@@ -430,7 +430,7 @@ async fn advance_tool_queue_emits_tool_pending_for_non_clarify_tool() {
     let mut context = Context::new();
     let mut mode = AgentMode::ToolPending;
     let mut current_cancel = None;
-    let mut current_tool_cancel = None;
+    let mut active_tool = None;
     let mut iterations = 1usize;
     let max_tool_iterations = DEFAULT_MAX_TOOL_USE_ITERATIONS;
     let mut clarify_started_at = None;
@@ -441,7 +441,7 @@ async fn advance_tool_queue_emits_tool_pending_for_non_clarify_tool() {
         &mut context,
         &mut mode,
         &mut current_cancel,
-        &mut current_tool_cancel,
+        &mut active_tool,
         &mut iterations,
         max_tool_iterations,
         false,
@@ -497,7 +497,7 @@ async fn advance_tool_queue_injects_pending_steers_before_starting_next_request(
     });
     let mut mode = AgentMode::ToolPending;
     let mut current_cancel = None;
-    let mut current_tool_cancel = None;
+    let mut active_tool = None;
     let mut iterations = 1usize;
     let max_tool_iterations = DEFAULT_MAX_TOOL_USE_ITERATIONS;
     let mut clarify_started_at = None;
@@ -514,7 +514,7 @@ async fn advance_tool_queue_injects_pending_steers_before_starting_next_request(
         &mut context,
         &mut mode,
         &mut current_cancel,
-        &mut current_tool_cancel,
+        &mut active_tool,
         &mut iterations,
         max_tool_iterations,
         true,

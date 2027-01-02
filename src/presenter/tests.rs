@@ -116,6 +116,153 @@ fn keyboard_and_mouse_approval_verdicts_preserve_effect_order() {
     }
 }
 
+fn abort_dialog_with_subagent_approval() -> (AppState, Uuid) {
+    let mut state = AppState::new();
+    state.mode = TuiMode::Streaming;
+    let running = Uuid::new_v4();
+    state.chat_entries.push(ChatEntry::ToolBubble {
+        id: running,
+        name: "bash".to_string(),
+        state: Box::new(ToolCallState::Running {
+            arguments: serde_json::json!({"command": "sleep 10"}),
+            content_sections: vec![],
+            title_arguments: vec![],
+            progress_arguments: vec![],
+        }),
+        collapsed: true,
+    });
+    assert!(state.open_abort_confirm(running, "saved draft".to_string()));
+
+    let run_id = tracked_subagent(&mut state);
+    let approval = Uuid::new_v4();
+    update(
+        &mut state,
+        TuiEvent::Domain(DomainEvent::ToolPending {
+            id: approval,
+            name: "bash".to_string(),
+            arguments: serde_json::json!({"command": "sleep 10"}),
+            content_sections: vec![],
+            title_arguments: vec![],
+            run_id: Some(run_id),
+        }),
+        &empty_textarea(),
+    );
+    (state, approval)
+}
+
+#[test]
+fn subagent_approval_waits_for_abort_confirmation_and_is_clickable_after_recovery() {
+    for approve in [true, false] {
+        let (mut state, approval) = abort_dialog_with_subagent_approval();
+
+        assert!(state.abort_confirm.is_some());
+        assert!(!matches!(state.focus, Focus::ToolApproval { .. }));
+        assert_eq!(state.pending_approval_order, vec![approval]);
+
+        let effects = update(
+            &mut state,
+            TuiEvent::Input(InputEvent::Escape),
+            &empty_textarea(),
+        );
+        assert!(state.abort_confirm.is_none());
+        assert!(matches!(
+            state.focus,
+            Focus::ToolApproval { tool_id, .. } if tool_id == approval
+        ));
+        assert!(effects.contains(&Effect::RestoreSlashOverlay));
+
+        state.layout.approve_button = ratatui::layout::Rect::new(0, 10, 5, 1);
+        state.layout.deny_button = ratatui::layout::Rect::new(6, 10, 5, 1);
+        let effects = update(
+            &mut state,
+            TuiEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: if approve { 1 } else { 7 },
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &textarea_with("reason"),
+        );
+        let expected = if approve {
+            vec![
+                Effect::ApproveTool { id: approval },
+                Effect::RestoreSlashOverlay,
+            ]
+        } else {
+            vec![
+                Effect::DenyTool {
+                    id: approval,
+                    reason: "reason".to_string(),
+                },
+                Effect::ClearTextarea,
+                Effect::RestoreSlashOverlay,
+            ]
+        };
+        assert_eq!(effects, expected);
+    }
+}
+
+#[test]
+fn abort_confirmation_cannot_replace_an_existing_approval() {
+    let (mut state, approval) = abort_dialog_with_subagent_approval();
+    update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &empty_textarea(),
+    );
+    assert!(matches!(
+        state.focus,
+        Focus::ToolApproval { tool_id, .. } if tool_id == approval
+    ));
+
+    let running = state
+        .chat_entries
+        .iter()
+        .find_map(|entry| match entry {
+            ChatEntry::ToolBubble { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("running call");
+    state.layout.abort_buttons = vec![(ratatui::layout::Rect::new(0, 3, 6, 1), running)];
+    assert!(update(
+        &mut state,
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 1,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &empty_textarea(),
+    )
+    .is_empty());
+    assert!(state.abort_confirm.is_none());
+    assert!(matches!(
+        state.focus,
+        Focus::ToolApproval { tool_id, .. } if tool_id == approval
+    ));
+}
+
+#[test]
+fn rendered_prompt_handoff_keeps_only_the_visible_prompt_clickable() {
+    let (mut state, _) = abort_dialog_with_subagent_approval();
+
+    render_app_state_buffer(&mut state);
+    assert!(!state.layout.abort_confirm.rect.is_empty());
+    assert!(!state.layout.abort_confirm.abort_button.is_empty());
+    assert!(state.layout.approve_button.is_empty());
+    assert!(state.layout.deny_button.is_empty());
+
+    update(
+        &mut state,
+        TuiEvent::Input(InputEvent::Escape),
+        &empty_textarea(),
+    );
+    render_app_state_buffer(&mut state);
+    assert!(state.layout.abort_confirm.rect.is_empty());
+    assert!(!state.layout.approve_button.is_empty());
+    assert!(!state.layout.deny_button.is_empty());
+}
+
 fn render_app_state_buffer(state: &mut AppState) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
     let mut textarea = ratatui_textarea::TextArea::default();

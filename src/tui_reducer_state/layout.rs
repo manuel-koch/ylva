@@ -89,6 +89,14 @@ impl HelpPopupLayout {
     }
 }
 
+/// Screen-space geometry of the abort confirmation prompt, written each frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AbortConfirmLayout {
+    pub rect: Rect,
+    pub abort_button: Rect,
+    pub back_button: Rect,
+}
+
 /// Screen-space geometry of the grant dialog, written by the View each frame.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GrantDialogLayout {
@@ -346,6 +354,9 @@ pub struct AppLayout {
     /// Rect of the "Grant…" button of the approval prompt.
     pub grant_button: Rect,
     pub grant_dialog: GrantDialogLayout,
+    pub abort_confirm: AbortConfirmLayout,
+    /// Running tool-call abort buttons visible in this frame, keyed by exact call id.
+    pub abort_buttons: Vec<(Rect, uuid::Uuid)>,
     /// Rect of the OK button below the clarify banner. Zero-sized when no
     /// clarify is pending.
     pub clarify_ok_button: Rect,

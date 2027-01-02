@@ -181,6 +181,7 @@ impl ToolCall for GetSubagentStatusCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         async move {
             Err(ToolError::failed(

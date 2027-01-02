@@ -175,6 +175,11 @@ const CLARIFY_FOOTER_HINTS: &[FooterHint] = &[
     FooterHint::key("ctrl-c", "cancel"),
     FooterHint::key("F1", "help"),
 ];
+const ABORT_CONFIRM_FOOTER_HINTS: &[FooterHint] = &[
+    FooterHint::key("tab", "focus Abort/Back"),
+    FooterHint::key("enter", "activate"),
+    FooterHint::key("esc/ctrl-c", "back"),
+];
 const APPROVAL_FOOTER_HINTS: &[FooterHint] = &[
     FooterHint::key("tab", "focus Approve/Deny"),
     FooterHint::key("enter", "activate"),
@@ -245,6 +250,9 @@ pub(super) fn footer_keybinding_hints(
 }
 
 fn base_footer_keybinding_hints(state: &TuiState, input_is_empty: bool) -> &'static [FooterHint] {
+    if state.abort_confirm.is_some() {
+        return ABORT_CONFIRM_FOOTER_HINTS;
+    }
     match &state.slash_overlay {
         SlashOverlay::Suggestions { .. } => SUGGESTION_FOOTER_HINTS,
         SlashOverlay::LoadingModels => LOADING_MODELS_FOOTER_HINTS,
@@ -1220,6 +1228,8 @@ pub(super) fn draw_approval_prompt(
         } else {
             Rect::default()
         },
+        abort_buttons: Vec::new(),
+        abort_confirm: Default::default(),
     }
 }
 

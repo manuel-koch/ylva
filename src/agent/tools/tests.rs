@@ -64,6 +64,7 @@ impl ToolCall for TestToolCall {
     }
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         Box::pin(async move {
             let output: Box<dyn ToolCallResult> = Box::new(SimpleOutput("ok".to_string()));
@@ -115,6 +116,56 @@ impl Tool for TestTool {
 
 // `TestTool` does not override `title` or `is_default_argument`, so these
 // tests exercise the default trait method bodies.
+
+#[test]
+fn only_bash_and_board_wait_are_user_abortable() {
+    let bash = bash::BashTool::default();
+    assert!(bash.user_abortable());
+    assert!(bash
+        .create_call(
+            uuid::Uuid::new_v4(),
+            serde_json::json!({"command": "echo hello"}),
+        )
+        .user_abortable());
+
+    let board_wait = board_wait::BoardWaitTool::new(
+        crate::agent::blackboard::Blackboard::default(),
+        crate::agent::blackboard::wake::WaitInterrupt::default(),
+        1,
+        1,
+    );
+    assert!(board_wait.user_abortable());
+    assert!(board_wait
+        .create_call(uuid::Uuid::new_v4(), serde_json::json!({"key": "result"}),)
+        .user_abortable());
+
+    let write = write::WriteTool::default();
+    let edit = edit::EditTool::default();
+    for tool in [&write as &dyn Tool, &edit as &dyn Tool] {
+        assert!(!tool.user_abortable(), "{}", tool.name());
+        assert!(
+            !tool
+                .create_call(
+                    uuid::Uuid::new_v4(),
+                    serde_json::json!({
+                        "path": "/home/user/example.txt",
+                        "content": "replacement",
+                        "old_string": "original",
+                        "new_string": "replacement",
+                    }),
+                )
+                .user_abortable(),
+            "{}",
+            tool.name()
+        );
+    }
+
+    let test_tool = TestTool;
+    assert!(!test_tool.user_abortable());
+    assert!(!test_tool
+        .create_call(uuid::Uuid::new_v4(), serde_json::json!({"field": "value"}),)
+        .user_abortable());
+}
 
 mod canonical_path;
 mod registry;
@@ -211,7 +262,7 @@ mod board_tools {
         tool.validate_args(&arguments)?;
         match tool
             .create_call(uuid::Uuid::new_v4(), arguments)
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
         {
             Ok(result) => Ok(serde_json::from_str(&result.text()).expect("result is JSON")),
@@ -287,7 +338,7 @@ mod board_tools {
                 uuid::Uuid::new_v4(),
                 serde_json::json!({"key": "result", "until_final": true}),
             )
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .expect("wait succeeds");
         assert!(matches!(
@@ -313,7 +364,10 @@ mod board_tools {
                 "timeout_seconds": 600
             }),
         );
-        let result = call.run().await.expect("wait succeeds");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("wait succeeds");
         let body: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
         assert_eq!(body["outcome"], "watched_run_ended");
         assert_eq!(body["ended_run"]["run_id"], run_id.to_string());
@@ -365,7 +419,7 @@ mod board_tools {
                     uuid::Uuid::new_v4(),
                     serde_json::json!({"key": key, "text": "x"}),
                 )
-                .run()
+                .run(tokio_util::sync::CancellationToken::new())
                 .await
                 .unwrap();
         }
@@ -381,7 +435,7 @@ mod board_tools {
                 uuid::Uuid::new_v4(),
                 serde_json::json!({"key": "b", "text": "y"}),
             )
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         let woken = waiting.await.unwrap().unwrap();
@@ -396,7 +450,7 @@ mod board_tools {
                 uuid::Uuid::new_v4(),
                 serde_json::json!({"key": "a", "mode": "delete"}),
             )
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         let woken = waiting.await.unwrap().unwrap();
@@ -423,7 +477,7 @@ mod board_tools {
                 uuid::Uuid::new_v4(),
                 serde_json::json!({"key": "a", "text": "hi"}),
             )
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         let woken = waiting.await.unwrap().unwrap();
@@ -507,7 +561,10 @@ mod board_tools {
         );
         assert!(call.is_body_argument("text"));
         assert_eq!(text_of(call.pending_content_sections()), expected);
-        let outcome = call.run().await.expect("write succeeds");
+        let outcome = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("write succeeds");
         assert_eq!(text_of(outcome.content_sections()), expected);
 
         for arguments in [
@@ -516,7 +573,10 @@ mod board_tools {
         ] {
             let call = write.create_call(uuid::Uuid::new_v4(), arguments);
             assert!(call.pending_content_sections().is_empty());
-            let outcome = call.run().await.expect("write succeeds");
+            let outcome = call
+                .run(tokio_util::sync::CancellationToken::new())
+                .await
+                .expect("write succeeds");
             assert!(outcome.content_sections().is_empty());
         }
     }
@@ -562,7 +622,7 @@ mod board_tools {
             .unwrap();
         let outcome = read
             .create_call(uuid::Uuid::new_v4(), serde_json::json!({"prefix": "plan."}))
-            .run()
+            .run(tokio_util::sync::CancellationToken::new())
             .await
             .unwrap();
         assert!(matches!(

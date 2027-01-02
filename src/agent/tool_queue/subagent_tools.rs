@@ -243,7 +243,7 @@ async fn resolve_started_subagent_tool(
     // `board_read` shows its entries as sections, so the JSON result is hidden.
     let mut board_read_summary = None;
     let outcome = if name == tools::board_read::BoardReadTool::NAME {
-        match pending.call.run().await {
+        match pending.call.run(CancellationToken::new()).await {
             Ok(result) => {
                 content_sections.extend(result.content_sections());
                 board_read_summary = Some(result.display_summary());

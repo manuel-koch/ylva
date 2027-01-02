@@ -278,6 +278,15 @@ fn complete_delivery_success_is_unprojected_ordinary_results_remain_bounded_and_
     });
 }
 
+fn running_tool(id: Uuid, name: &str, user_abortable: bool) -> RunningTool {
+    RunningTool::new(
+        id,
+        name.to_string(),
+        user_abortable,
+        CancellationToken::new(),
+    )
+}
+
 fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
     let (ui_tx, ui_rx) = mpsc::channel(100);
     let (agent_tx, _agent_rx) = mpsc::channel(100);
@@ -311,7 +320,7 @@ fn run_state() -> (RunState, mpsc::Receiver<UiUpdate>) {
             model_change_capacity_check: None,
             mode: AgentMode::Idle,
             current_cancel: None,
-            current_tool_cancel: None,
+            active_tool: None,
             pending_steers: VecDeque::new(),
             parent_link: None,
             board: None,
@@ -1053,9 +1062,9 @@ fn session_replacement_barrier_checks_authoritative_pending_runtime_work() {
         state.current_cancel = Some(CancellationToken::new());
         assert!(!state.session_switch_quiescent());
         state.current_cancel = None;
-        state.current_tool_cancel = Some(CancellationToken::new());
+        state.active_tool = Some(running_tool(Uuid::new_v4(), "read", false));
         assert!(!state.session_switch_quiescent());
-        state.current_tool_cancel = None;
+        state.active_tool = None;
         state.cancelled_run_ids.insert(Uuid::new_v4());
         assert!(!state.session_switch_quiescent());
         state.cancelled_run_ids.clear();
@@ -1577,7 +1586,7 @@ fn a_child_message_to_a_busy_parent_is_queued_and_never_interrupts() {
     crate::test_support::run_locked(async {
         let (mut state, mut updates) = run_state();
         state.mode = AgentMode::ToolPending;
-        state.current_tool_cancel = Some(CancellationToken::new());
+        state.active_tool = Some(running_tool(Uuid::new_v4(), "read", false));
         state
             .handle_subagent_message(crate::subagent_messaging::SubagentMessage {
                 sender_run_id: Uuid::new_v4(),
@@ -1586,7 +1595,7 @@ fn a_child_message_to_a_busy_parent_is_queued_and_never_interrupts() {
             })
             .await;
         assert_eq!(state.mode, AgentMode::ToolPending);
-        assert!(!state.current_tool_cancel.as_ref().unwrap().is_cancelled());
+        assert!(!state.active_tool.as_ref().unwrap().cancel.is_cancelled());
         assert_eq!(state.pending_steers.len(), 1);
         assert!(matches!(
             state.pending_steers.front(),
@@ -1839,7 +1848,7 @@ fn child_completion_waits_for_last_running_tool_result() {
                 persisted_title_arguments: vec![],
             }],
         );
-        state.current_tool_cancel = Some(CancellationToken::new());
+        state.active_tool = Some(running_tool(Uuid::new_v4(), "read", false));
         state
             .handle_subagent_finish(crate::subagent_manager::FinishResult {
                 run_id,
@@ -2136,6 +2145,461 @@ fn poll_pacing_ignores_the_elapsed_time_of_a_status_snapshot() {
     });
 }
 
+fn tool_error_event(
+    id: Uuid,
+    name: &str,
+    error: &str,
+    output: Option<String>,
+    is_output_truncated: bool,
+    content_sections: Vec<tools::Section>,
+) -> AgentEvent {
+    AgentEvent::ToolError {
+        id,
+        name: name.into(),
+        error: error.into(),
+        output,
+        is_output_truncated,
+        duration: Duration::from_millis(7),
+        duration_measured: true,
+        content_sections,
+    }
+}
+
+fn tool_errors_for(state: &RunState, id: Uuid) -> Vec<&Message> {
+    state
+        .context
+        .messages()
+        .iter()
+        .filter(
+            |message| matches!(message, Message::ToolError { id: error_id, .. } if *error_id == id),
+        )
+        .collect()
+}
+
+#[test]
+fn running_tool_record_is_cleared_on_every_terminal_event() {
+    crate::test_support::run_locked(async {
+        for terminal in ["done", "error", "killed"] {
+            let (mut state, _updates) = run_state();
+            let id = Uuid::new_v4();
+            state.active_tool = Some(running_tool(id, "read", false));
+            let event = match terminal {
+                "done" => result_event(id, "read", "ok".into(), false),
+                "error" => tool_error_event(id, "read", "failed", None, false, vec![]),
+                "killed" => AgentEvent::ToolKilled {
+                    id,
+                    name: "read".into(),
+                },
+                _ => unreachable!(),
+            };
+            state.handle_agent_event(state.generation, event).await;
+            assert!(
+                state.active_tool.is_none(),
+                "{terminal} must clear the running record"
+            );
+        }
+    });
+}
+
+#[test]
+fn matching_abort_cancels_the_running_tool_and_records_its_reason() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let id = Uuid::new_v4();
+        state.active_tool = Some(running_tool(id, "bash", true));
+        assert_eq!(
+            state
+                .handle_command(Some(AgentCommand::AbortTool {
+                    id,
+                    reason: "wrong arguments".into(),
+                }))
+                .await,
+            LoopControl::PollAgain
+        );
+        let running = state.active_tool.as_ref().unwrap();
+        assert!(running.cancel.is_cancelled());
+        assert_eq!(
+            running.cancel_reason,
+            Some(CancelReason::UserAbort {
+                reason: "wrong arguments".into()
+            })
+        );
+        assert!(
+            updates.try_recv().is_err(),
+            "abort emits no immediate UI update"
+        );
+    });
+}
+
+#[test]
+fn stale_non_abortable_absent_repeated_and_post_stop_aborts_are_no_ops() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let id = Uuid::new_v4();
+        for abort_id in [id, Uuid::new_v4()] {
+            assert_eq!(
+                state
+                    .handle_command(Some(AgentCommand::AbortTool {
+                        id: abort_id,
+                        reason: "no running call".into(),
+                    }))
+                    .await,
+                LoopControl::PollAgain
+            );
+        }
+        state.active_tool = Some(running_tool(id, "write", false));
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id,
+                reason: "not abortable".into(),
+            }))
+            .await;
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id: Uuid::new_v4(),
+                reason: "stale".into(),
+            }))
+            .await;
+        let running = state.active_tool.as_ref().unwrap();
+        assert!(!running.cancel.is_cancelled());
+        assert_eq!(running.cancel_reason, None);
+
+        state.active_tool = Some(running_tool(id, "bash", true));
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id,
+                reason: "first".into(),
+            }))
+            .await;
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id,
+                reason: "second".into(),
+            }))
+            .await;
+        assert_eq!(
+            state.active_tool.as_ref().unwrap().cancel_reason,
+            Some(CancelReason::UserAbort {
+                reason: "first".into()
+            }),
+            "a repeated abort must not replace the first reason"
+        );
+
+        state
+            .handle_command(Some(AgentCommand::Stop {
+                reason: String::new(),
+            }))
+            .await;
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id,
+                reason: "after stop".into(),
+            }))
+            .await;
+        assert_eq!(
+            state.active_tool.as_ref().unwrap().cancel_reason,
+            Some(CancelReason::RunStop),
+            "an abort after Stop must not change the terminal reason"
+        );
+        while let Ok(update) = updates.try_recv() {
+            assert!(
+                !matches!(
+                    update,
+                    UiUpdate::ToolError { .. } | UiUpdate::ToolKilled { .. }
+                ),
+                "no-op aborts must not emit terminal tool updates: {update:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn abort_tool_is_allowed_by_the_session_replacement_barrier() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        state.is_subagent = false;
+        state.session_switch_frozen = true;
+        let id = Uuid::new_v4();
+        state.active_tool = Some(running_tool(id, "bash", true));
+        assert_eq!(
+            state
+                .handle_command(Some(AgentCommand::AbortTool {
+                    id,
+                    reason: "stop this call".into(),
+                }))
+                .await,
+            LoopControl::PollAgain
+        );
+        assert!(state.active_tool.as_ref().unwrap().cancel.is_cancelled());
+        assert!(updates.try_recv().is_err());
+    });
+}
+
+#[test]
+fn user_abort_writes_exact_wording_with_and_without_a_reason() {
+    crate::test_support::run_locked(async {
+        for (reason, expected) in [
+            ("", "Tool 'bash' was aborted by the user."),
+            (
+                "wrong arguments",
+                "Tool 'bash' was aborted by the user: wrong arguments",
+            ),
+        ] {
+            let (mut state, mut updates) = run_state();
+            let id = Uuid::new_v4();
+            state.active_tool = Some(running_tool(id, "bash", true));
+            state
+                .handle_command(Some(AgentCommand::AbortTool {
+                    id,
+                    reason: reason.into(),
+                }))
+                .await;
+            state
+                .handle_agent_event(
+                    state.generation,
+                    tool_error_event(id, "bash", "aborted by user", None, false, vec![]),
+                )
+                .await;
+            let errors = tool_errors_for(&state, id);
+            assert_eq!(errors.len(), 1);
+            assert!(matches!(errors[0], Message::ToolError { error, .. } if error == expected));
+            assert!(!expected.contains("denial"));
+            assert!(matches!(
+                updates.try_recv(),
+                Ok(UiUpdate::ToolError { id: update_id, error, .. })
+                    if update_id == id && error == expected
+            ));
+            assert!(!matches!(
+                updates.try_recv(),
+                Ok(UiUpdate::ToolKilled { .. })
+            ));
+        }
+    });
+}
+
+#[test]
+fn user_abort_preserves_output_truncation_duration_and_content_sections() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let id = Uuid::new_v4();
+        let sections = vec![tools::Section::Content(tools::ContentSection {
+            label: Some("Output".into()),
+            content: "partial stdout".into(),
+            file_extension: None,
+            line_number_offset: None,
+        })];
+        state.active_tool = Some(running_tool(id, "bash", true));
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id,
+                reason: String::new(),
+            }))
+            .await;
+        state
+            .handle_agent_event(
+                state.generation,
+                tool_error_event(
+                    id,
+                    "bash",
+                    "aborted by user",
+                    Some("partial stdout".into()),
+                    true,
+                    sections.clone(),
+                ),
+            )
+            .await;
+        let errors = tool_errors_for(&state, id);
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0],
+            Message::ToolError {
+                error,
+                display_error,
+                duration,
+                duration_measured: true,
+                content_sections,
+                ..
+            } if error.contains("Output (truncated):\npartial stdout")
+                && display_error.as_deref() == Some("Tool 'bash' was aborted by the user.")
+                && *duration == Duration::from_millis(7)
+                && *content_sections == sections
+        ));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiUpdate::ToolError {
+                duration,
+                duration_available: true,
+                content_sections,
+                ..
+            }) if duration == Duration::from_millis(7) && content_sections == sections
+        ));
+    });
+}
+
+#[test]
+fn stop_writes_exactly_one_running_tool_error_and_never_re_requests() {
+    crate::test_support::run_locked(async {
+        let (mut state, _updates) = run_state();
+        let id = Uuid::new_v4();
+        state.active_tool = Some(running_tool(id, "read", false));
+        state
+            .handle_command(Some(AgentCommand::Stop {
+                reason: String::new(),
+            }))
+            .await;
+        assert_eq!(
+            state.active_tool.as_ref().unwrap().cancel_reason,
+            Some(CancelReason::RunStop)
+        );
+        state
+            .handle_agent_event(
+                state.generation,
+                AgentEvent::ToolKilled {
+                    id,
+                    name: "read".into(),
+                },
+            )
+            .await;
+        assert_eq!(tool_errors_for(&state, id).len(), 1);
+        assert!(state.active_tool.is_none());
+        assert!(state.pending_tools.is_empty());
+        assert!(state.current_cancel.is_none());
+        assert_eq!(state.mode, AgentMode::Idle);
+    });
+}
+
+#[test]
+fn aborting_board_wait_drop_fallback_continues_the_batch_and_re_requests() {
+    crate::test_support::run_locked(async {
+        let (mut state, mut updates) = run_state();
+        let (agent_sender, mut agent_events) = mpsc::channel(10);
+        state.agent_tx = agent_sender;
+        let board = crate::agent::blackboard::Blackboard::default();
+        let interrupt = crate::agent::blackboard::wake::WaitInterrupt::default();
+        state.wait_interrupt = Some(interrupt.clone());
+        let wait_tool = Arc::new(tools::board_wait::BoardWaitTool::new(
+            board, interrupt, 30, 30,
+        ));
+        let mut registry = ToolRegistry::new();
+        registry.register(wait_tool.clone());
+        state.registry = Arc::new(registry);
+        state.is_subagent = false;
+        state.mode = AgentMode::ToolPending;
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let arguments = serde_json::json!({"key":"result"});
+        state.context.push_assistant_tool_call(
+            String::new(),
+            AssistantStatus::Complete,
+            ids.iter()
+                .map(|id| ToolCallRequest {
+                    id: *id,
+                    name: "board_wait".into(),
+                    arguments: arguments.clone(),
+                    persisted_title_arguments: vec![],
+                })
+                .collect(),
+        );
+        for id in ids {
+            state.pending_tools.push_back(PendingTool::new(
+                wait_tool.create_call(id, arguments.clone()),
+            ));
+        }
+        state.advance_tool_queue(false).await;
+        assert!(matches!(updates.try_recv(), Ok(UiUpdate::ToolStart { id, .. }) if id == ids[0]));
+        let running = state.active_tool.as_ref().unwrap();
+        assert_eq!(running.id, ids[0]);
+        assert!(running.user_abortable, "board_wait opts into user abort");
+
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id: ids[0],
+                reason: "no longer needed".into(),
+            }))
+            .await;
+        // board_wait ignores its token, so the executor's drop fallback reports
+        // ToolKilled; the runtime must still turn it into an abort ToolError.
+        let (generation, event) = tokio::time::timeout(Duration::from_secs(1), agent_events.recv())
+            .await
+            .expect("the aborted wait reports through the drop fallback")
+            .unwrap();
+        assert!(matches!(&event, AgentEvent::ToolKilled { id, .. } if *id == ids[0]));
+        state.handle_agent_event(generation, event).await;
+
+        let errors = tool_errors_for(&state, ids[0]);
+        assert_eq!(errors.len(), 1, "exactly one failed result for the abort");
+        assert!(
+            matches!(
+                errors[0],
+                Message::ToolError { error, .. }
+                    if error == "Tool 'board_wait' was aborted by the user: no longer needed"
+            ),
+            "unexpected board_wait abort result: {:?}",
+            errors[0]
+        );
+        let mut saw_abort_error = false;
+        let mut saw_second_start = false;
+        while let Ok(update) = updates.try_recv() {
+            match update {
+                UiUpdate::ToolError { id, error, .. } if id == ids[0] => {
+                    assert_eq!(
+                        error,
+                        "Tool 'board_wait' was aborted by the user: no longer needed"
+                    );
+                    saw_abort_error = true;
+                }
+                UiUpdate::ToolKilled { .. } => panic!("user abort must not emit ToolKilled"),
+                UiUpdate::ToolStart { id, .. } if id == ids[1] => saw_second_start = true,
+                _ => {}
+            }
+        }
+        assert!(saw_abort_error, "the abort reaches the UI as ToolError");
+        assert!(saw_second_start, "the second queued call still runs");
+        assert_eq!(state.active_tool.as_ref().unwrap().id, ids[1]);
+
+        // Finishing the second call drains the queue and re-requests the model.
+        state
+            .handle_agent_event(
+                state.generation,
+                result_event(
+                    ids[1],
+                    "board_wait",
+                    "{\"outcome\":\"revision\"}".into(),
+                    false,
+                ),
+            )
+            .await;
+        assert!(state.pending_tools.is_empty());
+        assert!(state.active_tool.is_none());
+        assert_eq!(state.mode, AgentMode::Streaming);
+        assert!(state.current_cancel.is_some(), "the turn is re-requested");
+    });
+}
+
+#[test]
+fn abort_command_log_contains_id_and_reason_length_but_never_reason_text() {
+    let reason = "SENSITIVE_ABORT_REASON";
+    let log = crate::test_support::capture_logs(async {
+        let (mut state, _updates) = run_state();
+        let id = Uuid::new_v4();
+        state.active_tool = Some(running_tool(id, "bash", true));
+        state
+            .handle_command(Some(AgentCommand::AbortTool {
+                id,
+                reason: reason.to_string(),
+            }))
+            .await;
+    });
+    assert!(log.contains("abort_tool"), "{log}");
+    assert!(
+        log.contains(&format!("reason_len={}", reason.len())),
+        "{log}"
+    );
+    assert!(
+        !log.contains(reason),
+        "reason text must never be logged: {log}"
+    );
+}
+
 #[test]
 fn stop_defers_notices_until_the_cancelled_running_tool_reports() {
     crate::test_support::run_locked(async {
@@ -2164,7 +2628,7 @@ fn stop_defers_notices_until_the_cancelled_running_tool_reports() {
                 persisted_title_arguments: vec![],
             }],
         );
-        state.current_tool_cancel = Some(CancellationToken::new());
+        state.active_tool = Some(running_tool(tool_id, "read", false));
         state
             .handle_subagent_finish(crate::subagent_manager::FinishResult {
                 run_id,
@@ -2200,6 +2664,21 @@ fn stop_defers_notices_until_the_cancelled_running_tool_reports() {
             )
             .await;
         assert!(has_notice(&state));
+        assert!(state.active_tool.is_none());
+        assert_eq!(
+            state
+                .context
+                .messages()
+                .iter()
+                .filter(
+                    |message| matches!(message, Message::ToolError { id, .. } if *id == tool_id)
+                )
+                .count(),
+            1,
+            "the stopped running call owes exactly one tool error"
+        );
+        assert!(state.current_cancel.is_none(), "Stop must not re-request");
+        assert_eq!(state.mode, AgentMode::Idle);
     });
 }
 
@@ -2557,7 +3036,7 @@ fn child_message_wakes_parent_board_wait_and_is_delivered_after_the_tool_result(
         state
             .handle_subagent_message(child_messages.recv().await.unwrap())
             .await;
-        assert!(!state.current_tool_cancel.as_ref().unwrap().is_cancelled());
+        assert!(!state.active_tool.as_ref().unwrap().cancel.is_cancelled());
         let (generation, event) = tokio::time::timeout(Duration::from_secs(1), agent_events.recv())
             .await
             .expect("child message must wake the board wait")
@@ -2715,7 +3194,7 @@ fn discarded_message_does_not_interrupt_a_later_board_wait() {
             assert!(state.pending_steers.is_empty());
             let wait_tool = tools::board_wait::BoardWaitTool::new(board, interrupt, 30, 30);
             let call = wait_tool.create_call(Uuid::new_v4(), serde_json::json!({"key":"result"}));
-            let wait = call.run();
+            let wait = call.run(CancellationToken::new());
             tokio::pin!(wait);
             let early = tokio::time::timeout(Duration::from_secs(1), &mut wait).await;
             assert!(
@@ -2772,7 +3251,7 @@ fn delivered_message_does_not_interrupt_a_later_board_wait() {
 
             let wait_tool = tools::board_wait::BoardWaitTool::new(board.clone(), interrupt, 30, 30);
             let call = wait_tool.create_call(Uuid::new_v4(), serde_json::json!({"key":"result"}));
-            let wait = call.run();
+            let wait = call.run(CancellationToken::new());
             tokio::pin!(wait);
             let early = tokio::time::timeout(Duration::from_secs(1), &mut wait).await;
             if let Ok(result) = early {

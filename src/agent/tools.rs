@@ -29,6 +29,7 @@ use schemars::JsonSchema;
 use schemars::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use super::ToolAttachment;
 use crate::grants::GrantSubjects;
@@ -313,6 +314,12 @@ pub trait ToolCall: Send + Sync {
     fn arguments(&self) -> &serde_json::Value;
     fn timeout_secs(&self) -> u64;
 
+    /// Whether the user may abort this running call. Defaults to `false`;
+    /// abortable tools override this to mirror [`Tool::user_abortable`].
+    fn user_abortable(&self) -> bool {
+        false
+    }
+
     /// Supply a per-request token ceiling for model-facing output. Tools that
     /// collect potentially large output may combine this with argument limits.
     fn set_runtime_output_token_limit(&mut self, _max_output_tokens: Option<usize>) {}
@@ -383,8 +390,13 @@ pub trait ToolCall: Send + Sync {
     fn non_default_redacted_arguments(&self) -> Vec<(String, serde_json::Value)>;
 
     /// Execute the tool, consuming the call object, and return the result.
+    ///
+    /// `cancel` is the call-scoped cancellation token. Tools that can preserve
+    /// useful partial state observe it and return their own outcome; all other
+    /// tools ignore it and retain the executor's drop fallback.
     fn run(
         self: Box<Self>,
+        cancel: CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>>;
 }
 
@@ -508,6 +520,15 @@ pub trait Tool: Send + Sync {
     /// override this and call [`validate_args_with_schema`] first, then add the extra checks.
     fn validate_args(&self, arguments: &Value) -> Result<(), String> {
         validate_args_with_schema(&self.input_schema(), arguments)
+    }
+
+    /// Whether the user may abort a running call of this tool.
+    ///
+    /// Defaults to `false`: a tool future must not be dropped mid-flight
+    /// unless it explicitly opts in. The running call exposes the same
+    /// predicate through [`ToolCall::user_abortable`].
+    fn user_abortable(&self) -> bool {
+        false
     }
 
     /// Whether this tool call requires explicit human approval.

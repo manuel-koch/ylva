@@ -395,7 +395,7 @@ async fn board_wait_tool_returns_an_already_final_entry() {
     write.validate_args(&arguments).unwrap();
     write
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
 
@@ -405,7 +405,7 @@ async fn board_wait_tool_returns_an_already_final_entry() {
     let started = tokio::time::Instant::now();
     let result = wait
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -428,7 +428,7 @@ async fn board_wait_cursor_finds_changes_after_read_and_supports_repeated_waits(
     let wait = BoardWaitTool::new(board, WaitInterrupt::default(), 30, 30);
     let result = read
         .create_call(uuid::Uuid::new_v4(), serde_json::json!({}))
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let cursor = serde_json::from_str::<serde_json::Value>(&result.text()).unwrap()["revision"]
@@ -438,7 +438,7 @@ async fn board_wait_cursor_finds_changes_after_read_and_supports_repeated_waits(
         let arguments = serde_json::json!({"key": key, "text": "complete", "status": "done"});
         write
             .create_call(uuid::Uuid::new_v4(), arguments)
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
     }
@@ -447,7 +447,7 @@ async fn board_wait_cursor_finds_changes_after_read_and_supports_repeated_waits(
     wait.validate_args(&arguments).unwrap();
     let result = wait
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -457,7 +457,7 @@ async fn board_wait_cursor_finds_changes_after_read_and_supports_repeated_waits(
     let arguments = serde_json::json!({"prefix": "result.", "until_final": true, "since_revision": result["revision"]});
     let result = wait
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -483,7 +483,7 @@ async fn board_wait_cursor_preserves_both_deletions_and_changed_entries() {
                     uuid::Uuid::new_v4(),
                     serde_json::json!({"key": key, "text": text}),
                 )
-                .run()
+                .run(CancellationToken::new())
                 .await
                 .unwrap();
         }
@@ -492,7 +492,7 @@ async fn board_wait_cursor_preserves_both_deletions_and_changed_entries() {
                 uuid::Uuid::new_v4(),
                 serde_json::json!({"key": "result.a", "mode": "delete"}),
             )
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         write
@@ -500,7 +500,7 @@ async fn board_wait_cursor_preserves_both_deletions_and_changed_entries() {
                 uuid::Uuid::new_v4(),
                 serde_json::json!({"key": "result.b", "status": "done"}),
             )
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         let mut arguments = target;
@@ -508,7 +508,7 @@ async fn board_wait_cursor_preserves_both_deletions_and_changed_entries() {
         arguments["until_final"] = true.into();
         let result = wait
             .create_call(uuid::Uuid::new_v4(), arguments)
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -522,7 +522,7 @@ async fn board_wait_cursor_preserves_both_deletions_and_changed_entries() {
         let arguments = serde_json::json!({"prefix": "result.", "until_final": true, "since_revision": result["revision"]});
         let result = wait
             .create_call(uuid::Uuid::new_v4(), arguments)
-            .run()
+            .run(CancellationToken::new())
             .await
             .unwrap();
         let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -558,7 +558,7 @@ async fn board_wait_detects_deleted_entries_restored_from_persistence() {
             uuid::Uuid::new_v4(),
             serde_json::json!({"key": "result.a", "since_revision": 1}),
         )
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -582,13 +582,13 @@ async fn board_wait_interruption_does_not_skip_matching_changes_and_its_cursor()
             uuid::Uuid::new_v4(),
             serde_json::json!({"key": "result.a", "text": "one"}),
         )
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let arguments = serde_json::json!({"key": "result.a", "since_revision": 0});
     let result = wait
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -597,7 +597,7 @@ async fn board_wait_interruption_does_not_skip_matching_changes_and_its_cursor()
     let arguments = serde_json::json!({"key": "result.a", "since_revision": result["revision"]});
     let result = wait
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();
@@ -608,13 +608,13 @@ async fn board_wait_interruption_does_not_skip_matching_changes_and_its_cursor()
             uuid::Uuid::new_v4(),
             serde_json::json!({"key": "result.a", "text": "two"}),
         )
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let arguments = serde_json::json!({"key": "result.a", "since_revision": result["revision"]});
     let result = wait
         .create_call(uuid::Uuid::new_v4(), arguments)
-        .run()
+        .run(CancellationToken::new())
         .await
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result.text()).unwrap();

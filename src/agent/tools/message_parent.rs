@@ -320,6 +320,7 @@ impl ToolCall for MessageParentCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         async move { (*self).deliver().await }.boxed()
     }
@@ -390,7 +391,10 @@ mod tests {
     async fn one_way_message_is_sent_and_reports_sent() {
         let (tool, mut receiver) = tool_with_receiver(100, 60);
         let call = tool.create_call(Uuid::new_v4(), serde_json::json!({"message": "need help"}));
-        let result = call.run().await.expect("sent");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("sent");
         assert_eq!(result.text(), "{\"status\":\"sent\"}");
         assert!(result.display_summary().is_empty());
         assert!(matches!(
@@ -410,7 +414,7 @@ mod tests {
             Uuid::new_v4(),
             serde_json::json!({"message": "which file?", "wait_for_reply_seconds": 30}),
         );
-        let handle = tokio::spawn(call.run());
+        let handle = tokio::spawn(call.run(tokio_util::sync::CancellationToken::new()));
         let message = receiver.recv().await.expect("message delivered");
         assert!(message.awaiting_reply);
         assert_eq!(link.progress.state(), SubagentState::WaitingForReply);
@@ -439,7 +443,10 @@ mod tests {
             Uuid::new_v4(),
             serde_json::json!({"message": "anyone?", "wait_for_reply_seconds": 500}),
         );
-        let result = call.run().await.expect("timeout is a result");
+        let result = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("timeout is a result");
         let value: Value = serde_json::from_str(&result.text()).unwrap();
         assert_eq!(value["status"], "no_reply");
         assert_eq!(value["waited_seconds"], 5);
@@ -458,7 +465,7 @@ mod tests {
             Uuid::new_v4(),
             serde_json::json!({"message": "hello", "wait_for_reply_seconds": 30}),
         );
-        let handle = tokio::spawn(call.run());
+        let handle = tokio::spawn(call.run(tokio_util::sync::CancellationToken::new()));
         receiver.recv().await.expect("message delivered");
         handle.abort();
         let _ = handle.await;
@@ -471,7 +478,10 @@ mod tests {
         let (tool, receiver) = tool_with_receiver(100, 60);
         drop(receiver);
         let call = tool.create_call(Uuid::new_v4(), serde_json::json!({"message": "hi"}));
-        let error = call.run().await.expect_err("parent gone");
+        let error = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect_err("parent gone");
         assert!(error.to_string().contains("no longer available"), "{error}");
     }
 }

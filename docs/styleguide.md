@@ -118,10 +118,23 @@ Rules:
   title shows elapsed time while streaming and the final duration on completion. Interleaved
   thinking, reply and tool calls remain separate bubbles in order.
 - A collapsed tool bubble shows its title, main argument and optional label, with duration
-  right-aligned; truncate the left side with `…` before the duration. An expanded bubble shows
+  right-aligned; truncate the left side with `…` before the duration. While an abortable tool
+  (`bash` or `board_wait`) runs, its title row also shows a `[ ⊘ ]` icon button immediately
+  left of the right-aligned duration (`… {args} [ ⊘ ] 12s`), in both collapsed and expanded
+  form. Reserve the button and one gap column before truncating the argument; the duration
+  remains rightmost. Normal button text uses `deny_background_color`; hover uses
+  `button_text_color` on `deny_hover_background_color`. An expanded bubble shows
   the main argument, underlined `Arguments:` and `Result:` sections, call-specific sections,
   and finally `Output:` or `Partial output:` when truncated. Expansion first displays
   `Expanding…` on the title. TUI path labels use `~` for the home directory.
+- Clicking `[ ⊘ ]` opens a confirmation prompt titled `Abort {tool}` in the lower TUI region,
+  directly above the input like a tool-approval prompt. It reserves two rows there rather than
+  covering the conversation, including the running tool being cancelled. It offers `[ ✗ Abort ]`
+  (discard/abort role) and `[ ← Back ]` (navigation role), with compact labels when space is
+  constrained. The input accepts an optional abort reason and shows `Optional reason, used only by
+  Abort…` when empty. Opening moves any existing draft into the prompt and clears the input;
+  closing without confirming restores that draft. The prompt is bound to the call it opened for
+  and closes when that call reaches a terminal state.
 
 ## Inline completion
 
@@ -234,7 +247,7 @@ Rules:
 | `≡` | A queued subagent run (tool bubble title, agents popup status) |
 | Braille spinner | A running item (footer, tool bubble title, agents popup status) |
 | `?` | An agent run waiting for user input (agents popup status, highlighted) |
-| `⊘` | A cancelled subagent run (agents popup status) |
+| `⊘` | A cancelled subagent run (agents popup status); also the icon-only abort button on a running abortable tool bubble |
 | `●` | The current or active item, in `active_model_color` (the viewed agent in the agents popup) |
 
 ## Focus and highlight
@@ -315,7 +328,9 @@ Rules:
 
 - Written ` [ label ] `, with a leading `✓` for the confirming action, `⟳` for the reload action
   (`[ ⟳ Reload ]`, the grant dialog) and `←` for going back
-  (`[ ← Back ]`); the label is a verb or a short verb phrase.
+  (`[ ← Back ]`); the label is a verb or a short verb phrase. One intentional deviation is the
+  running tool bubble's `[ ⊘ ]` icon-only abort button: the glyph alone keeps the title row
+  compact and reuses the established cancelled-run symbol, so it has no verb label.
 - Normal: `approve_background_color` as foreground; hovered: `button_text_color` on the hover
   background; focused: `button_text_color` on the normal background, bold (`button_style`).
 - Primary action first, secondary after it, separated by one space; buttons share a row and wrap

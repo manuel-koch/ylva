@@ -223,6 +223,7 @@ impl ToolCall for LoadSkillCall {
     }
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         Box::pin(async move {
             let skill = self

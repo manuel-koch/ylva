@@ -27,11 +27,11 @@ use ratatui_textarea::TextArea;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// Driver-local tracking of which subagent (if any) raised each pending
-/// tool/clarify approval. The Presenter/`AppState`/`Effect` surface stays
-/// agent-agnostic (an `Effect::ApproveTool { id }` carries no `run_id`); this
-/// struct is threaded separately through the Driver alongside `AppState` so
-/// the resulting `AgentCommand` can still be routed correctly.
+/// Driver-local tracking of which subagent (if any) owns each pending or
+/// running tool call and clarify question. The Presenter/`AppState`/`Effect`
+/// surface stays agent-agnostic (an `Effect::ApproveTool { id }` carries no
+/// `run_id`); this struct is threaded separately through the Driver alongside
+/// `AppState` so the resulting `AgentCommand` can still be routed correctly.
 ///
 /// - `tool_run_ids` maps a pending tool call's `id` (as carried on
 ///   `UiUpdate::ToolPending`/`Effect::ApproveTool`/`Effect::DenyTool`) to the
@@ -46,10 +46,20 @@ use tokio::sync::mpsc;
 ///   map is keyed by `id`, which `Effect::AnswerClarify`/`AbortClarify`
 ///   carry. Set in `process_one_update` from `UiUpdate::ClarifyPending`;
 ///   consumed in `execute_effects` when `AnswerClarify`/`AbortClarify` fires.
+/// - `running_tool_run_ids` maps a running tool call's `id` to the `run_id`
+///   (`None` for the root) that owns it, so `Effect::AbortTool` reaches the
+///   same loop that started the call. Unlike `tool_run_ids`, root calls are
+///   recorded explicitly: their absence from the map must mean "unknown or
+///   already finished", which sends nothing rather than aborting at the root.
+///   Inserted from `UiUpdate::ToolStart`; removed on every terminal update
+///   (`ToolDone`/`ToolError`/`ToolKilled`). Consumed without removal when
+///   `AbortTool` fires, because cancellation is asynchronous and the terminal
+///   update owns the cleanup.
 #[derive(Debug, Default)]
 pub(super) struct PendingRunIds {
     tool_run_ids: std::collections::HashMap<uuid::Uuid, uuid::Uuid>,
     clarify_run_ids: std::collections::HashMap<uuid::Uuid, Option<uuid::Uuid>>,
+    running_tool_run_ids: std::collections::HashMap<uuid::Uuid, Option<uuid::Uuid>>,
     /// Terminal facts for the exit code. Recorded here because this struct is
     /// already threaded through every update and effect path.
     pub(super) run_outcome: RunOutcome,
@@ -74,6 +84,23 @@ impl PendingRunIds {
         if let UiUpdate::ClarifyPending { id, run_id, .. } = update {
             self.clarify_run_ids.insert(*id, *run_id);
         }
+        match update {
+            UiUpdate::ToolStart { id, run_id, .. } => {
+                self.running_tool_run_ids.insert(*id, *run_id);
+            }
+            UiUpdate::ToolDone { id, .. }
+            | UiUpdate::ToolError { id, .. }
+            | UiUpdate::ToolKilled { id, .. } => {
+                self.running_tool_run_ids.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Look up a running call without confusing a root-owned call (`Some(None)`)
+    /// with an unknown or finished one (`None`).
+    fn running_tool_owner(&self, id: &uuid::Uuid) -> Option<Option<uuid::Uuid>> {
+        self.running_tool_run_ids.get(id).copied()
     }
 }
 
@@ -207,6 +234,16 @@ pub(super) async fn execute_effects(
                 let run_id = pending_run_ids.tool_run_ids.remove(&id);
                 let _ =
                     cmd_tx.try_send(route_command(run_id, AgentCommand::DenyTool { id, reason }));
+            }
+            Effect::AbortTool { id, reason } => {
+                // A missing entry means the call is unknown or already
+                // finished: send nothing rather than defaulting to the root.
+                if let Some(run_id) = pending_run_ids.running_tool_owner(&id) {
+                    let _ = cmd_tx.try_send(route_command(
+                        run_id,
+                        AgentCommand::AbortTool { id, reason },
+                    ));
+                }
             }
             Effect::AnswerClarify { id, answer } => {
                 let run_id = pending_run_ids.clarify_run_ids.remove(&id).flatten();

@@ -1573,6 +1573,8 @@ pub(super) fn draw_clarify_buttons(
         } else {
             Rect::default()
         },
+        abort_buttons: Vec::new(),
+        abort_confirm: Default::default(),
     }
 }
 

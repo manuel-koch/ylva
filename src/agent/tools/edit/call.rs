@@ -161,6 +161,7 @@ impl ToolCall for EditCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         if let Some(error) = self.error {
             return Box::pin(async move { Err(error) });

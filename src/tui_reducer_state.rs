@@ -29,6 +29,7 @@ use std::time::Duration;
 
 pub use crate::agent::ContextUsageSource;
 
+mod abort_confirm;
 mod agents_popup;
 mod app_state;
 mod board_popup;
@@ -50,6 +51,7 @@ mod selection;
 mod session_picker;
 mod status_popup;
 
+pub use abort_confirm::{AbortConfirmFocus, AbortConfirmState};
 pub use agents_popup::{
     AgentRow, AgentRowKey, AgentRowStatus, AgentsPopupState, AGENTS_POPUP_ROOT_LABEL,
 };
@@ -81,9 +83,9 @@ pub use inline_completion::{
 };
 pub use input_history::HistoryDirection;
 pub use layout::{
-    AgentsPopupLayout, AppLayout, ChatArea, ChatScrollbarLayout, GrantDialogLayout,
-    HelpPopupLayout, InlineCompletionLayout, InputArea, InputAreaLayout, ParameterGlyphHit,
-    SlashOverlayLayout, StatusPopupLayout,
+    AbortConfirmLayout, AgentsPopupLayout, AppLayout, ChatArea, ChatScrollbarLayout,
+    GrantDialogLayout, HelpPopupLayout, InlineCompletionLayout, InputArea, InputAreaLayout,
+    ParameterGlyphHit, SlashOverlayLayout, StatusPopupLayout,
 };
 pub(crate) use model_picker::{
     engine_choice_parts, extract_models_filter, matching_model_indices, model_choice_parts,

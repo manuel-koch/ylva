@@ -84,6 +84,7 @@ pub(super) fn append_tool_chrome(
         display_title_override,
         subtype_argument,
         path_like_arguments,
+        ..
     } = bubble;
     let [bar, margin] = style.prefix_spans();
 
@@ -398,13 +399,25 @@ pub(super) fn append_tool_chrome(
     // stays visible even when args are truncated.
     const TRUNCATION_MARKER: &str = "…";
     let time_char_len = time_text.chars().count();
+    let abort_button_reserved = bubble.abort_button_reserved_width();
+    let shows_abort_button = bubble.shows_abort_button();
     let push_time_aligned = |spans: &mut Vec<Span<'static>>, used_chars: usize| {
-        if time_char_len == 0 {
+        let trailing_len = time_char_len + abort_button_reserved;
+        if trailing_len == 0 {
             return;
         }
-        let padding = wrap_width.saturating_sub(used_chars + time_char_len).max(1);
+        let padding = wrap_width.saturating_sub(used_chars + trailing_len).max(1);
         spans.push(Span::raw(" ".repeat(padding)));
-        spans.push(Span::styled(time_text.clone(), dim_white));
+        if shows_abort_button {
+            spans.push(Span::styled(
+                super::ABORT_BUTTON_LABEL,
+                Style::default().fg(crate::theme::deny_background_color()),
+            ));
+            spans.push(Span::raw(" "));
+        }
+        if time_char_len > 0 {
+            spans.push(Span::styled(time_text.clone(), dim_white));
+        }
     };
     let emit_styled_line = |lines: &mut Vec<Line>,
                             line_text: &str,
@@ -466,7 +479,7 @@ pub(super) fn append_tool_chrome(
             time_char_len + 1
         } else {
             0
-        };
+        } + abort_button_reserved;
         let available_for_args = wrap_width
             .saturating_sub(prefix_char_len)
             .saturating_sub(time_reserved);

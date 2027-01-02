@@ -139,12 +139,19 @@ impl RunState {
             let arguments = pending.call.arguments().clone();
             let content_sections = pending.call.pending_content_sections();
             let title_arguments = pending.call.title_arguments();
-            self.current_tool_cancel = Some(PendingTool::execute(
+            let user_abortable = pending.call.user_abortable();
+            let cancel = PendingTool::execute(
                 pending,
                 self.agent_tx.clone(),
                 self.generation,
                 allowance,
                 self.own_run_id.or(self.context.root_conversation_id()),
+            );
+            self.active_tool = Some(RunningTool::new(
+                call_id,
+                name.clone(),
+                user_abortable,
+                cancel,
             ));
             let _ = self
                 .ui_tx
@@ -544,7 +551,7 @@ impl RunState {
             &cmd,
             self.mode,
             self.current_cancel.is_some(),
-            self.current_tool_cancel.is_some(),
+            self.active_tool.is_some(),
         );
         if self.session_switch_frozen
             && matches!(
@@ -716,6 +723,25 @@ impl RunState {
             AgentCommand::DenyTool { id, reason } => {
                 self.deny_pending_tool(id, &reason, Disposition::HumanDeny, None)
                     .await;
+            }
+            AgentCommand::AbortTool { id, reason } => {
+                let matches_running_abortable = self.active_tool.as_ref().is_some_and(|running| {
+                    running.id == id && running.user_abortable && running.cancel_reason.is_none()
+                });
+                if matches_running_abortable {
+                    let running = self
+                        .active_tool
+                        .as_mut()
+                        .expect("matching running tool checked");
+                    running.cancel_reason = Some(CancelReason::UserAbort { reason });
+                    running.cancel.cancel();
+                } else {
+                    tracing::debug!(
+                        tool_call_id = %id,
+                        "ignoring tool abort for a stale, non-abortable or absent running call"
+                    );
+                }
+                return LoopControl::PollAgain;
             }
             AgentCommand::ResolveCliTool { id, check } => {
                 let Some(front) = self.pending_front(id) else {
@@ -948,9 +974,11 @@ impl RunState {
                 if let Some(cancel_token) = self.current_cancel.take() {
                     cancel_token.cancel();
                 }
-                let tool_was_running = self.current_tool_cancel.is_some();
-                if let Some(tool_cancel) = self.current_tool_cancel.take() {
-                    tool_cancel.cancel();
+                let tool_was_running = self.active_tool.is_some();
+                if let Some(mut running_tool) = self.active_tool.take() {
+                    running_tool.cancel_reason = Some(CancelReason::RunStop);
+                    running_tool.cancel.cancel();
+                    self.active_tool = Some(running_tool);
                 }
                 if let Some(interrupt) = &self.wait_interrupt {
                     interrupt.clear();
@@ -1104,8 +1132,8 @@ impl RunState {
                 if let Some(cancel_token) = self.current_cancel.take() {
                     cancel_token.cancel();
                 }
-                if let Some(tool_cancel) = self.current_tool_cancel.take() {
-                    tool_cancel.cancel();
+                if let Some(running_tool) = self.active_tool.take() {
+                    running_tool.cancel.cancel();
                 }
                 if let Some(interrupt) = &self.wait_interrupt {
                     interrupt.clear();

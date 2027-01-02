@@ -23,6 +23,41 @@ use self::compaction_updates::{
 };
 use self::compaction_updates::{report_compaction_failure, sweep_compaction_and_report};
 
+/// The single running tool call and the reason its cancellation was requested.
+/// Terminal events consume this record so an abort can be distinguished from a
+/// whole-run stop without trusting the tool's own error wording.
+#[derive(Debug)]
+pub(super) struct RunningTool {
+    pub(super) id: Uuid,
+    pub(super) name: String,
+    pub(super) user_abortable: bool,
+    pub(super) cancel: CancellationToken,
+    pub(super) cancel_reason: Option<CancelReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CancelReason {
+    UserAbort { reason: String },
+    RunStop,
+}
+
+impl RunningTool {
+    pub(super) fn new(
+        id: Uuid,
+        name: String,
+        user_abortable: bool,
+        cancel: CancellationToken,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            user_abortable,
+            cancel,
+            cancel_reason: None,
+        }
+    }
+}
+
 struct RunState {
     engine: Arc<dyn Engine>,
     registry: Arc<ToolRegistry>,
@@ -47,7 +82,7 @@ struct RunState {
     model_change_capacity_check: Option<futures::future::BoxFuture<'static, Option<String>>>,
     mode: AgentMode,
     current_cancel: Option<CancellationToken>,
-    current_tool_cancel: Option<CancellationToken>,
+    active_tool: Option<RunningTool>,
     pending_steers: VecDeque<PendingSteer>,
     /// Present for a subagent that can message its parent.
     parent_link: Option<crate::subagent_messaging::ParentLink>,
@@ -166,7 +201,7 @@ impl RunState {
             && self.pending_steers.is_empty()
             && self.pending_tools.is_empty()
             && self.current_cancel.is_none()
-            && self.current_tool_cancel.is_none()
+            && self.active_tool.is_none()
             && !self.poll_pacing.is_waiting()
             && self.cancelled_run_ids.is_empty()
             && self
@@ -228,7 +263,7 @@ impl RunState {
             &mut self.context,
             &mut self.mode,
             &mut self.current_cancel,
-            &mut self.current_tool_cancel,
+            &mut self.active_tool,
             &mut self.iterations,
             self.max_tool_iterations,
             count_iteration,
@@ -254,11 +289,11 @@ impl RunState {
         // A message may have arrived before a later wait in the same batch.
         // Preserve its wake until every queued notice is delivered; once the
         // queue is drained, discard any unused permit before a future wait.
-        if self.pending_steers.is_empty() && self.current_tool_cancel.is_none() {
+        if self.pending_steers.is_empty() && self.active_tool.is_none() {
             if let Some(interrupt) = &self.wait_interrupt {
                 interrupt.clear();
             }
-        } else if !self.pending_steers.is_empty() && self.current_tool_cancel.is_some() {
+        } else if !self.pending_steers.is_empty() && self.active_tool.is_some() {
             self.interrupt_board_wait();
         }
     }
@@ -417,7 +452,7 @@ impl AgentLoop {
             .await;
             let mode = AgentMode::Idle;
             let current_cancel: Option<CancellationToken> = None;
-            let current_tool_cancel: Option<CancellationToken> = None;
+            let active_tool: Option<RunningTool> = None;
             let pending_steers: VecDeque<PendingSteer> = VecDeque::new();
             let pending_tools: VecDeque<PendingTool> = VecDeque::new();
             let iterations = 0usize;
@@ -491,7 +526,7 @@ impl AgentLoop {
                 model_change_capacity_check,
                 mode,
                 current_cancel,
-                current_tool_cancel,
+                active_tool,
                 pending_steers,
                 parent_link,
                 board,
@@ -593,8 +628,8 @@ impl AgentLoop {
                                             if let Some(cancel_token) = state.current_cancel.take() {
                                                 cancel_token.cancel();
                                             }
-                                            if let Some(tool_cancel) = state.current_tool_cancel.take() {
-                                                tool_cancel.cancel();
+                                            if let Some(running_tool) = state.active_tool.take() {
+                                                running_tool.cancel.cancel();
                                             }
                                             state.pending_tools.clear();
                                             state.pending_steers.clear();

@@ -86,13 +86,50 @@ pub(super) fn route_domain(state: &mut AppState, mut event: DomainEvent) -> Vec<
     if matches!(event, DomainEvent::StreamCancelled | DomainEvent::AgentIdle) {
         state.agents_popup_restore = None;
     }
+    // Terminal tool updates close only the dialog captured for that exact id.
+    // Do this before mode dispatch so Aborting and DoublePressAbort cannot
+    // swallow restoration, and before ToolError's mode-independent reducer arm.
+    let terminal_tool_id = match &event {
+        DomainEvent::ToolDone { id, .. }
+        | DomainEvent::ToolError { id, .. }
+        | DomainEvent::ToolKilled { id, .. } => Some(*id),
+        _ => None,
+    };
+    let abort_effects = terminal_tool_id
+        .map(|id| state.close_abort_confirm_for_terminal(id))
+        .unwrap_or_default();
+    if matches!(event, DomainEvent::ToolError { .. }) {
+        let DomainEvent::ToolError {
+            id,
+            error,
+            duration,
+            duration_available,
+            content_sections,
+            run_id,
+        } = event
+        else {
+            unreachable!()
+        };
+        // This is deliberately the same reducer used by the former direct
+        // Driver path, preserving its behavior in every TuiMode, Aborting included.
+        state.apply_tool_error(
+            id,
+            error,
+            duration,
+            duration_available,
+            content_sections,
+            run_id,
+        );
+        return abort_effects;
+    }
     let event_kind = event.kind();
     let correlation_id = event.correlation_id();
     let mode_before = state.mode.kind();
     // Subagent-lifecycle events never depend on / alter the parent's own
     // `TuiMode` (that's driven exclusively by the root's own stream/tool
     // state) — handle them uniformly ahead of the per-mode dispatch below.
-    let effects = domain_subagent_lifecycle(state, event);
+    let mut effects = domain_subagent_lifecycle(state, event);
+    effects.extend(abort_effects);
     // Deliberately logs only the event's variant tag, its correlation `id`
     // (when it has one), and the mode transition — never chunk text, tool
     // arguments, or tool output — just enough to follow the state-transition

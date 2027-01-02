@@ -225,6 +225,16 @@ pub enum DomainEvent {
         /// See `DomainEvent::ToolPending::run_id`.
         run_id: Option<Uuid>,
     },
+    /// A tool call failed; this is the presenter path for `UiUpdate::ToolError`.
+    ToolError {
+        id: Uuid,
+        error: String,
+        duration: std::time::Duration,
+        duration_available: bool,
+        content_sections: Vec<crate::agent::tools::Section>,
+        /// See `DomainEvent::ToolPending::run_id`.
+        run_id: Option<Uuid>,
+    },
     /// A tool call was killed (e.g. via Stop).
     ToolKilled {
         id: Uuid,
@@ -336,6 +346,7 @@ impl DomainEvent {
             DomainEvent::ToolStart { .. } => "ToolStart",
             DomainEvent::ToolProgress { .. } => "ToolProgress",
             DomainEvent::ToolDone { .. } => "ToolDone",
+            DomainEvent::ToolError { .. } => "ToolError",
             DomainEvent::ToolKilled { .. } => "ToolKilled",
             DomainEvent::ToolDenied { .. } => "ToolDenied",
             DomainEvent::Error { .. } => "Error",
@@ -368,6 +379,7 @@ impl DomainEvent {
             | DomainEvent::ToolStart { id, .. }
             | DomainEvent::ToolProgress { id, .. }
             | DomainEvent::ToolDone { id, .. }
+            | DomainEvent::ToolError { id, .. }
             | DomainEvent::ToolKilled { id, .. }
             | DomainEvent::ToolDenied { id } => Some(*id),
             _ => None,
@@ -425,6 +437,12 @@ pub enum Effect {
     /// Send `AgentCommand::DenyTool { id, reason }` to the agent.
     /// `reason` is the user-typed denial text; empty when no reason was given.
     DenyTool {
+        id: Uuid,
+        reason: String,
+    },
+    /// Send `AgentCommand::AbortTool { id, reason }` to the agent that owns
+    /// the exact running call. Empty `reason` means no reason was given.
+    AbortTool {
         id: Uuid,
         reason: String,
     },

@@ -184,6 +184,8 @@ mod tests {
                 display_title_override: None,
                 subtype_argument: None,
                 path_like_arguments: &[],
+                user_abortable: false,
+                abort_button_enabled: false,
             },
             &BubbleStyle::new(tool_bubble_border_color()),
             60,
@@ -227,6 +229,8 @@ mod tests {
             display_title_override: None,
             subtype_argument: None,
             path_like_arguments: &[],
+            user_abortable: false,
+            abort_button_enabled: false,
         };
         let mut full = vec![];
         let body_start = append_tool_layout(&mut full, bubble, &mut vec![], 60, false);

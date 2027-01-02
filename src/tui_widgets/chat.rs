@@ -17,7 +17,7 @@
 mod cache;
 mod selection;
 
-pub(super) use cache::{draw_cached_chat, prepare_cached_header};
+pub(super) use cache::{draw_cached_chat_with_hover, prepare_cached_header};
 pub(super) use selection::{
     apply_selection_highlight_to_line, line_alignment_offset, rendered_line_selection_data,
 };
@@ -53,12 +53,23 @@ const LOGO: [&str; 7] = [
     "  Taming the wild pack of agents! ",
 ];
 
+#[cfg(test)]
 pub(super) fn draw_chat(
     frame: &mut Frame,
     area: Rect,
     state: &mut TuiState,
     registry: &ToolRegistry,
 ) {
+    draw_chat_with_hover(frame, area, state, registry, None);
+}
+
+pub(super) fn draw_chat_with_hover(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut TuiState,
+    registry: &ToolRegistry,
+    mouse_pos: Option<(u16, u16)>,
+) -> Vec<(Rect, uuid::Uuid)> {
     // Split horizontally first so all widths are derived from content_area —
     // this ensures trailing-pad spans reach the right edge of content_area
     // and leave no bare cells that cause rendering artifacts.
@@ -146,6 +157,13 @@ pub(super) fn draw_chat(
                         path_like_arguments: bubble_tool
                             .as_ref()
                             .map_or(&[], |tool| tool.path_like_arguments()),
+                        user_abortable: bubble_tool
+                            .as_ref()
+                            .is_some_and(|tool| tool.user_abortable()),
+                        abort_button_enabled: state
+                            .abort_confirm
+                            .as_ref()
+                            .is_none_or(|dialog| dialog.id == *id),
                     },
                     &mut bubble_title_rows_out,
                     bubble_row_width.saturating_sub(4).max(1),
@@ -262,6 +280,13 @@ pub(super) fn draw_chat(
                 path_like_arguments: pending_tool
                     .as_ref()
                     .map_or(&[], |tool| tool.path_like_arguments()),
+                user_abortable: pending_tool
+                    .as_ref()
+                    .is_some_and(|tool| tool.user_abortable()),
+                abort_button_enabled: state
+                    .abort_confirm
+                    .as_ref()
+                    .is_none_or(|dialog| dialog.id == *bubble_id),
             },
             &mut bubble_title_rows_out,
             bubble_row_width.saturating_sub(4).max(1),
@@ -322,9 +347,17 @@ pub(super) fn draw_chat(
         state.conversation.chat_selection,
         content_area.width,
     );
-    let paragraph = Paragraph::new(lines);
+    let paragraph = Paragraph::new(lines.clone());
 
     frame.render_widget(paragraph, content_area);
+    let abort_buttons = super::paint_abort_buttons(
+        frame,
+        &lines,
+        content_area,
+        row_offset,
+        &state.conversation.bubble_title_rows,
+        mouse_pos,
+    );
 
     // Show a custom scrollbar only when the content overflows the viewport.
     if total_lines > visible {
@@ -338,6 +371,7 @@ pub(super) fn draw_chat(
             scrollbar_color,
         );
     }
+    abort_buttons
 }
 
 /// Compute the thumb span for the chat scrollbar track.

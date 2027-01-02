@@ -17,6 +17,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio_util::sync::CancellationToken;
+
 use super::super::ToolError;
 use super::output::{spawn_line_reader, take_collected_output, OutputCollector};
 use super::result::BashResult;
@@ -49,14 +51,19 @@ impl Drop for ProcessGroupGuard {
 ///
 /// The spawned process runs in its own process group (`process_group(0)`).
 /// A [`ProcessGroupGuard`] (Unix only) kills that group with `SIGKILL` when
-/// this function returns — whether normally, on timeout, or because the caller
-/// dropped the returned future mid-execution.
+/// this function returns — whether normally, on timeout or cooperative
+/// cancellation, or because the caller dropped the returned future mid-execution.
 ///
 /// Returns `ToolError` when:
 /// - spawning fails,
-/// - the command exits with a non-zero status, or
+/// - the command exits with a non-zero status,
+/// - `cancel` is cancelled, preserving the output collected so far, or
 /// - the command does not finish within `timeout_secs`.
-pub async fn run_bash(args: BashInputArgs, timeout_secs: u64) -> Result<BashResult, ToolError> {
+pub async fn run_bash(
+    args: BashInputArgs,
+    timeout_secs: u64,
+    cancel: CancellationToken,
+) -> Result<BashResult, ToolError> {
     tracing::debug!(command = %args.command, "executing bash command");
 
     let mut command = tokio::process::Command::new("bash");
@@ -116,9 +123,33 @@ pub async fn run_bash(args: BashInputArgs, timeout_secs: u64) -> Result<BashResu
         timeout_secs
     };
 
-    // Race between process completion and timeout.
+    // Race between process completion, cancellation and timeout.
     let exit_status = tokio::select! {
         status = child.wait() => Some(status),
+        _ = cancel.cancelled() => {
+            // Cancelled by the user — abort reader tasks; the guard kills the
+            // process group. Preserve the lines collected so far just like the
+            // timeout path. The process was killed before finishing, so the
+            // output is unconditionally marked truncated.
+            stdout_reader_task.abort();
+            stderr_reader_task.abort();
+            // Let the aborted readers reach their next cancellation point so a
+            // line already read from the pipe cannot still be waiting to push
+            // into the collector when we take the partial output.
+            let _ = stdout_reader_task.await;
+            let _ = stderr_reader_task.await;
+            let (output, _) = take_collected_output(&collector);
+            tracing::warn!(
+                partial_bytes = output.len(),
+                "bash command aborted by user; killing process group"
+            );
+            return Err(ToolError::failed_with_output(
+                "bash",
+                "aborted by user",
+                output,
+                true,
+            ));
+        }
         _ = tokio::time::sleep(Duration::from_secs(effective_timeout_secs)) => None,
     };
 

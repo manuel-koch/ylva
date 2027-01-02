@@ -17,6 +17,7 @@
 //! Test-backend fixtures verify buffers and rendering geometry. This facade and
 //! all widget subagents participate in the aggregate coverage gate.
 
+mod abort_confirm;
 mod agents_popup;
 mod board_popup;
 mod bubbles;
@@ -35,6 +36,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 use ratatui_textarea::TextArea;
+use uuid::Uuid;
 
 use crate::agent::tools::ToolRegistry;
 use crate::conversation_render_cache::ConversationRenderCache;
@@ -49,11 +51,13 @@ use crate::tui_reducer_state::BubbleExpansionTarget;
 use crate::tui_reducer_state::ChatEntry;
 use crate::tui_render_state::TuiState;
 
+use abort_confirm::{draw_abort_confirm, ABORT_CONFIRM_HEIGHT};
 use agents_popup::draw_agents_popup;
 use board_popup::draw_board_popup;
 use chat::{
-    apply_selection_highlight_to_line, draw_cached_chat, draw_chat, line_alignment_offset,
-    prepare_cached_header, render_chat_scrollbar, rendered_line_selection_data,
+    apply_selection_highlight_to_line, draw_cached_chat_with_hover, draw_chat_with_hover,
+    line_alignment_offset, prepare_cached_header, render_chat_scrollbar,
+    rendered_line_selection_data,
 };
 use footer::{
     agents_popup_footer_hints, board_popup_footer_hints, draw_approval_prompt, draw_normal_footer,
@@ -67,7 +71,9 @@ use overlays::{
     draw_toast,
 };
 use status_popup::draw_status_popup;
-use tool_bubble::{append_tool_bubble_lines, ToolBubbleArgs};
+use tool_bubble::{
+    abort_button_column, abort_button_width, append_tool_bubble_lines, ToolBubbleArgs,
+};
 
 pub(crate) struct ConversationSource<'a> {
     pub expansion_feedback: Option<BubbleExpansionTarget>,
@@ -145,6 +151,65 @@ const MINIMUM_PANEL_WIDTH: u16 = 4;
 /// border plus one content row.
 const MINIMUM_PANEL_TOP: u16 = 3;
 
+/// Find and paint the visible running-tool abort buttons. Geometry is derived
+/// from each frame's actual rows, so scrolling and cache reuse cannot leave a
+/// stale hit target; hover is likewise a paint-time concern, never a layout key.
+fn paint_abort_buttons(
+    frame: &mut Frame,
+    rows: &[Line<'static>],
+    area: Rect,
+    row_offset: usize,
+    title_rows: &[(usize, usize, Uuid)],
+    mouse_pos: Option<(u16, u16)>,
+) -> Vec<(Rect, Uuid)> {
+    let mut buttons = Vec::new();
+    for (start, _, id) in title_rows {
+        let Some(visible_row) = start.checked_sub(row_offset) else {
+            continue;
+        };
+        if visible_row >= rows.len() || visible_row >= usize::from(area.height) {
+            continue;
+        }
+        let Some(column) = abort_button_column(&rows[visible_row]) else {
+            continue;
+        };
+        let width = abort_button_width().min(usize::from(area.width));
+        let Some(x) = usize::from(area.x).checked_add(column) else {
+            continue;
+        };
+        let Ok(x) = u16::try_from(x) else {
+            continue;
+        };
+        if x >= area.right() {
+            continue;
+        }
+        let width = width.min(usize::from(area.right() - x));
+        let Ok(width) = u16::try_from(width) else {
+            continue;
+        };
+        let button = Rect::new(x, area.y + visible_row as u16, width, 1);
+        let hovered = mouse_pos.is_some_and(|(column, row)| {
+            button.contains(ratatui::layout::Position::new(column, row))
+        });
+        if hovered {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    tool_bubble::ABORT_BUTTON_LABEL,
+                    footer::button_style(
+                        crate::theme::deny_background_color(),
+                        crate::theme::deny_hover_background_color(),
+                        true,
+                        false,
+                    ),
+                )),
+                button,
+            );
+        }
+        buttons.push((button, *id));
+    }
+    buttons
+}
+
 /// Rect of a panel floating above the input box, shared by the agents and
 /// board popups: the input's left edge and width, its bottom edge directly
 /// above the input, and a height of `content_rows` plus the border, capped by
@@ -173,6 +238,10 @@ pub struct ButtonAreas {
     pub grant: Rect,
     /// Zero-sized unless the prompt belongs to another conversation.
     pub go_to_agent: Rect,
+    /// Running-call abort hit rectangles captured while painting this frame.
+    pub abort_buttons: Vec<(Rect, Uuid)>,
+    /// Geometry of the abort confirmation prompt, when open.
+    pub abort_confirm: crate::tui_reducer_state::AbortConfirmLayout,
 }
 
 /// Draw the full TUI frame. Returns `Some(ButtonAreas)` when in tool approval
@@ -230,15 +299,15 @@ fn draw_internal(
     // Absent while viewing `Root`. A 1-char scrollbar column is reserved on
     // the right (mirroring the chat area's own content/scrollbar split) and
     // a separator row is rendered below it, mirroring the separator between
-    // the chat area and the input/footer panel — the header must not be
-    // visually mistaken for part of the scrollable conversation-list below.
     let mut header_lines: Vec<Line<'static>> = Vec::new();
+    let mut abort_buttons = Vec::new();
+    let mut header_title_rows = Vec::new();
     if conversation.is_none() {
         if let Some((bubble_id, name, bubble_state, collapsed)) =
             &state.subagent_view.subagent_view_bubble
         {
             let header_row_width = full_area.width.saturating_sub(1) as usize;
-            let mut discarded_title_rows = Vec::new();
+            let mut discarded_title_rows = std::mem::take(&mut header_title_rows);
             // The header sits directly above the subagent's own transcript, so
             // "Spawn" (relevant only from the root conversation's point of view)
             // is dropped in favor of the shorter "Subagent". Every other tool
@@ -270,14 +339,22 @@ fn draw_internal(
                     path_like_arguments: header_tool
                         .as_ref()
                         .map_or(&[], |tool| tool.path_like_arguments()),
+                    user_abortable: header_tool
+                        .as_ref()
+                        .is_some_and(|tool| tool.user_abortable()),
+                    abort_button_enabled: state
+                        .abort_confirm
+                        .as_ref()
+                        .is_none_or(|dialog| dialog.id == *bubble_id),
                 },
                 &mut discarded_title_rows,
                 header_row_width.saturating_sub(4).max(1),
             );
+            header_title_rows = discarded_title_rows;
         }
     }
     let header_total = if let Some(conversation) = conversation.as_mut() {
-        prepare_cached_header(
+        header_title_rows = prepare_cached_header(
             conversation,
             state,
             registry,
@@ -330,10 +407,9 @@ fn draw_internal(
     };
     let input_height = saturating_u16(wrapped_rows.min(max_input as usize).max(1));
 
-    // When a tool approval is pending the approval title and buttons appear
-    // ABOVE the input field so the approve/deny controls sit immediately
-    // above where the user types a denial reason. The regular footer stays
-    // below the input.
+    // Tool approval and abort confirmation reserve a title-and-button row above
+    // the input so their controls sit immediately above the optional reason.
+    // The regular footer stays below the input; neither prompt covers chat.
     //
     // The footer is one area whose height (2 wide / 3 narrow rows, chosen by width and readout length) comes from
     // `footer::footer_height`; its row split happens inside the footer
@@ -374,66 +450,31 @@ fn draw_internal(
         0
     };
     let footer_height = footer::footer_height(state, area.width);
-    let (chat_area, separator_area, input_area, footer_area, clarify_area, approval_area) =
-        if approval_pending {
-            let [chat_area, separator_area, approval_area, input_area, footer_area] =
-                Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Fill(1),
-                        Constraint::Length(1),
-                        Constraint::Length(APPROVAL_PROMPT_HEIGHT),
-                        Constraint::Length(input_height),
-                        Constraint::Length(footer_height),
-                    ])
-                    .areas(area);
-            (
-                chat_area,
-                separator_area,
-                input_area,
-                footer_area,
-                None,
-                Some(approval_area),
-            )
-        } else if clarify_banner_height > 0 {
-            let [chat_area, separator_area, clarify_area, input_area, footer_area] =
-                Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Fill(1),
-                        Constraint::Length(1),
-                        Constraint::Length(clarify_banner_height + 1),
-                        Constraint::Length(input_height),
-                        Constraint::Length(footer_height),
-                    ])
-                    .areas(area);
-            (
-                chat_area,
-                separator_area,
-                input_area,
-                footer_area,
-                Some(clarify_area),
-                None,
-            )
-        } else {
-            let [chat_area, separator_area, input_area, footer_area] = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Fill(1),
-                    Constraint::Length(1),
-                    Constraint::Length(input_height),
-                    Constraint::Length(footer_height),
-                ])
-                .areas(area);
-            (
-                chat_area,
-                separator_area,
-                input_area,
-                footer_area,
-                None,
-                None,
-            )
-        };
+    let lower_prompt_height = if approval_pending {
+        APPROVAL_PROMPT_HEIGHT
+    } else if state.abort_confirm.is_some() {
+        ABORT_CONFIRM_HEIGHT
+    } else if clarify_banner_height > 0 {
+        clarify_banner_height + 1
+    } else {
+        0
+    };
+    let [chat_area, separator_area, lower_prompt_area, input_area, footer_area] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(lower_prompt_height),
+            Constraint::Length(input_height),
+            Constraint::Length(footer_height),
+        ])
+        .areas(area);
+    let abort_confirm_pending = !approval_pending && state.abort_confirm.is_some();
+    let clarification_pending =
+        !approval_pending && !abort_confirm_pending && clarify_banner_height > 0;
+    let clarify_area = clarification_pending.then_some(lower_prompt_area);
+    let approval_area = approval_pending.then_some(lower_prompt_area);
+    let abort_confirm_area = abort_confirm_pending.then_some(lower_prompt_area);
 
     if let Some((back_button_row, header_area, header_separator_area)) = header_area {
         let [header_content_area, header_scrollbar_area] = Layout::default()
@@ -504,8 +545,16 @@ fn draw_internal(
                 tinted_area,
             );
         }
-        let paragraph = Paragraph::new(header_lines);
+        let paragraph = Paragraph::new(header_lines.clone());
         frame.render_widget(paragraph, header_content_area);
+        abort_buttons.extend(paint_abort_buttons(
+            frame,
+            &header_lines,
+            header_content_area,
+            row_offset,
+            &header_title_rows,
+            mouse_pos,
+        ));
 
         // The button is inset by two columns so its `[` (after one padding
         // space) sits above the header's expand/collapse indicator; the
@@ -577,11 +626,11 @@ fn draw_internal(
             .clear();
     }
 
-    if let Some(conversation) = conversation.as_mut() {
-        draw_cached_chat(frame, chat_area, state, registry, conversation);
+    abort_buttons.extend(if let Some(conversation) = conversation.as_mut() {
+        draw_cached_chat_with_hover(frame, chat_area, state, registry, conversation, mouse_pos)
     } else {
-        draw_chat(frame, chat_area, state, registry);
-    }
+        draw_chat_with_hover(frame, chat_area, state, registry, mouse_pos)
+    });
 
     // Thin solid line separating the conversation area from the lower panel.
     // Tinted the same pinkish/magenta as the header separator while viewing a
@@ -674,11 +723,21 @@ fn draw_internal(
         }
     }
 
-    // When a tool approval is pending and the input field is empty, overlay a
-    // dimmed placeholder hint so the user knows the field accepts a denial reason.
-    // The overlay sits one column to the right of the `▌` border character.
+    // When a tool approval or abort confirmation is pending and the input field
+    // is empty, overlay a dimmed placeholder hint so the user knows the field
+    // accepts the optional reason. The overlay sits one column to the right of
+    // the `▌` border character.
     let input_is_empty = textarea.lines() == [""];
-    if approval_pending && input_is_empty && input_area.width > 1 && input_area.height > 0 {
+    if (approval_pending || abort_confirm_pending)
+        && input_is_empty
+        && input_area.width > 1
+        && input_area.height > 0
+    {
+        let placeholder = if approval_pending {
+            "Optional reason, used only by Deny…"
+        } else {
+            "Optional reason, used only by Abort…"
+        };
         let placeholder_area = Rect {
             x: input_area.x + 1,
             y: input_area.y,
@@ -687,7 +746,7 @@ fn draw_internal(
         };
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Optional reason, used only by Deny…",
+                placeholder,
                 Style::default()
                     .fg(muted_text_color())
                     .bg(user_message_bg_color()),
@@ -713,6 +772,7 @@ fn draw_internal(
         && state.status_popup.snapshot.is_none()
         && state.board_popup.snapshot.is_none()
         && state.grant_dialog.is_none()
+        && state.abort_confirm.is_none()
         && state.subagent_view.subagent_view_bubble.is_none()
     {
         draw_inline_completion(frame, input_area, &mut state.inline_completion);
@@ -772,7 +832,9 @@ fn draw_internal(
         .map(|conversation| conversation.source);
     let grant_dialog_too_small =
         state.grant_dialog.is_some() && grant_dialog::grant_dialog_required_height() > input_area.y;
-    let footer_hints = if grant_dialog_too_small {
+    let footer_hints = if state.abort_confirm.is_some() {
+        footer_keybinding_hints(state, input_is_empty)
+    } else if grant_dialog_too_small {
         std::borrow::Cow::Borrowed(grant_dialog_too_small_footer_hints())
     } else if state.board_popup.snapshot.is_some() {
         std::borrow::Cow::Borrowed(board_popup_footer_hints())
@@ -824,6 +886,13 @@ fn draw_internal(
     if state.grant_dialog.is_some() {
         draw_grant_dialog(frame, state, input_area, mouse_pos);
     }
+    let abort_dialog_open = state.abort_confirm.is_some();
+    let abort_confirm_layout = draw_abort_confirm(
+        frame,
+        state.abort_confirm.as_ref(),
+        abort_confirm_area.unwrap_or_default(),
+        mouse_pos,
+    );
 
     // Dismiss any toast whose display window has elapsed, then render it.
     state.clear_expired_toast();
@@ -831,5 +900,20 @@ fn draw_internal(
         draw_toast(frame, area, &message);
     }
 
-    button_areas
+    let mut button_areas = button_areas.unwrap_or(ButtonAreas {
+        approve: Rect::default(),
+        deny: Rect::default(),
+        grant: Rect::default(),
+        go_to_agent: state.clarify_banner_state.go_to_agent_button,
+        abort_buttons: Vec::new(),
+        abort_confirm: Default::default(),
+    });
+    let has_abort_buttons = !abort_buttons.is_empty();
+    button_areas.abort_buttons = abort_buttons;
+    button_areas.abort_confirm = abort_confirm_layout;
+    (abort_dialog_open
+        || has_abort_buttons
+        || state.pending_approval.is_some()
+        || state.clarify_banner_state.pending_clarify.is_some())
+    .then_some(button_areas)
 }

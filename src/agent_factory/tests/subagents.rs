@@ -600,7 +600,7 @@ fn tool_only_subagent_outcomes_receive_generated_session_titles() {
             });
             let acknowledgement = finish_tool
                 .create_call(tool_call_id, arguments.clone())
-                .run()
+                .run(CancellationToken::new())
                 .await
                 .unwrap()
                 .text();

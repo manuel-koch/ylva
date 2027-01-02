@@ -279,7 +279,13 @@ still yield non-empty output.
 Default timeout: 300 s, configurable via `[tools.bash].timeout_secs` or
 `[agents.<type>.tools.bash].timeout_secs`; see
 [Bash configuration](./configuration.md#bash-configuration). On timeout or cancellation the entire
-process (including any child processes it spawned) is killed. See
+process (including any child processes it spawned) is killed. In the TUI a running
+`bash` call can also be aborted by the user after confirmation, optionally with
+a typed reason. The model then receives `Tool 'bash' was aborted by the user.`
+(or the same headline followed by `: <reason>`), plus any output gathered before
+cancellation under `Output (truncated):`; the bubble labels that output
+`Partial output`. Only the aborted call is cancelled, and the remaining batch
+continues. See
 [implementation notes](./implementation-notes.md#bash-tool-process-group-cleanup).
 The tool description explicitly tells the model never to use it to sleep,
 poll, or otherwise wait for a spawned subagent — the harness delivers each
@@ -399,7 +405,9 @@ are reopened after resume with a notice.
   `until_run_ended` run ended and no board change matched), `message_received`, `root_cancelled`
   (the board closes when the root agent is stopped or its loop ends; a new prompt reopens it) or
   `timeout`. A message for the waiting agent ends the wait without stopping other agents. Waits are
-  not paced.
+  not paced. In the TUI a running `board_wait` call can be aborted by the user after confirmation,
+  optionally with a reason; the model receives an `aborted by user` tool error and the rest of the
+  batch continues. It has no partial output to preserve.
 - After a compaction is applied, a non-empty board is announced once to the agent as a harness
   notice listing key, status and revision of each entry (no text); `board_read` fetches the
   entries, which compaction never changes.

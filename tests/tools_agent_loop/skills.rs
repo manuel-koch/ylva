@@ -183,7 +183,7 @@ async fn skills_execute_through_normal_tools_and_persist_without_reopening_sourc
         .expect("valid sandbox fixture"),
     )
     .create_call(uuid::Uuid::new_v4(), serde_json::json!({"name":"example"}))
-    .run()
+    .run(CancellationToken::new())
     .await
     .unwrap();
     let reload_id = uuid::Uuid::new_v4();

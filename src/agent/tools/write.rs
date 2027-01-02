@@ -234,6 +234,7 @@ impl ToolCall for WriteCall {
     }
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         let redacted: serde_json::Map<String, Value> =
             self.non_default_redacted_arguments().into_iter().collect();
@@ -529,7 +530,7 @@ mod tests {
 
         std::os::unix::fs::symlink(&victim, &path).expect("plant symlink");
 
-        let Err(error) = call.run().await else {
+        let Err(error) = call.run(tokio_util::sync::CancellationToken::new()).await else {
             panic!("swap must be refused");
         };
         assert!(error.to_string().contains("now resolves"), "{error}");
@@ -695,7 +696,7 @@ mod tests {
                     "content": "TOP-SECRET-DATA",
                 }),
             );
-            let result = call.run().await;
+            let result = call.run(tokio_util::sync::CancellationToken::new()).await;
             assert!(result.is_ok());
         });
         assert!(
@@ -749,7 +750,7 @@ mod tests {
 
         let log = capture_logs(async {
             let call = tool.create_call(uuid::Uuid::nil(), arguments);
-            let result = call.run().await;
+            let result = call.run(tokio_util::sync::CancellationToken::new()).await;
             assert!(result.is_ok());
         });
         assert!(

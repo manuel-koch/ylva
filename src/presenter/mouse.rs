@@ -242,6 +242,9 @@ pub(super) fn route_mouse(
     event: crossterm::event::MouseEvent,
     textarea: &TextareaContext,
 ) -> Vec<Effect> {
+    if state.abort_confirm.is_some() {
+        return route_abort_confirm_mouse(state, event, textarea);
+    }
     let column = event.column;
     let row = event.row;
 
@@ -360,6 +363,22 @@ pub(super) fn route_mouse(
         }
 
         MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+            // Exact running-call abort targets take precedence over popups,
+            // scrollbars, chat selection, title toggling and drill-in.
+            let position = (column, row).into();
+            if let Some(id) = state
+                .layout
+                .abort_buttons
+                .iter()
+                .find(|(area, _)| area.contains(position))
+                .map(|(_, id)| *id)
+            {
+                let saved_draft = state.pasted_blobs.expand(&textarea.text);
+                if state.open_abort_confirm(id, saved_draft) {
+                    return vec![Effect::ClearTextarea, Effect::ParkSlashOverlay];
+                }
+                return vec![];
+            }
             if state.visible_grant_dialog().is_some() {
                 return click_grant_dialog(state, column, row);
             }
@@ -1168,6 +1187,43 @@ pub(super) fn route_mouse(
 
         _ => vec![],
     }
+}
+
+/// Mouse input is captured by the abort confirmation prompt. Only its two
+/// buttons activate actions; the input below remains available for positioning
+/// the reason caret.
+fn route_abort_confirm_mouse(
+    state: &mut AppState,
+    event: crossterm::event::MouseEvent,
+    textarea: &TextareaContext,
+) -> Vec<Effect> {
+    if !matches!(
+        event.kind,
+        MouseEventKind::Down(crossterm::event::MouseButton::Left)
+    ) {
+        return vec![];
+    }
+    let position = (event.column, event.row).into();
+    let layout = state.layout.abort_confirm;
+    if layout.abort_button.contains(position) {
+        if let Some(dialog) = state.abort_confirm.as_mut() {
+            dialog.focus = crate::tui_reducer_state::AbortConfirmFocus::Abort;
+        }
+        return state.confirm_abort_tool(state.pasted_blobs.expand(&textarea.text));
+    }
+    if layout.back_button.contains(position) {
+        if let Some(dialog) = state.abort_confirm.as_mut() {
+            dialog.focus = crate::tui_reducer_state::AbortConfirmFocus::Back;
+        }
+        return state.cancel_abort_confirm();
+    }
+    if state.layout.input_area.contains(event.column, event.row) {
+        return vec![Effect::PlaceCursorAtMousePos {
+            column: event.column,
+            row: event.row,
+        }];
+    }
+    vec![]
 }
 
 /// A click inside the grant dialog; the prompt beneath it is unreachable until

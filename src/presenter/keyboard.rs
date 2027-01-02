@@ -20,11 +20,11 @@ use crate::slash_command::{
     parse_slash_command_invocation, SlashCommand, SlashCommandInvocation, MODELS_COMMAND_NAME,
 };
 use crate::tui_reducer_state::{
-    AppState, ConfirmKey, ConversationView, Effect, EngineSaveFocus, Focus, HistoryDirection,
-    InputEvent, NameCursorMove, PromptButton, SlashOverlay, TuiMode, UserMessageState,
-    HELP_HORIZONTAL_SCROLL_COLUMNS,
+    AbortConfirmFocus, AppState, ConfirmKey, ConversationView, Effect, EngineSaveFocus, Focus,
+    HistoryDirection, InputEvent, NameCursorMove, PromptButton, SlashOverlay, TuiMode,
+    UserMessageState, HELP_HORIZONTAL_SCROLL_COLUMNS,
 };
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -35,6 +35,9 @@ pub(super) fn route_keyboard(
     event: InputEvent,
     textarea: &TextareaContext,
 ) -> Vec<Effect> {
+    if state.abort_confirm.is_some() {
+        return keyboard_abort_confirm(state, event, textarea);
+    }
     if event == InputEvent::ShowStatus {
         return toggle_status_popup(state);
     }
@@ -48,6 +51,55 @@ pub(super) fn route_keyboard(
         }
         Focus::ToolApproval { .. } => keyboard_approval(state, event, textarea),
         Focus::MainInput => keyboard_main(state, event, textarea),
+    }
+}
+
+/// The abort dialog is modal without adding a `TuiMode` or `Focus` variant:
+/// its exact call id in `AppState::abort_confirm` owns this routing ahead of
+/// approvals, popups, slash commands and normal prompt submission.
+fn keyboard_abort_confirm(
+    state: &mut AppState,
+    event: InputEvent,
+    textarea: &TextareaContext,
+) -> Vec<Effect> {
+    match event {
+        InputEvent::Escape | InputEvent::CtrlC => state.cancel_abort_confirm(),
+        // External signals still stop the process; this is not the ctrl-c key.
+        InputEvent::StopSignal => handle_stop_signal(state),
+        InputEvent::Paste(text) => vec![Effect::Paste(text)],
+        InputEvent::ParentView => vec![Effect::TextareaKey(parent_view_key_event())],
+        InputEvent::KeyInput(key_event) if is_focus_cycle_key(&key_event).is_some() => {
+            state.cycle_abort_confirm_focus();
+            vec![]
+        }
+        InputEvent::KeyInput(key_event) if is_activation_key(&key_event) => {
+            match state.abort_confirm.as_ref().map(|dialog| dialog.focus) {
+                Some(AbortConfirmFocus::Abort) => {
+                    state.confirm_abort_tool(state.pasted_blobs.expand(&textarea.text))
+                }
+                Some(AbortConfirmFocus::Back) => state.cancel_abort_confirm(),
+                None => vec![],
+            }
+        }
+        InputEvent::KeyInput(key_event) => vec![Effect::TextareaKey(key_event)],
+        // The dialog owns every other key as reason input. In particular these
+        // leader chords are text/edit gestures, not global popups or commands.
+        InputEvent::ShowHelp => vec![Effect::TextareaKey(KeyEvent::new(
+            KeyCode::F(1),
+            KeyModifiers::NONE,
+        ))],
+        InputEvent::ShowAgents => vec![Effect::TextareaKey(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        ))],
+        InputEvent::ToggleFavoriteModel => vec![Effect::TextareaKey(KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::NONE,
+        ))],
+        InputEvent::ShowStatus => vec![Effect::TextareaKey(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::NONE,
+        ))],
     }
 }
 

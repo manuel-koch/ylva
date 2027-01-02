@@ -2453,6 +2453,188 @@ fn assert_normal_enter(effects: &[Effect], text: &str, steer: bool) {
         .any(|effect| matches!(effect, Effect::ReplaceInlineCompletionSpan(_))));
 }
 
+fn abort_keyboard_state() -> (AppState, Uuid, Uuid) {
+    let mut state = AppState::new();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    for id in [first, second] {
+        state.chat_entries.push(ChatEntry::ToolBubble {
+            id,
+            name: "bash".to_string(),
+            state: Box::new(ToolCallState::Running {
+                arguments: serde_json::json!({}),
+                content_sections: vec![],
+                title_arguments: vec![],
+                progress_arguments: vec![],
+            }),
+            collapsed: true,
+        });
+    }
+    assert!(state.open_abort_confirm(first, "saved draft".to_string()));
+    (state, first, second)
+}
+
+#[test]
+fn abort_prompt_owns_enter_tab_escape_and_reason_editing() {
+    let (mut state, _, _) = abort_keyboard_state();
+    let character = key_event_with_modifiers(KeyCode::Char('x'), KeyModifiers::NONE);
+    assert_eq!(
+        update(
+            &mut state,
+            TuiEvent::Input(InputEvent::KeyInput(character)),
+            &textarea_with("reason"),
+        ),
+        vec![Effect::TextareaKey(character)]
+    );
+    assert!(update(
+        &mut state,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Tab))),
+        &textarea_with("reason"),
+    )
+    .is_empty());
+    assert_eq!(
+        state.abort_confirm.as_ref().map(|dialog| dialog.focus),
+        Some(crate::tui_reducer_state::AbortConfirmFocus::Back)
+    );
+    assert_eq!(
+        update(
+            &mut state,
+            TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+            &textarea_with("reason"),
+        ),
+        vec![
+            Effect::SetInputText("saved draft".to_string()),
+            Effect::RestoreSlashOverlay,
+        ]
+    );
+
+    let (mut state, first, _) = abort_keyboard_state();
+    assert_eq!(
+        update(
+            &mut state,
+            TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+            &textarea_with("typed reason"),
+        ),
+        vec![
+            Effect::AbortTool {
+                id: first,
+                reason: "typed reason".to_string(),
+            },
+            Effect::ClearTextarea,
+            Effect::RestoreSlashOverlay,
+        ]
+    );
+    assert!(!state
+        .chat_entries
+        .iter()
+        .any(|entry| matches!(entry, ChatEntry::UserMessage { .. })));
+
+    for event in [InputEvent::Escape, InputEvent::CtrlC] {
+        let (mut state, _, _) = abort_keyboard_state();
+        assert_eq!(
+            update(&mut state, TuiEvent::Input(event), &empty_textarea()),
+            vec![
+                Effect::SetInputText("saved draft".to_string()),
+                Effect::RestoreSlashOverlay,
+            ]
+        );
+        assert!(state.abort_confirm.is_none());
+    }
+}
+
+#[test]
+fn abort_confirmation_is_exact_id_and_terminal_events_restore_only_matching_dialog() {
+    let (mut state, first, second) = abort_keyboard_state();
+    state.chat_entries.push(ChatEntry::ToolBubble {
+        id: Uuid::new_v4(),
+        name: "bash".to_string(),
+        state: Box::new(ToolCallState::Running {
+            arguments: serde_json::json!({}),
+            content_sections: vec![],
+            title_arguments: vec![],
+            progress_arguments: vec![],
+        }),
+        collapsed: true,
+    });
+    let unrelated = DomainEvent::ToolKilled {
+        id: second,
+        run_id: None,
+    };
+    assert!(update(&mut state, TuiEvent::Domain(unrelated), &empty_textarea(),).is_empty());
+    assert_eq!(
+        state.abort_confirm.as_ref().map(|dialog| dialog.id),
+        Some(first)
+    );
+
+    let error = DomainEvent::ToolError {
+        id: first,
+        error: "failed".to_string(),
+        duration: std::time::Duration::ZERO,
+        duration_available: false,
+        content_sections: vec![],
+        run_id: None,
+    };
+    assert_eq!(
+        update(&mut state, TuiEvent::Domain(error), &empty_textarea()),
+        vec![
+            Effect::SetInputText("saved draft".to_string()),
+            Effect::RestoreSlashOverlay,
+        ]
+    );
+    assert!(state.abort_confirm.is_none());
+    assert!(state.chat_entries.iter().any(|entry| matches!(
+        entry,
+        ChatEntry::ToolBubble { id, state, .. }
+            if *id == first && matches!(state.as_ref(), ToolCallState::Error { error, .. } if error == "failed")
+    )));
+
+    // Confirming after the call disappeared never falls through to a newer id.
+    let (mut stale, first, _) = abort_keyboard_state();
+    stale
+        .chat_entries
+        .retain(|entry| !matches!(entry, ChatEntry::ToolBubble { id, .. } if *id == first));
+    assert!(update(
+        &mut stale,
+        TuiEvent::Input(InputEvent::KeyInput(key_event(KeyCode::Enter))),
+        &empty_textarea(),
+    )
+    .is_empty());
+    assert!(stale.abort_confirm.is_none());
+}
+
+#[test]
+fn tool_error_preserves_reducer_behavior_in_aborting_and_double_press_modes() {
+    for mode in [
+        TuiMode::Aborting,
+        TuiMode::DoublePressAbort {
+            pressed_at: std::time::Instant::now(),
+            return_to: Box::new(TuiMode::Streaming),
+            armed_by: ConfirmKey::CtrlC,
+        },
+    ] {
+        let (mut state, first, _) = abort_keyboard_state();
+        state.mode = mode;
+        state.abort_confirm = None;
+        update(
+            &mut state,
+            TuiEvent::Domain(DomainEvent::ToolError {
+                id: first,
+                error: "boom".to_string(),
+                duration: std::time::Duration::from_millis(5),
+                duration_available: true,
+                content_sections: vec![],
+                run_id: None,
+            }),
+            &empty_textarea(),
+        );
+        assert!(state.chat_entries.iter().any(|entry| matches!(
+            entry,
+            ChatEntry::ToolBubble { id, state, .. }
+                if *id == first && matches!(state.as_ref(), ToolCallState::Error { error, duration_available: true, .. } if error == "boom")
+        )));
+    }
+}
+
 #[test]
 fn completion_escape_preserves_draft_and_unchanged_input_stays_dismissed() {
     let text = "@code";

@@ -87,8 +87,11 @@ fn cached_tool(
         .max(1);
     let mut body_key = key.clone();
     body_key.title = Some(format!(
-        "{:?}/{:?}",
-        bubble.subtype_argument, bubble.path_like_arguments
+        "{:?}/{:?}/{}/{}",
+        bubble.subtype_argument,
+        bubble.path_like_arguments,
+        bubble.user_abortable,
+        bubble.abort_button_enabled
     ));
     let body = cache.get_or_build(body_key, || {
         let mut layout = EntryLayout::default();
@@ -107,6 +110,12 @@ fn cached_tool(
         finish_layout(layout, width)
     });
     let mut chrome_key = key;
+    chrome_key.title = Some(format!(
+        "{}/{}/{}",
+        chrome_key.title.unwrap_or_default(),
+        bubble.user_abortable,
+        bubble.abort_button_enabled
+    ));
     chrome_key.slot = match chrome_key.slot {
         EntrySlot::Header => EntrySlot::HeaderChrome,
         EntrySlot::Entry(index) => EntrySlot::Chrome(index),
@@ -133,7 +142,7 @@ pub(in crate::tui_widgets) fn prepare_cached_header(
     state: &mut TuiState,
     registry: &ToolRegistry,
     width: u16,
-) {
+) -> Vec<(usize, usize, uuid::Uuid)> {
     let mut layouts = Vec::new();
     if let Some((
         index,
@@ -192,6 +201,11 @@ pub(in crate::tui_widgets) fn prepare_cached_header(
                 display_title_override: title.as_deref(),
                 subtype_argument: subtype,
                 path_like_arguments: tool.as_ref().map_or(&[], |tool| tool.path_like_arguments()),
+                user_abortable: tool.as_ref().is_some_and(|tool| tool.user_abortable()),
+                abort_button_enabled: state
+                    .abort_confirm
+                    .as_ref()
+                    .is_none_or(|dialog| dialog.id == *id),
             },
             true,
         );
@@ -203,6 +217,13 @@ pub(in crate::tui_widgets) fn prepare_cached_header(
         &mut state.subagent_view.header_rendered_line_prefix_widths,
         false,
     );
+    conversation
+        .cache
+        .header
+        .layouts
+        .iter()
+        .flat_map(|layout| layout.tools.iter().copied())
+        .collect()
 }
 
 fn update_selection_index(
@@ -359,13 +380,14 @@ pub(super) fn build_entry(
     layout
 }
 
-pub(in crate::tui_widgets) fn draw_cached_chat(
+pub(in crate::tui_widgets) fn draw_cached_chat_with_hover(
     frame: &mut Frame,
     area: Rect,
     state: &mut TuiState,
     registry: &ToolRegistry,
     conversation: &mut BorrowedConversation<'_>,
-) {
+    mouse_pos: Option<(u16, u16)>,
+) -> Vec<(Rect, uuid::Uuid)> {
     let [content_area, scrollbar_area] = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Fill(1), Constraint::Length(1)])
@@ -463,6 +485,11 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
                     path_like_arguments: tool
                         .as_ref()
                         .map_or(&[], |tool| tool.path_like_arguments()),
+                    user_abortable: tool.as_ref().is_some_and(|tool| tool.user_abortable()),
+                    abort_button_enabled: state
+                        .abort_confirm
+                        .as_ref()
+                        .is_none_or(|dialog| dialog.id == *id),
                 },
                 false,
             );
@@ -623,16 +650,9 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
         true,
     );
     if changed {
-        state.conversation.bubble_title_rows.clear();
         state.conversation.thinking_title_rows.clear();
         let mut offset = 0;
         for layout in &cache.conversation.layouts {
-            state.conversation.bubble_title_rows.extend(
-                layout
-                    .tools
-                    .iter()
-                    .map(|(start, end, id)| (start + offset, end + offset, *id)),
-            );
             state.conversation.thinking_title_rows.extend(
                 layout
                     .thinking
@@ -641,6 +661,19 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
             );
             offset += layout.rows.len();
         }
+    }
+    // Tool title rows are paint geometry too: recompute them every frame from
+    // the current cache rather than only when selection indexing reports a change.
+    state.conversation.bubble_title_rows.clear();
+    let mut offset = 0;
+    for layout in &cache.conversation.layouts {
+        state.conversation.bubble_title_rows.extend(
+            layout
+                .tools
+                .iter()
+                .map(|(start, end, id)| (start + offset, end + offset, *id)),
+        );
+        offset += layout.rows.len();
     }
     let mut slots: Vec<_> = (0..source.entries.len())
         .flat_map(|index| [EntrySlot::Entry(index), EntrySlot::Chrome(index)])
@@ -680,7 +713,15 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
     let mut rows = cache.conversation.visible_rows(offset, visible);
     cache.painted_rows += rows.len();
     highlight_visible_rows(&mut rows, offset, state.conversation.chat_selection, width);
-    frame.render_widget(Paragraph::new(rows), content_area);
+    frame.render_widget(Paragraph::new(rows.clone()), content_area);
+    let abort_buttons = super::super::paint_abort_buttons(
+        frame,
+        &rows,
+        content_area,
+        offset,
+        &state.conversation.bubble_title_rows,
+        mouse_pos,
+    );
     if total > visible {
         render_chat_scrollbar(
             frame,
@@ -696,6 +737,7 @@ pub(in crate::tui_widgets) fn draw_cached_chat(
             },
         );
     }
+    abort_buttons
 }
 
 pub(super) fn highlight_visible_rows(

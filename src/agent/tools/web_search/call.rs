@@ -70,6 +70,7 @@ impl ToolCall for WebSearchCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         let serialized = serde_json::to_string(&self.raw_arguments).unwrap_or_default();
         let span = tracing::info_span!("tool_args", args = %serialized);

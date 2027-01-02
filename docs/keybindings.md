@@ -95,6 +95,12 @@ conversation. The original draft returns after all approvals are resolved.
 | Left-click | Subagent-view header bubble | Toggle the header bubble expand/collapse state |
 | Left-drag | Chat or subagent-view header bubble | Select visible text; release copies a non-empty selection to the clipboard |
 | Left-click on tool bubble title / border | Any | Toggle tool bubble expand (`▼`) / collapse (`▶`); expansion shows `Expanding…` before body layout |
+| Left-click `[ ⊘ ]` | Running `bash` or `board_wait` bubble | Open the `Abort {tool}` confirmation prompt above the input without emitting an abort; any existing draft moves into the prompt and the input is cleared |
+| `enter` / left-click *Abort* | Abort prompt, Abort focused | Abort only the call the prompt was opened for; input text is sent as its optional reason, then the field is cleared. If that call already finished, close without sending anything |
+| `tab` / `shift-tab` | Abort prompt | Move focus between *Abort* and *Back* |
+| `enter` / left-click *Back* | Abort prompt, Back focused | Close without aborting and restore the draft moved out on open |
+| `esc` / `ctrl-c` | Abort prompt | Close without aborting and restore the draft moved out on open; never stops the whole turn or quits |
+| Other keys | Abort prompt | Edit the input field as the optional abort reason; they are not submitted as a prompt |
 | Left-click on inter-agent message bubble title / border | Any | Toggle committed or queued message expand (`▼`) / collapse (`▶`); expansion shows `Expanding…` before body layout |
 | Double-click on a `spawn_subagent` tool bubble's title | Any | Drill in to the subagent's conversation view (manual navigation; does not auto-return; still works after the subagent has finished) |
 | `ctrl-x p` | Subagent drill-in view | Go back to the root conversation (does not cancel/interrupt the root agent's turn); restores the scroll position from before drilling in |

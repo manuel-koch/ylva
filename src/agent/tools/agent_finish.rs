@@ -269,6 +269,7 @@ impl ToolCall for AgentFinishCall {
 
     fn run(
         self: Box<Self>,
+        _cancel: tokio_util::sync::CancellationToken,
     ) -> futures::future::BoxFuture<'static, Result<Box<dyn ToolCallResult>, ToolError>> {
         async move {
             let args: AgentFinishArgs = serde_json::from_value(self.raw_arguments.clone())
@@ -395,7 +396,10 @@ mod tests {
                 "sources": ["a.rs"],
             }),
         );
-        let output = call.run().await.expect("finish call succeeds");
+        let output = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("finish call succeeds");
         assert!(output.text().contains("success"));
 
         let finish_result = finish_rx.recv().await.expect("finish result sent");
@@ -419,7 +423,10 @@ mod tests {
             Uuid::new_v4(),
             serde_json::json!({"result": "all done, no status given"}),
         );
-        let output = call.run().await.expect("finish call succeeds");
+        let output = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("finish call succeeds");
         assert!(output.text().contains("success"));
         let finish_result = finish_rx.recv().await.expect("finish result sent");
         assert_eq!(finish_result.status, "success");
@@ -437,7 +444,10 @@ mod tests {
             Uuid::new_v4(),
             serde_json::json!({"error": "could not complete the task, no status given"}),
         );
-        let output = call.run().await.expect("finish call succeeds");
+        let output = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("finish call succeeds");
         assert!(output.text().contains("failure"));
         let finish_result = finish_rx.recv().await.expect("finish result sent");
         assert_eq!(finish_result.status, "failure");
@@ -471,7 +481,10 @@ mod tests {
                 "error": "could not complete the task",
             }),
         );
-        let output = call.run().await.expect("finish call succeeds");
+        let output = call
+            .run(tokio_util::sync::CancellationToken::new())
+            .await
+            .expect("finish call succeeds");
         assert!(matches!(
             output.content_sections().as_slice(),
             [Section::Content(section)] if section.content == "could not complete the task"

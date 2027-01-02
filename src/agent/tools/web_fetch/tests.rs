@@ -126,7 +126,7 @@ async fn execute(
     arguments: Value,
 ) -> Result<Box<dyn ToolCallResult>, ToolError> {
     let call = tool.create_call(uuid::Uuid::new_v4(), arguments);
-    call.run().await
+    call.run(tokio_util::sync::CancellationToken::new()).await
 }
 
 /// Run one call under the shared tracing-subscriber lock (see

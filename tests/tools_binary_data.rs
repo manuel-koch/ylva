@@ -16,6 +16,7 @@ use std::sync::{Arc, RwLock};
 
 use base64::Engine as _;
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 use ylva::{default_registry, AutoApproveTool, Sandbox, ToolRegistry, ToolRegistryConfig};
 
 fn binary_registry(workspace: &TempDir) -> ToolRegistry {
@@ -49,7 +50,10 @@ async fn registry_round_trips_binary_and_text_calls() {
             }),
         )
         .expect("write is registered");
-    let write_result = write_call.run().await.expect("binary write succeeds");
+    let write_result = write_call
+        .run(CancellationToken::new())
+        .await
+        .expect("binary write succeeds");
     assert_eq!(
         write_result.metadata(),
         Some(serde_json::json!({ "bytes_written": binary_bytes.len() }))
@@ -71,7 +75,10 @@ async fn registry_round_trips_binary_and_text_calls() {
             }),
         )
         .expect("read is registered");
-    let read_result = read_call.run().await.expect("binary read succeeds");
+    let read_result = read_call
+        .run(CancellationToken::new())
+        .await
+        .expect("binary read succeeds");
     assert_eq!(read_result.text(), binary_content);
     assert_eq!(
         read_result.metadata(),
@@ -97,7 +104,7 @@ async fn registry_round_trips_binary_and_text_calls() {
         )
         .expect("write is registered");
     let text_binary_write_result = text_binary_write_call
-        .run()
+        .run(CancellationToken::new())
         .await
         .expect("text Base64 write succeeds");
     assert_eq!(text_binary_write_result.content_sections().len(), 1);
@@ -114,7 +121,7 @@ async fn registry_round_trips_binary_and_text_calls() {
         )
         .expect("read is registered");
     let text_binary_read_result = text_binary_read_call
-        .run()
+        .run(CancellationToken::new())
         .await
         .expect("text Base64 read succeeds");
     assert_eq!(text_binary_read_result.text(), text_binary_content);
@@ -139,7 +146,10 @@ async fn registry_round_trips_binary_and_text_calls() {
             }),
         )
         .expect("text write is registered");
-    let text_write_result = text_write_call.run().await.expect("text write succeeds");
+    let text_write_result = text_write_call
+        .run(CancellationToken::new())
+        .await
+        .expect("text write succeeds");
     assert_eq!(
         text_write_result.text(),
         format!("wrote 7 bytes to '{}'", text_path.display())
@@ -153,7 +163,10 @@ async fn registry_round_trips_binary_and_text_calls() {
             serde_json::json!({ "path": text_path }),
         )
         .expect("text read is registered");
-    let text_read_result = text_read_call.run().await.expect("text read succeeds");
+    let text_read_result = text_read_call
+        .run(CancellationToken::new())
+        .await
+        .expect("text read succeeds");
     assert_eq!(text_read_result.text(), "one\ntwo");
     assert_eq!(
         text_read_result.metadata(),
@@ -184,7 +197,10 @@ async fn invalid_binary_write_returns_public_error_without_mutating_target() {
             }),
         )
         .expect("write is registered");
-    let error = call.run().await.expect_err("invalid Base64 must fail");
+    let error = call
+        .run(CancellationToken::new())
+        .await
+        .expect_err("invalid Base64 must fail");
     match error {
         ylva::ToolError::Failed { name, message, .. } => {
             assert_eq!(name, "write");
@@ -212,7 +228,10 @@ async fn binary_read_in_text_mode_returns_public_error() {
             }),
         )
         .expect("read is registered");
-    let error = call.run().await.expect_err("binary text read must fail");
+    let error = call
+        .run(CancellationToken::new())
+        .await
+        .expect_err("binary text read must fail");
     match error {
         ylva::ToolError::Failed { name, message, .. } => {
             assert_eq!(name, "read");

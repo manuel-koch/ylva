@@ -103,6 +103,12 @@ pub enum AgentCommand {
         id: Uuid,
         reason: String,
     },
+    /// Cancel one running, user-abortable tool call without stopping the turn.
+    /// The runtime rechecks both the call id and the tool's abortability.
+    AbortTool {
+        id: Uuid,
+        reason: String,
+    },
     /// Resolve a request headlessly using the CLI's actual registry recheck.
     ResolveCliTool {
         id: Uuid,
@@ -189,6 +195,7 @@ pub(super) fn agent_command_name(command: &AgentCommand) -> &'static str {
         AgentCommand::Stop { .. } => "stop",
         AgentCommand::ApproveTool { .. } => "approve_tool",
         AgentCommand::DenyTool { .. } => "deny_tool",
+        AgentCommand::AbortTool { .. } => "abort_tool",
         AgentCommand::ReloadGrants => "reload_grants",
         AgentCommand::ResolveCliTool { .. } => "resolve_cli_tool",
         AgentCommand::GrantAndApprove { .. } => "grant_and_approve",
@@ -277,7 +284,7 @@ pub(super) fn log_agent_command(
                 "agent command received"
             );
         }
-        AgentCommand::DenyTool { id, reason } => {
+        AgentCommand::DenyTool { id, reason } | AgentCommand::AbortTool { id, reason } => {
             tracing::debug!(
                 command = command_name,
                 ?mode,
