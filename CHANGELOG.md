@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0](https://github.com/manuel-koch/ylva/compare/v0.42.0...v0.43.0) - 2027-01-02
+
+### Added
+
+- Allow bash grants to contain a placeholder (?) for argument in the
+- Refactor inline completions dialog to render long entries with
+- *(bash)* Improve sample bash tool approval configs and enhance
+- *(bash)* Allow user to abort a running bash or board_wait tool in TUI
+- *(tui)* report failed clipboard copies and add OSC 52 fallback
+- Add Linux docker image build for host architecture
+- Update workflows to build and test for linux amd64/arm64 too
+- Inline snippet completion
+- Log terminal size changes to improve post mortem analysis
+
+### Documentation
+
+- Update docker documentation
+- Document notes about linux porting and docker container handling
+
+### Fixed
+
+- Use correct dialog width to get text under mouse cursor for clarify
+- Refactor inline "@" completion
+- Allow queued inter-agent-message to be expanded/collapsed in TUI
+- *(llm)* send root conversation ids with model requests
+- Make get_subagent_status grantable in the approval grant dialog
+- Don't propagate ylvas dump controlling envvars to possible child
+
 ## [0.42.0](https://github.com/manuel-koch/ylva/compare/v0.41.0...v0.42.0) - 2026-12-15
 
 ### Added
