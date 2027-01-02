@@ -225,6 +225,18 @@ pub(super) fn reconcile_completion(
     let after = LogicalDraftSnapshot::capture(textarea);
     let mutation = classify_mutation(provenance, before, &after);
     let fresh_at = key_event.is_some_and(|key| key_introduced_fresh_at(key, before, &after));
+    tracing::debug!(
+        key = ?key_event,
+        ?provenance,
+        ?mutation,
+        fresh_at,
+        catalog_len = catalog.skills().len(),
+        catalog_generation = format!("{:?}", catalog.generation()),
+        cursor_row = after.cursor.0,
+        cursor_column = after.cursor.1,
+        line_count = after.lines.len(),
+        "inline completion reconciliation"
+    );
     let completion_identity = state.completion.as_ref().map(|completion| {
         (
             completion.query.state_id,
@@ -256,6 +268,15 @@ pub(super) fn reconcile_completion(
     let markers = marker_ranges(state, &after.lines, after.cursor.0);
     let draft = after.as_pure_snapshot(markers);
     let owner_eligible = completion_owner_eligible(state);
+    tracing::debug!(
+        owner_eligible,
+        active_view = ?state.active_view,
+        mode = ?state.mode,
+        focus = ?state.focus,
+        pending_approval_count = state.pending_approval_order.len(),
+        grant_dialog_open = state.grant_dialog.is_some(),
+        "inline completion ownership"
+    );
     let non_fresh_replacement = matches!(
         mutation.provenance,
         MutationProvenance::Paste
@@ -334,7 +355,25 @@ pub(super) fn reconcile_completion(
             catalog,
             query_origin(mutation.provenance),
         );
+        tracing::debug!(
+            created = state.completion.is_some(),
+            state_id,
+            revision,
+            "inline completion creation result"
+        );
     }
+
+    tracing::debug!(
+        completion = ?state.completion.as_ref().map(|completion| {
+            (
+                completion.query.state_id,
+                completion.query.raw.len(),
+                completion.candidates.len(),
+                completion.visibility,
+            )
+        }),
+        "inline completion reconciliation result"
+    );
 
     if !owner_eligible {
         if let Some(completion_state) = state.completion.as_mut() {
