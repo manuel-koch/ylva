@@ -3097,6 +3097,25 @@ fn skill_completion_rows_are_names_only_and_details_follow_selection() {
 }
 
 #[test]
+fn skill_completion_uses_available_height_for_two_description_rows() {
+    let description = "descriptionword ".repeat(80);
+    let (mut state, _) =
+        skill_completion_state(&[("alpha", &description), ("beta", "beta description")]);
+
+    let buffer = render_offline(&mut state, 60, 12);
+    let layout = &state.layout.inline_completion;
+    assert_eq!(layout.detail_rows.len(), 2, "{layout:?}");
+    assert_eq!(layout.detail_area.height, 2);
+    assert_eq!(layout.row_hitboxes.len(), 2, "{layout:?}");
+    assert_eq!(layout.panel_area.y, 0, "{layout:?}");
+    assert!(
+        rendered_text(&buffer).contains("descriptionword"),
+        "the description must remain visible: {}",
+        rendered_text(&buffer)
+    );
+}
+
+#[test]
 fn skill_completion_long_details_wrap_to_at_most_three_rows() {
     let description = "descriptionword ".repeat(80);
     let (mut state, _) = skill_completion_state(&[("alpha", &description)]);
@@ -3143,7 +3162,7 @@ fn skill_completion_details_yield_to_candidates_on_small_screens() {
 }
 
 #[test]
-fn skill_completion_mixed_width_rows_expose_only_complete_names() {
+fn skill_completion_elides_overwide_names_and_keeps_them_selectable() {
     let long_name = "z-a-name-too-long-for-this-terminal-width";
     let (mut state, _) =
         skill_completion_state(&[("alpha", "short hint"), (long_name, "long hint")]);
@@ -3151,32 +3170,31 @@ fn skill_completion_mixed_width_rows_expose_only_complete_names() {
     let buffer = render_offline(&mut state, 36, 20);
     let text = rendered_text(&buffer);
     let layout = &state.layout.inline_completion;
-    assert_eq!(layout.row_hitboxes.len(), 1, "{text}");
-    assert_eq!(layout.row_hitboxes[0].1, "alpha");
-    assert!(!layout.selected_row_is_usable(Some(long_name)));
-    assert!(text.contains("Widen for the complete name"), "{text}");
-    assert!(!text.contains("tab/enter accept"), "{text}");
+    assert_eq!(layout.row_hitboxes.len(), 2, "{text}");
+    assert_eq!(layout.row_hitboxes[1].1, long_name);
+    assert!(layout.selected_row_is_usable(Some(long_name)));
+    let long_row = skill_completion_row_text(&buffer, &state, 1);
+    assert!(long_row.contains("z-a-name-"), "{long_row:?}");
+    assert!(long_row.contains('…'), "{long_row:?}");
+    assert!(!long_row.contains(long_name), "{long_row:?}");
+    assert!(!text.contains("Widen for the complete name"), "{text}");
+    assert!(text.contains("tab/enter accept"), "{text}");
 }
 
 #[test]
 fn skill_completion_unusable_rows_have_no_stale_acceptance_hitboxes() {
-    let (mut state, _) =
-        skill_completion_state(&[("example-skill-with-a-name-too-wide-for-this-popup", "hint")]);
+    let (mut state, _) = skill_completion_state(&[("alpha", "hint")]);
     state.layout.inline_completion.row_hitboxes = vec![(
         ratatui::layout::Rect::new(0, 0, 20, 1),
-        "example-skill-with-a-name-too-wide-for-this-popup".to_string(),
+        "removed-skill".to_string(),
     )];
 
-    let buffer = render_offline(&mut state, 40, 20);
+    render_offline(&mut state, 40, 20);
     let layout = &state.layout.inline_completion;
-    assert!(layout.row_hitboxes.is_empty(), "{:?}", layout.row_hitboxes);
-    assert!(!layout.is_usable());
-    assert_eq!(layout.candidate_name_at(1, 1), None);
-    assert!(
-        rendered_text(&buffer).contains("Widen the terminal"),
-        "unusable rows should explain the resize instead of looking actionable: {}",
-        rendered_text(&buffer)
-    );
+    assert_eq!(layout.row_hitboxes.len(), 1, "{:?}", layout.row_hitboxes);
+    assert!(layout.is_usable());
+    assert_eq!(layout.row_hitboxes[0].1, "alpha");
+    assert_eq!(layout.candidate_name_at(0, 0), None);
 
     let buffer = render_offline(&mut state, 12, 4);
     assert!(state.layout.inline_completion.row_hitboxes.is_empty());
@@ -3227,17 +3245,16 @@ fn skill_completion_resize_restores_scrolled_selection_and_usable_footer() {
 }
 
 #[test]
-fn skill_completion_unusable_selection_footer_does_not_advertise_acceptance() {
+fn skill_completion_elided_selection_footer_advertises_acceptance() {
     let name = "a-skill-name-that-is-deliberately-longer-than-the-available-terminal-width-xxxxxxxxxxxxxxxx";
     let (mut state, _) = skill_completion_state(&[(name, "hint")]);
     let buffer = render_offline(&mut state, 80, 20);
     let text = rendered_text(&buffer);
-    assert!(!state.layout.inline_completion.is_usable());
-    assert!(
-        text.contains("Widen for selected name; esc dismisses, enter sends"),
-        "{text}"
-    );
-    assert!(!text.contains("tab/enter accept"), "{text}");
+    assert!(state.layout.inline_completion.is_usable());
+    assert!(state.layout.inline_completion.row_hitboxes[0].1 == name);
+    assert!(state.layout.inline_completion.row_hitboxes[0].0.width > 0);
+    assert!(text.contains("tab/enter accept"), "{text}");
+    assert!(!text.contains("Widen for selected name"), "{text}");
 }
 
 #[test]

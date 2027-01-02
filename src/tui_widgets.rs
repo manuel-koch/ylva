@@ -215,12 +215,26 @@ fn paint_abort_buttons(
 /// above the input, and a height of `content_rows` plus the border, capped by
 /// [`maximum_panel_content_height`]. `None` when the terminal is too small.
 pub(crate) fn floating_panel_rect(input_area: Rect, content_rows: usize) -> Option<Rect> {
+    floating_panel_rect_with_content_height_cap(
+        input_area,
+        content_rows,
+        maximum_panel_content_height(input_area),
+    )
+}
+
+/// Variant of [`floating_panel_rect`] with an explicit content-height cap.
+/// The cap excludes the panel's border rows.
+pub(crate) fn floating_panel_rect_with_content_height_cap(
+    input_area: Rect,
+    content_rows: usize,
+    content_height_cap: u16,
+) -> Option<Rect> {
     if input_area.width < MINIMUM_PANEL_WIDTH || input_area.y < MINIMUM_PANEL_TOP {
         return None;
     }
     let content_height = u16::try_from(content_rows)
         .unwrap_or(u16::MAX)
-        .min(maximum_panel_content_height(input_area).max(1));
+        .min(content_height_cap.max(1));
     let panel_height = content_height.saturating_add(PANEL_BORDER_HEIGHT);
     Some(Rect::new(
         input_area.x,

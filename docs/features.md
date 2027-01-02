@@ -41,12 +41,14 @@ busy.
 Candidates come from candidate sources. Each source owns its entries, their hints and the text they
 insert; trigger, matching, key handling, dismissal and input ownership are identical for every
 source. The popup is always titled `Completion`, and each source names itself in a section heading
-above its rows. Rows show names only; a divider separates them from up to three lines of the
-selected candidate's description, which updates with the selection. Description text uses the
+above its rows. Rows show names only, eliding names that cannot fit while retaining the full name
+for selection and insertion; a divider separates them from up to three lines of the selected
+candidate's description, which updates with the selection. Description text uses the
 available width before grapheme-safe truncation. Left-drag selects visible description text and
-release copies a non-empty selection. When space is constrained, the candidate list takes priority;
-the description can be reduced or omitted together with its divider. Skill references are the first
-source, headed `Skills`; see [skill references](#skill-references).
+release copies a non-empty selection. When available height permits, the popup reserves at least two
+candidate and two description rows and may use all rows above the input; in more constrained space,
+the candidate list takes priority and the description can be reduced or omitted with its divider.
+Skill references are the first source, headed `Skills`; see [skill references](#skill-references).
 
 All query terms must occur in the candidate name, in any order, using ASCII case-insensitive
 substring matching. Separate terms with a backslash followed by a space, as in `@foo\ bar`; `\\`

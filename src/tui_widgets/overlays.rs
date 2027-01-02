@@ -115,6 +115,7 @@ fn draw_resize_guidance(frame: &mut Frame, input_area: Rect) {
 }
 
 const COMPLETION_ROW_MARKER_WIDTH: usize = 2;
+const COMPLETION_DETAIL_MIN_LINES: usize = 2;
 const COMPLETION_DETAIL_MAX_LINES: usize = 3;
 /// Frame title of the inline-completion popup. It stays generic because one
 /// popup lists candidates of every source; a source names itself in its
@@ -123,27 +124,26 @@ const COMPLETION_POPUP_TITLE: &str = " Completion ";
 /// Non-selectable heading above the skill-reference candidates.
 const SKILL_COMPLETION_SECTION_HEADING: &str = "Skills";
 
-/// One candidate's complete, non-elidable identity.
-struct InlineCompletionRow<'a> {
+/// One candidate row. Its hitbox always uses the complete name; only the
+/// visible label is elided when the popup is too narrow for the full name.
+struct InlineCompletionRow {
     marker: &'static str,
-    name: &'a str,
+    label: String,
 }
 
-impl<'a> InlineCompletionRow<'a> {
+impl InlineCompletionRow {
     fn new(
-        candidate: &'a crate::tui_reducer_state::CompletionCandidate,
+        candidate: &crate::tui_reducer_state::CompletionCandidate,
         selected: bool,
         width: usize,
     ) -> Option<Self> {
-        let identity_width = COMPLETION_ROW_MARKER_WIDTH.saturating_add(
-            crate::terminal_text::terminal_display_width(&candidate.name),
-        );
-        if identity_width > width {
+        let name_width = width.checked_sub(COMPLETION_ROW_MARKER_WIDTH)?;
+        if name_width == 0 {
             return None;
         }
         Some(Self {
             marker: if selected { "▸ " } else { "  " },
-            name: &candidate.name,
+            label: truncate_with_ellipsis(&candidate.name, name_width),
         })
     }
 
@@ -157,7 +157,7 @@ impl<'a> InlineCompletionRow<'a> {
         };
         Line::from(vec![
             Span::styled(self.marker, foreground),
-            Span::styled(self.name.to_string(), foreground),
+            Span::styled(self.label.clone(), foreground),
         ])
     }
 }
@@ -211,17 +211,34 @@ pub(super) fn draw_inline_completion(
         })
         .filter(|text| !text.is_empty());
     // Reserve room for the heading, candidates, and at most three detail rows.
+    // When the shared two-thirds cap would leave no description, let this
+    // non-modal popup use the space above the input so its description is visible.
     let detail_budget = if detail.is_some() {
         COMPLETION_DETAIL_MAX_LINES
     } else {
         0
     };
-    let Some(panel) = super::floating_panel_rect(
-        input_area,
+    let shared_content_height_cap = super::maximum_panel_content_height(input_area);
+    let minimum_content_rows = if detail.is_some() {
         completion
             .candidates
             .len()
-            .saturating_add(1 + detail_budget + usize::from(detail_budget > 0)),
+            .min(2)
+            .saturating_add(1 + COMPLETION_DETAIL_MIN_LINES + 1)
+    } else {
+        0
+    };
+    let content_height_cap = shared_content_height_cap
+        .max(u16::try_from(minimum_content_rows).unwrap_or(u16::MAX))
+        .min(input_area.y.saturating_sub(2));
+    let wanted_content_rows = completion
+        .candidates
+        .len()
+        .saturating_add(1 + detail_budget + usize::from(detail_budget > 0));
+    let Some(panel) = super::floating_panel_rect_with_content_height_cap(
+        input_area,
+        wanted_content_rows,
+        content_height_cap,
     ) else {
         draw_inline_completion_resize_guidance(frame, input_area);
         return;
@@ -281,7 +298,6 @@ pub(super) fn draw_inline_completion(
         lines.clear();
     }
     let mut hitboxes = Vec::new();
-    let mut has_unusable_row = false;
     for (visible_index, (index, candidate)) in completion
         .candidates
         .iter()
@@ -292,11 +308,6 @@ pub(super) fn draw_inline_completion(
     {
         let selected = selected_index == Some(index);
         let Some(row) = InlineCompletionRow::new(candidate, selected, content_width) else {
-            has_unusable_row = true;
-            lines.push(Line::styled(
-                "✗ Widen for the complete name",
-                Style::default().fg(warning_color()),
-            ));
             continue;
         };
         lines.push(row.line(selected));
@@ -388,11 +399,7 @@ pub(super) fn draw_inline_completion(
         detail_area,
         detail_rows: rendered_detail_rows,
         first_visible_row: first_visible,
-        visible_rows: if has_unusable_row {
-            visible_rows
-        } else {
-            completion.candidates.len().min(visible_rows)
-        },
+        visible_rows,
     };
 }
 

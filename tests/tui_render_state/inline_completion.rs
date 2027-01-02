@@ -304,6 +304,53 @@ async fn sequential_acceptances_replace_the_new_token_after_an_earlier_line_wrap
 }
 
 #[tokio::test]
+async fn fresh_at_opens_after_the_reported_multiline_draft_across_widths() {
+    for width in [100, 80, 60, 40, 20, 12] {
+        let run = CompletionTuiRun::new(width, 24, &[("zz", "Distinct completion hint")]);
+        let newline = || AppAction::KeyInput(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+
+        run.type_text("Add a conservative single-argument \"?\" placeholder to Bash grants, allow multiple \"?\" in a grant.")
+            .await;
+        run.send(newline()).await;
+        run.type_text("Add checks to the grant dialog to ensure that the new placeholder(s) still match the current tool command, like it is done for the \"*\" placeholder.")
+            .await;
+        run.send(newline()).await;
+        run.send(newline()).await;
+        run.type_text("Run ").await;
+        run.send(AppAction::KeyInput(KeyEvent::new(
+            KeyCode::Char('@'),
+            KeyModifiers::SHIFT,
+        )))
+        .await;
+
+        let frame = run.wait_for_draft("Run @").await;
+        assert!(
+            rendered_text(&frame).contains("zz"),
+            "freshly typed @ did not show completion at width {width}: {}",
+            rendered_text(&frame)
+        );
+        run.close().await;
+    }
+}
+
+#[tokio::test]
+async fn fresh_at_after_pasting_the_reported_multiline_draft() {
+    let run = CompletionTuiRun::new(100, 24, &[("code-review", "Distinct completion hint")]);
+    let prefix = "Add a conservative single-argument \"?\" placeholder to Bash grants, allow multiple \"?\" in a grant.\nAdd checks to the grant dialog to ensure that the new placeholder(s) still match the current tool command, like it is done for the \"*\" placeholder.\n\nRun ";
+
+    run.send(AppAction::Paste(prefix.to_string())).await;
+    run.wait_for_draft("Run ").await;
+    run.key(KeyCode::Char('@')).await;
+
+    let frame = run.wait_for_draft("Run @").await;
+    assert!(
+        rendered_text(&frame).contains("Distinct completion hint"),
+        "freshly typed @ did not open completion after the reported draft was pasted"
+    );
+    run.close().await;
+}
+
+#[tokio::test]
 async fn navigating_selects_an_explicit_nonfirst_candidate() {
     for acceptance in [KeyCode::Tab, KeyCode::Enter] {
         let run = CompletionTuiRun::new(
@@ -784,8 +831,8 @@ async fn approval_update_parks_popup_and_resolution_restores_after_revalidation(
 }
 
 #[tokio::test]
-async fn tiny_terminal_enter_submits_original_query_instead_of_invisible_candidate() {
-    for (width, height) in [(12, 24), (100, 4), (12, 4)] {
+async fn tiny_terminal_enter_only_submits_when_no_candidate_row_is_visible() {
+    for (width, height) in [(4, 24), (100, 4), (12, 4)] {
         let run = CompletionTuiRun::new(100, 24, &[("code-review", "Distinct completion hint")]);
         run.type_text("@code").await;
         run.wait_for_text("Distinct completion hint").await;
@@ -865,22 +912,17 @@ async fn tiny_terminal_enter_queues_busy_steer_without_acceptance() {
 }
 
 #[tokio::test]
-async fn tiny_terminal_tab_does_not_accept_invisible_candidate() {
+async fn narrow_terminal_tab_accepts_the_elided_candidate() {
     let run = CompletionTuiRun::new(100, 24, &[("code-review", "Distinct completion hint")]);
     run.type_text("@code").await;
     run.wait_for_text("Distinct completion hint").await;
     run.resize(12, 24).await;
     run.key(KeyCode::Tab).await;
     run.key(KeyCode::Char('!')).await;
-    run.wait_for_text("!").await;
     run.resize(100, 24).await;
-    run.key(KeyCode::Enter).await;
-    run.wait_for_request().await;
-    let state = run.close().await;
-    let submitted = &state.input_history[0];
-    assert!(submitted.starts_with("@code"), "{submitted:?}");
-    assert!(submitted.ends_with('!'), "{submitted:?}");
-    assert!(!submitted.contains("skill code-review"), "{submitted:?}");
+    run.wait_for_draft("skill code-review!").await;
+    assert_eq!(run.provider.requests.load(Ordering::SeqCst), 0);
+    run.close().await;
 }
 
 #[tokio::test]

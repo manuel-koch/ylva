@@ -140,23 +140,25 @@ Rules:
 
 - The candidate popup is non-modal: the draft remains active. It spans the input width with its
   bottom edge directly above the input. Its frame title names the generic feature, always
-  `Completion`, never one candidate source. Each source instead contributes a non-selectable
-  section heading above its rows — bold `popup_heading_color`, indented one column like the
-  `/models` group headings; the skill-reference heading is `Skills`. Candidate rows show the
-  verbatim candidate name only, without approval labels. A separate lower section shows the selected
-  candidate's terminal-safe muted description, up to three lines, and updates with the selection.
-  A divider separates it from the candidate list. In constrained space, prioritize candidate rows;
-  reduce the description or omit it and the divider together. Use the available description width
-  before truncating at a grapheme boundary with `…` rather than cutting a glyph. Left-drag selects
-  visible description text; release copies a non-empty selection to the clipboard, as in other
-  popups.
+  `Completion`, never one candidate source. Each source instead contributes a non-selectable section
+  heading above its rows — bold `popup_heading_color`, indented one column like the `/models` group
+  headings; the skill-reference heading is `Skills`. Candidate rows show the candidate name only,
+  without approval labels; when the name cannot fit, elide it with `…` while retaining its full name
+  for selection and insertion. A separate lower section shows the selected candidate's
+  terminal-safe muted description, up to three lines, and updates with the selection. A divider
+  separates it from the candidate list. When available height permits, reserve at least two
+  candidate and two description rows; if the shared panel cap would otherwise hide the description,
+  this non-modal popup may use all rows above the input. In more constrained space, prioritize
+  candidate rows and reduce the description or omit it and the divider together. Use the available
+  description width before truncating at a grapheme boundary with `…` rather than cutting a glyph.
+  Left-drag selects visible description text; release copies a non-empty selection to the clipboard,
+  as in other popups.
 - Selection is foreground-only: a bold `content_color` row and `▸` marker, with no row background
   or reverse video. Overflow scrolls with a scrollbar and the selected row stays visible.
-- A row whose complete name cannot fit is not actionable and shows widening
-  guidance instead. An unusable popup shows resize guidance and the footer warns to widen the
-  terminal, prioritizing the warning over selection hints at narrow widths; an invisible or
-  incomplete row cannot be accepted. `esc` still dismisses completion,
-  while plain `enter` retains normal send/steer behavior when the selected row is unusable.
+- A popup with no visible candidate row shows resize guidance and the footer warns to widen the
+  terminal, prioritizing the warning over selection hints at narrow widths; an invisible row cannot
+  be accepted. `esc` still dismisses completion, while plain `enter` retains normal send/steer
+  behavior when the selected row is unusable.
 - With a usable selection, `↑`/`↓` select without wrapping, `tab` or plain `enter` inserts the
   selected text without sending, a single click selects, and a double-click accepts. `esc` dismisses
   without clearing the draft, unlike slash suggestions. Higher-priority dialogs and prompts retain
