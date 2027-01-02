@@ -143,7 +143,7 @@ impl GrantState {
 
     /// Whether an existing grant covers the simple `command`.
     pub fn covers_command(&self, command: &CommandSubject) -> bool {
-        !command.has_unquoted_expansion
+        !command.has_unquoted_expansion()
             && !command.has_variable_assignment_prefix
             && matches!(
                 self.evaluate(
@@ -223,7 +223,7 @@ impl GrantState {
                             ..
                         } => {}
                         CommandStatement::Command { command, .. } => {
-                            if command.has_unquoted_expansion
+                            if command.has_unquoted_expansion()
                                 || command.has_variable_assignment_prefix
                             {
                                 return GrantDecision::NotCovered;
@@ -244,7 +244,7 @@ impl GrantState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grants::{CommandSubject, CommandToken};
+    use crate::grants::{CommandSubject, CommandToken, TokenExpansion};
 
     fn state() -> GrantState {
         GrantState::new(PathBuf::from("/work"))
@@ -259,7 +259,6 @@ mod tests {
                     .collect(),
                 launch_directory: PathBuf::from("/work"),
                 launch_directory_is_current: true,
-                has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
             policy_approved: false,
@@ -321,7 +320,6 @@ mod tests {
                 tokens: vec![CommandToken::new("ls", false)],
                 launch_directory: PathBuf::from("/work"),
                 launch_directory_is_current: true,
-                has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
             policy_approved: true,
@@ -357,16 +355,27 @@ mod tests {
     fn expansion_and_assignment_prefix_are_never_covered() {
         let state = state();
         state.add_temporary(bash_grant("cargo test"));
-        for (expansion, assignment) in [(true, false), (false, true)] {
+        for (expansion, assignment) in [
+            (TokenExpansion::Glob, false),
+            (TokenExpansion::Brace, false),
+            (TokenExpansion::Literal, true),
+        ] {
             let statement = CommandStatement::Command {
                 command: CommandSubject {
                     tokens: vec![
-                        CommandToken::new("cargo", false),
-                        CommandToken::new("test", false),
+                        CommandToken {
+                            text: "cargo".to_string(),
+                            quoted: false,
+                            expansion: TokenExpansion::Literal,
+                        },
+                        CommandToken {
+                            text: "test".to_string(),
+                            quoted: false,
+                            expansion,
+                        },
                     ],
                     launch_directory: PathBuf::from("/work"),
                     launch_directory_is_current: true,
-                    has_unquoted_expansion: expansion,
                     has_variable_assignment_prefix: assignment,
                 },
                 policy_approved: false,

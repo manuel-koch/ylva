@@ -29,11 +29,18 @@ load_skill matches name and source path; web_fetch matches the initial URL's
 origin (redirects may reach other public origins); web_search, spawn_subagent
 and get_subagent_status grants are unconditional.
 
-Bash grants match one simple command and whole arguments literally. A trailing
-* matches one or more additional arguments; ** is invalid. Each simple command
-must be approved by policy or a grant. Unquoted expansions, assignment prefixes
-and unanalysable constructs are not covered. Inline-code interpreters, wrappers
-and destructive programs with a trailing * cannot be granted.
+Bash grants match one simple command and whole arguments literally. A
+standalone unquoted ? in an argument position matches exactly one argument, so
+a variable middle argument can be granted (`bd update ? --claim`). A trailing
+* matches one or more additional arguments; ** is invalid. A ? after the
+trailing * is invalid, and partial forms (`foo?`, `??`, `?foo`) and a ? in
+program position must be quoted to be literal. Each simple command must be
+approved by policy or a grant. Unquoted globs and brace expansion,
+variable-assignment prefixes and unanalysable constructs are not covered. A
+plain or quoted ~ argument is a single-token expansion and may be matched by
+? or a trailing *; quoted literal '$VAR' or '~/x' stays literal text. Parameter
+expansion and command substitution are never covered. Inline-code interpreters,
+wrappers, / and destructive programs with a ? or trailing * cannot be granted.
 
 A Bash program rule starting with ./ is anchored at the launch directory, not
 the workspace root. ./tools/run.sh matches the same target invoked as
@@ -45,5 +52,7 @@ relative invocations are not covered by ./ rules; absolute invocations still
 may match when their resolved target is under the launch directory.
 
 Upgrade caveat: existing ./ Bash rules change meaning even when grants.toml
-is unchanged. Review them before renewing workspace trust after upgrading;
-a grant-semantics revision change requires reapproval when a grants file exists.";
+is unchanged, and wildcard rules now cover plain tilde arguments while quoted
+literal '$VAR' and '~/x' text became grantable. Review existing rules before
+renewing workspace trust after upgrading; a grant-semantics revision change
+requires reapproval when a grants file exists.";

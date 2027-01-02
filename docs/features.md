@@ -1205,10 +1205,14 @@ pending-call behavior.
 
 Rules are validated live and must match a pending part not already allowed by policy. For Bash a
 rule keeps the command's program, and `make test` cannot become `make test *` (widen it as
-`make *`). An invalid or non-covering selected rule disables *Grant* with a visible explanation; in
-particular, a wildcard that does not spell a hidden component can miss a hidden target. The disabled
-reason is always visible, including for an open edit, a pending answer, an all-one-time selection or
-a refusal. A call with no grantable part explains why and can only be approved once.
+`make *`). A placeholder rule is validated with the same matcher the agent uses: `bd update ?
+--claim` grants the same command shape with another argument, while an arity mismatch (`bd update
+? ? --claim` or `bd update ?`) reports that each `?` matches exactly one argument, and a plain
+literal mismatch keeps the generic error. An invalid or non-covering selected rule disables *Grant*
+with a visible explanation; in particular, a wildcard that does not spell a hidden component can
+miss a hidden target. The disabled reason is always visible, including for an open edit, a pending
+answer, an all-one-time selection or a refusal. A call with no grantable part explains why and can
+only be approved once.
 
 If a rule is rejected or saving fails, the dialog stays open and shows the reason there, not in a
 transcript notice. If `grants.toml` changed on disk, *Reload* allows retrying without resolving the
@@ -1218,9 +1222,12 @@ See [grant configuration](./configuration.md#tool-approval-grants) for save and 
 ### Editing a proposed rule
 
 Edit a rule in the dialog; keeping it revalidates it, while cancelling restores its previous value.
-*Grant* remains disabled while an edit is open. *Back* or `esc` first cancels the edit without
-leaving the dialog, and *Reload* is inert until editing ends. See
-[grant controls](./keybindings.md#tui-keybindings).
+While a Bash rule is edited, the hint explains that `*` matches one or more arguments and `?`
+exactly one, and that a `./` program is anchored at the launch directory. A selected rule containing
+a `?` placeholder adds a note that each `?` matches exactly one argument in its position and counts
+as a rule that covers more than the approved command. *Grant* remains disabled while an edit is
+open. *Back* or `esc` first cancels the edit without leaving the dialog, and *Reload* is inert until
+editing ends. See [grant controls](./keybindings.md#tui-keybindings).
 
 ### Layered global persona and initialization
 

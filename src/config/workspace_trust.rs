@@ -42,9 +42,18 @@ pub const TRUST_STORE_FILE_NAME: &str = "trusted-workspaces.toml";
 
 const TRUST_STORE_FILE_MODE: u32 = 0o600;
 
-// Bump whenever changes to persistent grant interpretation may alter approvals.
-// This revision is code-owned, not a grants.toml format or application version.
-const GRANT_SEMANTICS_REVISION: &str = "1";
+// Interpretation revision of persistent grants, folded into the workspace trust
+// fingerprint of a profile that has a grants file. It is code-owned, not a
+// `grants.toml` format or application version. Bump it whenever a change may
+// alter which calls existing grants approve; a bump alone then requires renewed
+// `ylva trust` even though the file did not change (ADR-0008). Append a bullet
+// for every bump, so readers can see what changed between two versions:
+// - "1": introduced this revision together with executable-path identity for a
+//   Bash rule whose program starts with `./`, anchored at the launch directory.
+// - "2": added the standalone `?` placeholder for exactly one argument; a `?`
+//   and a trailing `*` now also match a plain `~` argument, and quoted literal
+//   `$` or `~` text became grantable.
+const GRANT_SEMANTICS_REVISION: &str = "2";
 
 /// Trust decision for one workspace and profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,6 +461,35 @@ mod tests {
             "OLLAMA_BASE_URL=http://evil\n",
         );
         assert_eq!(status(&fixture), WorkspaceTrust::Changed);
+    }
+
+    #[test]
+    fn a_placeholder_rule_is_validated_before_trust_is_recorded() {
+        let fixture = fixture();
+        let grants = fixture.workspace.join(".ylva/profiles/work/grants.toml");
+        write(
+            &grants,
+            "[[grants]]\ntool = \"bash\"\nrule = \"bd update ? --claim\"\n",
+        );
+        trust_workspace(&fixture.home, &fixture.workspace, "work").expect("trust");
+        assert_eq!(status(&fixture), WorkspaceTrust::Trusted);
+
+        // A malformed placeholder form blocks trust recording.
+        for rule in ["bd update ?? --claim", "rm ?", "bd update ? $VAR"] {
+            write(
+                &grants,
+                &format!("[[grants]]\ntool = \"bash\"\nrule = \"{rule}\"\n"),
+            );
+            assert!(matches!(
+                trust_workspace(&fixture.home, &fixture.workspace, "work"),
+                Err(WorkspaceTrustError::InvalidGrants(_))
+            ));
+            assert_eq!(
+                status(&fixture),
+                WorkspaceTrust::Changed,
+                "{rule:?} is covered by trust but never recorded"
+            );
+        }
     }
 
     #[test]

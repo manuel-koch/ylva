@@ -645,6 +645,100 @@ mod tests {
     }
 
     #[test]
+    fn placeholder_rules_load_save_and_cover_matching_commands() {
+        let (_directory, root) = workspace();
+        let grants = load_grants(
+            &root,
+            "[[grants]]\ntool = \"bash\"\nrule = \"bd update ? --claim\"\n\n\
+             [[grants]]\ntool = \"bash\"\nrule = \"git log '~/x'\"\n\n\
+             [[grants]]\ntool = \"bash\"\nrule = \"grep '$VAR' file\"\n",
+        )
+        .unwrap();
+        assert_eq!(grants.len(), 3);
+        for grant in &grants {
+            assert_eq!(grant.tool, GrantTool::Bash);
+        }
+        assert_eq!(
+            grants[0].stored_rule().as_deref(),
+            Some("bd update ? --claim")
+        );
+        let command = |words: &[(&str, bool)]| {
+            crate::grants::GrantSubject::Command(crate::grants::CommandSubject {
+                tokens: words
+                    .iter()
+                    .map(|(word, quoted)| crate::grants::CommandToken::new(*word, *quoted))
+                    .collect(),
+                launch_directory: root.clone(),
+                launch_directory_is_current: true,
+                has_variable_assignment_prefix: false,
+            })
+        };
+        assert!(grants[0].covers(
+            &command(&[
+                ("bd", false),
+                ("update", false),
+                ("ISSUE_ID", false),
+                ("--claim", false)
+            ]),
+            &root
+        ));
+        assert!(!grants[0].covers(
+            &command(&[("bd", false), ("update", false), ("--claim", false)]),
+            &root
+        ));
+        // `git log '~/x'` is a quoted literal rule; a quoted literal argument
+        // matches it.
+        assert!(grants[1].covers(
+            &command(&[("git", false), ("log", false), ("~/x", true)]),
+            &root
+        ));
+        // `grep '$VAR' file` is a quoted literal rule for a quoted literal
+        // argument.
+        assert!(grants[2].covers(
+            &command(&[("grep", false), ("$VAR", true), ("file", false)]),
+            &root
+        ));
+        assert!(!grants[2].covers(
+            &command(&[("grep", false), ("$VAR", false), ("file", false)]),
+            &root
+        ));
+
+        let (_save_directory, save_root) = workspace();
+        let (mut store, _grants) = GrantStore::load(&save_root, "default", None).unwrap();
+        store.save_grant(&grants[0]).unwrap();
+        let saved = std::fs::read_to_string(store.path()).unwrap();
+        assert!(saved.contains("rule = \"bd update ? --claim\""), "{saved}");
+        let (_, reloaded) = GrantStore::load(&save_root, "default", None).unwrap();
+        assert_eq!(
+            reloaded,
+            vec![grants[0].clone()],
+            "the saved placeholder rule loads back unchanged"
+        );
+    }
+
+    #[test]
+    fn malformed_or_dynamic_placeholder_rules_are_rejected_when_loaded() {
+        let (_directory, root) = workspace();
+        for rule in [
+            "bd update ?? --claim",
+            "bd update ?x --claim",
+            "? update --claim",
+            "bd update ? $VAR",
+            "bd update ? *.md",
+            "bd update ? {a,b}",
+            "rm ?",
+            "python3 ?",
+        ] {
+            let contents = format!("[[grants]]\ntool = \"bash\"\nrule = \"{rule}\"\n");
+            let error = load_grants(&root, &contents).unwrap_err();
+            assert!(
+                matches!(error, GrantStoreError::Malformed { .. }),
+                "{rule:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_one_element_list_loads_like_a_scalar() {
         let (_directory, root) = workspace();
         let listed = load_grants(&root, "[[grants]]\ntool = [\"read\"]\nrule = \"./a\"\n").unwrap();

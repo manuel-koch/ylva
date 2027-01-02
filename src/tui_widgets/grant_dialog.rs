@@ -40,7 +40,9 @@ const RELOAD_LABEL: &str = " [ ⟳ Reload ] ";
 const BACK_LABEL: &str = " [ ← Back ] ";
 
 const COMMAND_RULE_HINT: &str =
-    "Use * to match one or more arguments. A ./ program is anchored at the launch directory.";
+    "Use * for one or more and ? for exactly one argument. A ./ program is anchored at the launch \
+     directory.";
+
 /// Shown while a rule is being edited, whatever the rule's validity: the edit
 /// must be kept before the row can be granted again.
 const RULE_EDIT_HINT: &str = "Enter keeps the edited rule, Esc restores the previous one. \
@@ -629,7 +631,6 @@ mod tests {
                     .collect(),
                 launch_directory: std::path::PathBuf::from("/work"),
                 launch_directory_is_current: true,
-                has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
             policy_approved: false,
@@ -759,9 +760,9 @@ mod tests {
     }
 
     #[test]
-    fn editing_a_command_rule_hints_at_the_wildcard_without_resizing() {
+    fn editing_a_command_rule_hints_at_the_wildcards_without_resizing() {
         let (idle_text, idle) = render(90, 40, dialog(2, None, None));
-        assert!(!idle_text.contains("Use * to match"), "{idle_text}");
+        assert!(!idle_text.contains("Use * for one or more"), "{idle_text}");
         let mut editing = dialog(2, None, None);
         editing.editing = Some(crate::tui_reducer_state::GrantRowEdit {
             row: 0,
@@ -769,19 +770,60 @@ mod tests {
             original: editing.rows[0].draft.rule.clone(),
         });
         let (text, edited) = render(90, 40, editing);
-        assert!(
-            text.contains("A ./ program is anchored at the launch"),
-            "{text}"
-        );
+        assert!(text.contains("A ./ program is anchored"), "{text}");
         assert!(text.contains("directory."), "{text}");
         assert!(
-            text.contains("Use * to match one or more arguments."),
+            text.contains("Use * for one or more and ? for exactly one argument."),
             "{text}"
         );
         // Both edit-mode hints (the wildcard and launch-directory hint and the keep/restore hint)
         // are reserved while editing, so the dialog keeps its height.
         assert!(text.contains("Enter keeps the edited rule"), "{text}");
         assert_eq!(idle.rect.height, edited.rect.height);
+    }
+
+    #[test]
+    fn a_placeholder_rule_shows_its_breadth_and_an_arity_error_while_editing() {
+        let mut placeholder = dialog(1, None, None);
+        placeholder.rows[0].draft.rule = Some("bd update ? --claim".to_string());
+        placeholder.preview.subjects = crate::grants::GrantSubjects::Commands(vec![
+            crate::grants::CommandStatement::Command {
+                command: crate::grants::CommandSubject {
+                    tokens: ["bd", "update", "ISSUE_ID", "--claim"]
+                        .into_iter()
+                        .map(|word| crate::grants::CommandToken::new(word, false))
+                        .collect(),
+                    launch_directory: std::path::PathBuf::from("/work"),
+                    launch_directory_is_current: true,
+                    has_variable_assignment_prefix: false,
+                },
+                policy_approved: false,
+            },
+        ]);
+        let (text, _) = render(110, 40, placeholder.clone());
+        assert!(
+            text.contains("Each ? placeholder matches exactly one argument in its position."),
+            "{text}"
+        );
+        assert!(
+            text.contains("A rule covers more than the command you are approving."),
+            "{text}"
+        );
+        assert!(!text.contains("Invalid:"), "{text}");
+        assert!(
+            text.contains("Grant ]"),
+            "the placeholder rule can grant: {text}"
+        );
+
+        placeholder.rows[0].draft.rule = Some("bd update ? ? --claim".to_string());
+        placeholder.editing = Some(crate::tui_reducer_state::GrantRowEdit {
+            row: 0,
+            cursor: 0,
+            original: Some("bd update ? --claim".to_string()),
+        });
+        let (text, _) = render(110, 40, placeholder);
+        assert!(text.contains("Invalid:"), "{text}");
+        assert!(text.contains("exactly one argument"), "{text}");
     }
 
     #[test]

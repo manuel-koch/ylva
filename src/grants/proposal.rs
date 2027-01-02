@@ -158,6 +158,12 @@ pub fn grant_warnings(grants: &[Grant], persistent: bool, marker: Option<&Path>)
             "A trailing * covers one or more further arguments of the command.".to_string(),
         );
     }
+    if grants.iter().any(
+        |grant| matches!(&grant.matcher, GrantMatcher::Command(rule) if rule.has_placeholder()),
+    ) {
+        warnings
+            .push("Each ? placeholder matches exactly one argument in its position.".to_string());
+    }
     if grants
         .iter()
         .any(|grant| matches!(&grant.matcher, GrantMatcher::Command(rule) if rule.is_wider()))
@@ -252,7 +258,7 @@ fn propose_command_grants(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grants::{CommandSubject, CommandToken};
+    use crate::grants::{CommandSubject, CommandToken, GrantDecision, GrantState};
     use std::path::PathBuf;
 
     fn command(words: &[&str], policy_approved: bool) -> CommandStatement {
@@ -264,7 +270,6 @@ mod tests {
                     .collect(),
                 launch_directory: PathBuf::from("/work"),
                 launch_directory_is_current: true,
-                has_unquoted_expansion: false,
                 has_variable_assignment_prefix: false,
             },
             policy_approved,
@@ -381,6 +386,103 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_placeholder_rule_reports_arity_and_literal_mismatches() {
+        let subjects = GrantSubjects::Commands(vec![command(
+            &["bd", "update", "ISSUE_ID", "--claim"],
+            false,
+        )]);
+        let root = Path::new("/work");
+        let placeholder = validate_draft(
+            &draft(GrantTool::Bash, "bd update ? --claim"),
+            &subjects,
+            root,
+        );
+        assert_eq!(
+            placeholder.unwrap().stored_rule().as_deref(),
+            Some("bd update ? --claim")
+        );
+        let too_short = validate_draft(&draft(GrantTool::Bash, "bd update ?"), &subjects, root);
+        let too_short = too_short.unwrap_err().0;
+        assert!(
+            too_short.contains("exactly one argument"),
+            "placeholder arity is named: {too_short:?}"
+        );
+        let too_long = validate_draft(
+            &draft(GrantTool::Bash, "bd update ? ? --claim"),
+            &subjects,
+            root,
+        );
+        let too_long = too_long.unwrap_err().0;
+        assert!(
+            too_long.contains("exactly one argument"),
+            "placeholder arity is named: {too_long:?}"
+        );
+        let literal = validate_draft(
+            &draft(GrantTool::Bash, "bd update ? --done"),
+            &subjects,
+            root,
+        );
+        assert!(
+            literal.unwrap_err().0.contains("does not match"),
+            "a literal mismatch stays generic"
+        );
+    }
+
+    #[test]
+    fn dialog_validation_needs_one_uncovered_command_while_approval_needs_all_of_them() {
+        let root = Path::new("/work");
+        let pending = command(&["bd", "update", "ISSUE_ID", "--claim"], false);
+        let subjects = GrantSubjects::Commands(vec![command(&["ls"], true), pending.clone()]);
+        // The rule matches the pending, uncovered command.
+        assert!(validate_draft(
+            &draft(GrantTool::Bash, "bd update ? --claim"),
+            &subjects,
+            root
+        )
+        .is_ok());
+        // A rule that only matches the already policy-approved command covers
+        // nothing the dialog may grant.
+        assert!(validate_draft(&draft(GrantTool::Bash, "ls"), &subjects, root).is_err());
+
+        // Runtime approval still requires every analysable statement to be
+        // covered by an existing grant.
+        let state = GrantState::new(root.to_path_buf());
+        state.add_temporary(
+            Grant::from_stored(GrantTool::Bash, None, Some("bd update ? --claim")).unwrap(),
+        );
+        let partially_covered =
+            GrantSubjects::Commands(vec![pending, command(&["cargo", "build"], false)]);
+        assert_eq!(
+            state.evaluate("bash", &partially_covered),
+            GrantDecision::NotCovered
+        );
+        let covered_statements = GrantSubjects::Commands(vec![
+            command(&["bd", "update", "OTHER_ID", "--claim"], false),
+            command(&["bd", "update", "THIRD_ID", "--claim"], false),
+        ]);
+        assert!(matches!(
+            state.evaluate("bash", &covered_statements),
+            GrantDecision::Covered(references) if references.len() == 2
+        ));
+
+        // Temporary and persistent grants run through the same validation.
+        let grant = Grant::from_stored(GrantTool::Bash, None, Some("bd update ? --claim")).unwrap();
+        let persistent = GrantState::with_persistent(root.to_path_buf(), vec![grant], None);
+        let single = GrantSubjects::Commands(vec![pending_subject()]);
+        assert!(matches!(
+            persistent.evaluate("bash", &single),
+            GrantDecision::Covered(references)
+                if references[0].as_str().starts_with("persistent:")
+        ));
+        let malformed = Grant::from_stored(GrantTool::Bash, None, Some("bd update ?? --claim"));
+        assert!(malformed.is_err(), "a partial placeholder is not a rule");
+    }
+
+    fn pending_subject() -> CommandStatement {
+        command(&["bd", "update", "ISSUE_ID", "--claim"], false)
+    }
+
+    #[test]
     fn an_edited_path_rule_must_cover_the_target() {
         let subjects = GrantSubjects::Single(GrantSubject::Path(PathBuf::from("/work/src/a.rs")));
         let root = Path::new("/work");
@@ -491,5 +593,29 @@ mod tests {
         assert!(write
             .iter()
             .any(|warning| warning.contains("modifies files")));
+    }
+
+    #[test]
+    fn a_placeholder_rule_warns_that_it_is_wider_and_needs_one_argument() {
+        let grant = Grant::from_stored(GrantTool::Bash, None, Some("bd update ? --claim")).unwrap();
+        let warnings = grant_warnings(&[grant], false, None);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("Each ? placeholder matches exactly one argument")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("covers more than the command")),
+            "a placeholder rule is wider: {warnings:?}"
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("trailing *")),
+            "a placeholder is not the trailing wildcard: {warnings:?}"
+        );
     }
 }

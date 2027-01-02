@@ -71,7 +71,10 @@ the current grant-semantics revision. See
 `<workspace-root>/.ylva/profiles/<profile>/grants.toml` stores persistent
 [tool-approval grants](configuration.md#tool-approval-grants) as `[[grants]]`
 entries with `tool` (one name or a list of names) and, depending on the tool,
-`rule` and `name`. Saving a grant appends a new entry, or — when an entry has
+`rule` and `name`. A `bash` rule uses literal arguments plus a standalone `?`
+for exactly one argument and an optional trailing `*` for one or more further
+arguments; see [grant configuration](configuration.md#tool-approval-grants) for
+the accepted forms and expansion limits. Saving a grant appends a new entry, or — when an entry has
 the same stored attributes — adds the tool to that entry, whose `tool` then
 becomes a list; comments and the formatting of the touched entry and of all
 other entries are preserved. A save is

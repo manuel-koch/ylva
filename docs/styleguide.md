@@ -315,8 +315,8 @@ Rules:
   stay pinned below it.
 - Too small a terminal shows a one-line hint in footer instead of a broken dialog; `esc` still
   works.
-- Hints appear where they apply and only while they apply (for example the wildcard hint while a
-  `bash` rule is edited), muted, one sentence.
+- Hints appear where they apply and only while they apply (for example the `*`/`?` wildcard hint
+  while a `bash` rule is edited), muted, one sentence.
 - Pages (such as the `/models` save page) follow the same rules inside the picker's frame: the
   focus uses the foreground-only highlight and the buttons sit in the last rows.
 - Agent-triggered prompts (tool approval, clarify) take focus from an open user-opened popup

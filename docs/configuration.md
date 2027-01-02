@@ -1290,23 +1290,39 @@ names, and duplicates are ignored.
 - `web_search`, `spawn_subagent`, `get_subagent_status`: no `rule` or `name`.
 - `bash`: `rule` is one simple command; arguments and, except for `./` rules described below,
   program tokens match literally by whole argument (`make test` does not match `make tests`). A
-  trailing `*` matches **one or more** further arguments, unlike configured
-  [`bash` command rules](#bash-command-rules) where a trailing `*` matches exactly one. `**` is
-  invalid. Every simple command of a call must be allowed by policy or a grant; unquoted globs,
-  brace expansion, variable-assignment prefixes and unanalysable constructs are never covered.
-  Interpreters with inline code (`python -c`, `node -e`, `sh -c`, …), wrappers (`env`, `sudo`,
-  `xargs`, …) and destructive programs with a trailing `*` are rejected. Unprefixed and absolute
-  program rules remain literal; existing rules are not rewritten. A rule whose program starts with
-  `./` uses executable-path identity anchored at Ylva's launch directory (not the workspace root).
+  standalone unquoted `?` in an argument position matches **exactly one** argument, so a variable
+  middle argument is grantable (`bd update ? --claim`); several `?` may appear in one rule,
+  including before a trailing `*`. A trailing `*` matches **one or more** further arguments, unlike
+  configured [`bash` command rules](#bash-command-rules) where a trailing `*` matches exactly one.
+  `**`, an unquoted `?` in program position, and a `?` after the trailing `*` are invalid; partial
+  forms (`foo?`, `??`, `?foo`) must be quoted to be literal, as must a `?` used as a literal
+  argument (`'?'`). `?` and grant `*` share one expansion policy: a literal argument — including an
+  option-looking one, an empty quoted one, `'?'`, quoted glob text such as `'*.md'`, and quoted
+  literal `'$VAR'` or `'~/x'` — and a `~` expansion, plain (`~/x`) or quoted (`'~/x'`), may be
+  matched, because a tilde is a single-token shell expansion. Unquoted glob (`*.md`, `[ab]`) and
+  brace (`{a,b}`) expansion, parameter expansion (`$VAR`, `"$VAR"`) and command substitution remain
+  uncovered; `$HOME` and `*.md` text only stop being expansions when quoted. Every simple command of
+  a call must be allowed by policy or a grant; variable-assignment prefixes and unanalysable
+  constructs are never covered. A sandbox verdict of `UserApprovalRequired` is necessary for grant
+  coverage but does not make a dynamic or unanalysable command grantable. Interpreters with inline
+  code (`python -c`, `node -e`, `sh -c`, …), wrappers (`env`, `sudo`, `xargs`, …) and destructive
+  programs (`rm`, `dd`, `chmod`, `chown`, `mv`, `mkfs*`, `find` with `-exec`/`-delete`) with a `?`
+  placeholder or a trailing `*` are rejected. The default proposed rule never inserts `?`; edit a
+  proposed rule to use it. Unprefixed and absolute program rules remain literal; existing rules are
+  not rewritten. A rule whose program starts with `./` uses executable-path identity anchored at
+  Ylva's launch directory (not the workspace root).
   It matches the same target as `./tools/run.sh`, `tools/run.sh`, or an equivalent absolute path,
   not a different path with the same basename or a bare name looked up through `PATH`. This also
   changes the meaning of previously stored `./` Bash rules without changing `grants.toml`; the
-  grant-semantics revision requires renewed workspace trust so users can review them. Resolution
-  follows symlinks and uses a lexically normalized non-existent tail when necessary, so filesystem
-  changes can change coverage. Environment variables are never matched. The shell's current
-  directory matters only to whether a `./` rule matches: once a statement may have changed
-  directories (`cd`, `pushd`, `popd`, `source`, `.`, `eval`, `exec`, `command`, `builtin`), a `./`
-  rule no longer covers later statements in the same Bash call, except that an absolute invocation
+  grant-semantics revision requires renewed workspace trust so users can review them. The same
+  revision bump covers the wildcard expansion change described above (plain tilde arguments are now
+  covered and quoted literal `$`/`~` text became grantable), and an unquoted `?` placeholder could
+  not exist in an older rule. Resolution follows symlinks and uses a lexically
+  normalized non-existent tail when necessary, so filesystem changes can change coverage.
+  Environment variables are never matched. The shell's current directory matters only to whether
+  a `./` rule matches: once a statement may have changed directories (`cd`, `pushd`,
+  `popd`, `source`, `.`, `eval`, `exec`, `command`, `builtin`), a `./` rule no longer
+  covers later statements in the same Bash call, except that an absolute invocation
   whose canonical target is still under the launch directory can still be matched.
 
 File-tool paths are judged after the same resolution the sandbox applies

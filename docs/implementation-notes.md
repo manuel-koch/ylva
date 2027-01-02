@@ -776,6 +776,12 @@ See [persistence](./persistence.md) for on-disk contracts.
 - Grants are evaluated after the sandbox verdict and can only satisfy an
   approval requirement, not replace the verdict. Policy and grant matching
   use the same resolved subject.
+- Grant wildcard matching judges expansion per token, not per command: `?` and
+  a trailing `*` cover literal arguments and a leading `~` (a single-token
+  expansion), while unquoted glob and brace expansion can change the argument
+  count and stay uncovered. The command-wide flag this replaced also excluded
+  `~` and matched `$`/`~` text after dequoting, which wrongly refused quoted
+  literal text.
 - One `GrantState` is shared by the root loop and every subagent through the
   factory and tool registry. Its generation counter is a `watch` channel: a
   waiting loop rechecks only the published front call. Keeping the original
@@ -787,7 +793,9 @@ See [persistence](./persistence.md) for on-disk contracts.
   not a `Focus`. *Grant…* sends `RequestGrantPreview`; the agent answers with
   `UiUpdate::GrantPreview` (rows plus the call's grant subjects), since only it
   holds the tool objects. The dialog validates edited rows with the same
-  `validate_draft` the agent applies. *Grant* sends `GrantAndApprove` with the
+  `validate_draft` the agent applies; that shared check needs one uncovered
+  command to match, while runtime approval still requires every analysable
+  statement of the call to be covered. *Grant* sends `GrantAndApprove` with the
   selected, possibly edited drafts; the agent re-validates each against the
   pending call and never trusts UI text. The TUI keeps the prompt and the
   dialog until the call starts; a refused or failed grant arrives as

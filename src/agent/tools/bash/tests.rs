@@ -275,6 +275,48 @@ fn grant_subjects_turns_off_launch_directory_after_unanalysable_statement() {
 }
 
 #[test]
+fn grant_subjects_keep_per_token_expansion_for_wildcard_matching() {
+    let tool = grant_subjects_tool();
+    let expansion = |command: &str, index: usize| match commands_from(
+        tool.grant_subjects(&serde_json::json!({ "command": command })),
+    )
+    .first()
+    {
+        Some(crate::grants::CommandStatement::Command { command, .. }) => {
+            command.tokens[index].expansion
+        }
+        other => panic!("unexpected statement: {other:?}"),
+    };
+    assert_eq!(
+        expansion("bd update ylva-1 --claim", 2),
+        crate::grants::TokenExpansion::Literal
+    );
+    assert_eq!(
+        expansion("git log ~/x", 2),
+        crate::grants::TokenExpansion::Tilde,
+        "a plain tilde is a single-token expansion a wildcard may match"
+    );
+    assert_eq!(
+        expansion("git log '~/x'", 2),
+        crate::grants::TokenExpansion::Literal,
+        "a quoted tilde is literal text"
+    );
+    assert_eq!(
+        expansion("git log *.md", 2),
+        crate::grants::TokenExpansion::Glob
+    );
+    assert_eq!(
+        expansion("git log {a,b}", 2),
+        crate::grants::TokenExpansion::Brace
+    );
+    assert_eq!(
+        expansion("grep '?' file", 1),
+        crate::grants::TokenExpansion::Literal,
+        "a quoted question mark is a literal argument"
+    );
+}
+
+#[test]
 fn bash_tool_with_timeout_description_reflects_custom_timeout() {
     let tool = BashTool::with_timeout(
         60,

@@ -136,6 +136,7 @@ fn grants_help_is_standalone_and_explains_matching_and_upgrade_risks() {
             "PATH",
             "symlinks",
             "one or more",
+            "exactly one",
             "Upgrade caveat",
             "trust",
         ] {

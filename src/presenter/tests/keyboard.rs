@@ -942,7 +942,6 @@ fn grant_command(words: &[&str]) -> crate::grants::CommandStatement {
                 .collect(),
             launch_directory: std::path::PathBuf::from("/work"),
             launch_directory_is_current: true,
-            has_unquoted_expansion: false,
             has_variable_assignment_prefix: false,
         },
         policy_approved: false,
@@ -1026,6 +1025,142 @@ fn the_grant_button_requests_a_preview_and_keeps_the_prompt() {
     assert_eq!(effects, vec![Effect::RequestGrantPreview { id: tool_id }]);
     assert!(matches!(state.focus, Focus::ToolApproval { .. }));
     assert!(state.grant_dialog.is_none());
+}
+
+/// A bash call `bd update ISSUE_ID --claim`, whose variable middle argument a
+/// `?` placeholder can grant.
+fn placeholder_preview(id: Uuid) -> crate::agent::GrantPreview {
+    crate::agent::GrantPreview {
+        id,
+        rows: vec![grant_draft("bd update ISSUE_ID --claim")],
+        already_allowed: 0,
+        other_parts: false,
+        refusal: None,
+        persistent_unavailable: None,
+        marker_to_create: None,
+        subjects: crate::grants::GrantSubjects::Commands(vec![grant_command(&[
+            "bd", "update", "ISSUE_ID", "--claim",
+        ])]),
+        workspace_root: std::path::PathBuf::from("/work"),
+    }
+}
+
+/// A bash call `tool a b --flag`, for several placeholders.
+fn two_argument_preview(id: Uuid) -> crate::agent::GrantPreview {
+    crate::agent::GrantPreview {
+        id,
+        rows: vec![grant_draft("tool a b --flag")],
+        already_allowed: 0,
+        other_parts: false,
+        refusal: None,
+        persistent_unavailable: None,
+        marker_to_create: None,
+        subjects: crate::grants::GrantSubjects::Commands(vec![grant_command(&[
+            "tool", "a", "b", "--flag",
+        ])]),
+        workspace_root: std::path::PathBuf::from("/work"),
+    }
+}
+
+/// Replaces the rule of row 0 while editing, then keeps it.
+fn replace_rule(state: &mut AppState, rule: &str) {
+    state.focus_grant_row(0);
+    press(state, KeyCode::Enter);
+    let dialog = state.grant_dialog.as_mut().expect("grant dialog");
+    dialog.rows[0].draft.rule = Some(rule.to_string());
+    press(state, KeyCode::Enter);
+}
+
+#[test]
+fn a_placeholder_edit_grants_the_same_command_with_another_argument() {
+    use crate::grants::GrantScope::Temporary;
+    let (mut state, tool_id) = state_with_grant_dialog(placeholder_preview);
+    replace_rule(&mut state, "bd update ? --claim");
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(dialog.row_error(0).is_none(), "{:?}", dialog.row_error(0));
+    assert!(dialog.can_confirm());
+    let effects = press(&mut state, KeyCode::Tab);
+    assert!(effects.is_empty(), "tab only moves focus");
+    let effects = press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        effects,
+        vec![Effect::GrantTool {
+            id: tool_id,
+            requests: vec![grant_request("bd update ? --claim", Temporary)],
+            reload_snapshot: false,
+        }]
+    );
+}
+
+#[test]
+fn several_placeholders_may_be_edited_in_one_rule() {
+    let (mut state, _) = state_with_grant_dialog(two_argument_preview);
+    replace_rule(&mut state, "tool ? ? --flag");
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(dialog.row_error(0).is_none(), "{:?}", dialog.row_error(0));
+    assert!(dialog.can_confirm());
+    assert!(
+        dialog
+            .warnings()
+            .iter()
+            .any(|warning| warning.contains("Each ? placeholder matches exactly one argument")),
+        "the notes explain the placeholder arity"
+    );
+}
+
+#[test]
+fn an_arity_mismatch_disables_grant_with_the_placeholder_reason() {
+    let (mut state, _) = state_with_grant_dialog(placeholder_preview);
+    replace_rule(&mut state, "bd update ? ? --claim");
+    press(&mut state, KeyCode::Tab);
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    assert!(!dialog.can_confirm());
+    let reason = dialog.confirm_disabled_reason().expect("a reason");
+    assert!(reason.contains("exactly one argument"), "{reason:?}");
+    assert!(
+        press(&mut state, KeyCode::Enter).is_empty(),
+        "Grant stays disabled with an arity mismatch"
+    );
+
+    replace_rule(&mut state, "bd update ?");
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    let reason = dialog.confirm_disabled_reason().expect("a reason");
+    assert!(reason.contains("exactly one argument"), "{reason:?}");
+}
+
+#[test]
+fn an_invalid_placeholder_form_disables_grant() {
+    let (mut state, _) = state_with_grant_dialog(placeholder_preview);
+    for rule in [
+        "bd update ?? --claim",
+        "bd ?update --claim",
+        "? update --claim",
+    ] {
+        replace_rule(&mut state, rule);
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(
+            !dialog.can_confirm(),
+            "{rule:?} must keep Grant disabled: {:?}",
+            dialog.confirm_disabled_reason()
+        );
+        assert!(
+            dialog.row_error(0).is_some(),
+            "{rule:?} reports a row error"
+        );
+    }
+}
+
+#[test]
+fn a_literal_mismatch_keeps_the_generic_reason_next_to_a_placeholder() {
+    let (mut state, _) = state_with_grant_dialog(placeholder_preview);
+    replace_rule(&mut state, "bd update ? --done");
+    let dialog = state.grant_dialog.as_ref().unwrap();
+    let reason = dialog.confirm_disabled_reason().expect("a reason");
+    assert!(reason.contains("does not match"), "{reason:?}");
+    assert!(
+        !reason.contains("exactly one argument"),
+        "a literal mismatch stays generic: {reason:?}"
+    );
 }
 
 fn grant_request(rule: &str, scope: crate::grants::GrantScope) -> crate::grants::GrantRequest {

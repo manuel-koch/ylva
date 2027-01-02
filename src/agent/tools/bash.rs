@@ -310,9 +310,6 @@ impl Tool for BashTool {
     /// own policy verdict, so grants can cover the uncovered ones one by one.
     fn grant_subjects(&self, arguments: &Value) -> crate::grants::GrantSubjects {
         use crate::grants::{CommandStatement, CommandSubject, CommandToken, GrantSubjects};
-        use crate::sandbox::bash_command_extractor::{
-            token_has_unquoted_brace_expansion, token_has_unquoted_glob,
-        };
         use crate::sandbox::StatementAnalysis;
 
         let command = arguments
@@ -342,18 +339,9 @@ impl Tool for BashTool {
                     }
                     subjects.push(CommandStatement::Command {
                         command: CommandSubject {
-                            tokens: extracted
-                                .argv
-                                .iter()
-                                .map(|token| CommandToken::new(token.text.clone(), token.quoted))
-                                .collect(),
+                            tokens: extracted.argv.iter().map(CommandToken::from_argv).collect(),
                             launch_directory: launch_directory.clone(),
                             launch_directory_is_current: command_starts_in_launch_directory,
-                            has_unquoted_expansion: extracted.argv.iter().any(|token| {
-                                token_has_unquoted_glob(token)
-                                    || token_has_unquoted_brace_expansion(token)
-                                    || token.unquoted_text.starts_with('~')
-                            }),
                             has_variable_assignment_prefix: extracted
                                 .has_variable_assignment_prefix,
                         },

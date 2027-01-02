@@ -46,7 +46,9 @@ pub use proposal::{describe_grant, grant_warnings, propose_grants, validate_draf
 pub use state::{GrantDecision, GrantState, SharedGrantState};
 pub(crate) use store::parse_grants;
 pub use store::{GrantStore, GrantStoreError, SaveOutcome, GRANTS_FILE_NAME};
-pub use subject::{CommandStatement, CommandSubject, CommandToken, GrantSubject, GrantSubjects};
+pub use subject::{
+    CommandStatement, CommandSubject, CommandToken, GrantSubject, GrantSubjects, TokenExpansion,
+};
 
 /// Why a stored or edited grant is not acceptable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

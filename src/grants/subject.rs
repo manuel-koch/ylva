@@ -16,6 +16,36 @@
 
 use std::path::PathBuf;
 
+use crate::sandbox::bash_command_extractor::{
+    token_has_unquoted_brace_expansion, token_has_unquoted_glob, ArgvToken,
+};
+
+/// How the shell expands one argv token beyond its literal text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenExpansion {
+    /// Literal text; quoting or escaping leaves no expansion.
+    Literal,
+    /// A leading unquoted `~`, which the shell expands to one path.
+    Tilde,
+    /// An unquoted glob (`*`, `?`, `[...]`) that may match several paths.
+    Glob,
+    /// An unquoted brace expansion (`{a,b}`) that may yield several words.
+    Brace,
+}
+
+impl TokenExpansion {
+    /// Whether a wildcard (`?` or a grant's trailing `*`) may match this
+    /// token: literal text and a `~` expansion, which stays one argument.
+    pub fn allows_wildcard(self) -> bool {
+        matches!(self, TokenExpansion::Literal | TokenExpansion::Tilde)
+    }
+
+    /// Whether the expansion can change the number of arguments.
+    pub fn may_change_argument_count(self) -> bool {
+        !self.allows_wildcard()
+    }
+}
+
 /// One argv token of a simple command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandToken {
@@ -23,6 +53,8 @@ pub struct CommandToken {
     pub text: String,
     /// Whether the whole token was quoted in the source.
     pub quoted: bool,
+    /// How the shell expands this token before the program sees it.
+    pub expansion: TokenExpansion,
 }
 
 impl CommandToken {
@@ -30,6 +62,26 @@ impl CommandToken {
         CommandToken {
             text: text.into(),
             quoted,
+            expansion: TokenExpansion::Literal,
+        }
+    }
+
+    /// The grant-layer token for one extracted argv token, keeping how the
+    /// shell may expand it.
+    pub(crate) fn from_argv(token: &ArgvToken) -> CommandToken {
+        let expansion = if token_has_unquoted_glob(token) {
+            TokenExpansion::Glob
+        } else if token_has_unquoted_brace_expansion(token) {
+            TokenExpansion::Brace
+        } else if token.unquoted_text.starts_with('~') {
+            TokenExpansion::Tilde
+        } else {
+            TokenExpansion::Literal
+        };
+        CommandToken {
+            text: token.text.clone(),
+            quoted: token.quoted,
+            expansion,
         }
     }
 }
@@ -44,11 +96,18 @@ pub struct CommandSubject {
     /// Whether this command is known to run from the launch directory.
     /// False after a command may have changed the shell's current directory.
     pub launch_directory_is_current: bool,
-    /// The command has an unquoted glob, brace expansion or `~`. No grant
-    /// covers it.
-    pub has_unquoted_expansion: bool,
     /// The command starts with `NAME=value` assignments. No grant covers it.
     pub has_variable_assignment_prefix: bool,
+}
+
+impl CommandSubject {
+    /// A token has an unquoted glob or brace expansion that can change the
+    /// argument list. No grant covers such a command.
+    pub fn has_unquoted_expansion(&self) -> bool {
+        self.tokens
+            .iter()
+            .any(|token| token.expansion.may_change_argument_count())
+    }
 }
 
 /// One top-level statement of a `bash` call.

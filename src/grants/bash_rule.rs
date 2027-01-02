@@ -13,16 +13,22 @@
 // limitations under the License.
 
 //! Matchers for `bash` grants: one simple command, literal program and
-//! literal arguments, with an optional trailing `*`.
+//! arguments, with a standalone `?` placeholder per argument position and an
+//! optional trailing `*`.
 //!
-//! The trailing `*` means "one or more further arguments" — deliberately
-//! different from configured `[tools.bash]` rules, where a trailing `*`
-//! stands for exactly one argument and `**` for one or more. Quoting is
-//! preserved: a quoted `*` is a literal argument, not the suffix. A grant
-//! never covers a command with an unquoted glob, brace expansion or `~`
-//! (`git log *` does not approve `git log *.md`).
+//! Each `?` matches exactly one argument, so a variable argument in the
+//! middle of a command is expressible (`bd update ? --claim`). The trailing
+//! `*` means "one or more further arguments" — deliberately different from
+//! configured `[tools.bash]` rules, where a trailing `*` stands for exactly
+//! one argument and `**` for one or more. `?` and `*` share the same
+//! expansion policy: literal arguments and a leading `~` may be matched,
+//! while unquoted glob (`*`, `?`, `[...]`) and brace expansion can change
+//! the argument list and stay uncovered (`git log *` does not approve
+//! `git log *.md`). Quoting is preserved: a quoted `*` or `?` is a literal
+//! argument, not a wildcard. `**` and an unquoted `?` in program position
+//! are invalid.
 
-use super::subject::{CommandSubject, CommandToken};
+use super::subject::{CommandSubject, CommandToken, TokenExpansion};
 use super::GrantError;
 use crate::sandbox::bash_command_extractor::{
     extract, token_has_unquoted_brace_expansion, token_has_unquoted_glob, ExtractedStatement,
@@ -33,11 +39,58 @@ use std::path::{Path, PathBuf};
 /// Longest leading token run [`propose_command_rule`] copies verbatim.
 pub const MAXIMUM_PROPOSED_TOKENS: usize = 4;
 
+/// One token of a rule: a literal argument or a single-argument placeholder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RuleToken {
+    Literal(CommandToken),
+    /// A standalone unquoted `?`: exactly one argument in this position.
+    Placeholder,
+}
+
+impl RuleToken {
+    /// The token's text; `?` for a placeholder.
+    fn text(&self) -> &str {
+        match self {
+            RuleToken::Literal(token) => token.text.as_str(),
+            RuleToken::Placeholder => "?",
+        }
+    }
+
+    fn is_placeholder(&self) -> bool {
+        matches!(self, RuleToken::Placeholder)
+    }
+
+    /// Whether this rule position covers one actual argument. A literal
+    /// argument is compared by text and must not be an expanded token, so
+    /// `'~/x'` never stands in for the plain `~/x` (or the reverse). A
+    /// placeholder covers any token a wildcard may match.
+    fn matches(&self, actual: &CommandToken) -> bool {
+        match self {
+            RuleToken::Literal(expected) => {
+                actual.expansion == TokenExpansion::Literal && expected.text == actual.text
+            }
+            RuleToken::Placeholder => actual.expansion.allows_wildcard(),
+        }
+    }
+}
+
+/// The rule's tokens as plain [`CommandToken`]s for
+/// [`non_grantable_reason`], which judges program, arguments and flags.
+fn rule_command_tokens(tokens: &[RuleToken]) -> Vec<CommandToken> {
+    tokens
+        .iter()
+        .map(|token| match token {
+            RuleToken::Literal(token) => token.clone(),
+            RuleToken::Placeholder => CommandToken::new("?", false),
+        })
+        .collect()
+}
+
 /// A validated `bash` grant matcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRule {
     text: String,
-    tokens: Vec<CommandToken>,
+    tokens: Vec<RuleToken>,
     trailing_wildcard: bool,
 }
 
@@ -103,9 +156,18 @@ impl CommandRule {
                     trailing_wildcard = true;
                     continue;
                 }
+                if !token.quoted && token.text == "?" && token.unquoted_text == "?" {
+                    if index == 0 {
+                        return Err(GrantError::new(
+                            "a `?` placeholder cannot be the program of a rule",
+                        ));
+                    }
+                    tokens.push(RuleToken::Placeholder);
+                    continue;
+                }
                 return Err(GrantError::new(
-                    "only a single trailing `*` is a wildcard; quote any other `*`, `?` or `[` \
-                     to match it literally (`**` is not allowed)",
+                    "only a standalone `?` placeholder and a single trailing `*` are wildcards; \
+                     quote any other `*`, `?` or `[` to match it literally (`**` is not allowed)",
                 ));
             }
             if token_has_unquoted_brace_expansion(token) {
@@ -116,12 +178,17 @@ impl CommandRule {
             if token.unquoted_text.starts_with('~') {
                 return Err(GrantError::new("the command rule must not contain `~`"));
             }
-            tokens.push(CommandToken::new(token.text.clone(), token.quoted));
+            tokens.push(RuleToken::Literal(CommandToken {
+                text: token.text.clone(),
+                quoted: token.quoted,
+                expansion: TokenExpansion::Literal,
+            }));
         }
         if tokens.is_empty() {
             return Err(GrantError::new("the command rule needs a program"));
         }
-        if let Some(reason) = non_grantable_reason(&tokens, trailing_wildcard) {
+        let wildcard = trailing_wildcard || tokens.iter().any(RuleToken::is_placeholder);
+        if let Some(reason) = non_grantable_reason(&rule_command_tokens(&tokens), wildcard) {
             return Err(GrantError::new(reason));
         }
         Ok(CommandRule {
@@ -144,18 +211,28 @@ impl CommandRule {
             ));
         }
         if !rule.matches(command) {
-            return Err(
-                if rule.trailing_wildcard && command.tokens.len() <= rule.tokens.len() {
-                    GrantError::new(
-                        "a trailing `*` needs at least one further argument; widen the rule by \
-                     dropping tokens before the `*`",
-                    )
-                } else {
-                    GrantError::new("the rule does not match the command being approved")
-                },
-            );
+            return Err(GrantError::new(rule.describe_mismatch(command)));
         }
         Ok(rule)
+    }
+
+    /// Why a rule with the right program does not cover `command`: a specific
+    /// reason for an arity mismatch, the generic one otherwise.
+    fn describe_mismatch(&self, command: &CommandSubject) -> String {
+        let command_arguments = command.tokens.len().saturating_sub(1);
+        if self.trailing_wildcard && command.tokens.len() <= self.tokens.len() {
+            return "a trailing `*` needs at least one further argument; widen the rule by \
+                    dropping tokens before the `*`"
+                .to_string();
+        }
+        if self.has_placeholder() && command.tokens.len() != self.tokens.len() {
+            return format!(
+                "each `?` placeholder matches exactly one argument: the rule needs {} \
+                 argument(s) but the command has {command_arguments}",
+                self.tokens.len().saturating_sub(1)
+            );
+        }
+        "the rule does not match the command being approved".to_string()
     }
 
     pub fn text(&self) -> &str {
@@ -164,17 +241,19 @@ impl CommandRule {
 
     /// The literal program token.
     pub fn program(&self) -> Option<&str> {
-        self.tokens.first().map(|token| token.text.as_str())
+        self.tokens.first().map(RuleToken::text)
     }
 
     /// Whether this rule's executable selector covers `command`'s program.
     pub(crate) fn program_matches(&self, command: &CommandSubject) -> bool {
-        let Some(expected) = self.tokens.first() else {
+        let (Some(RuleToken::Literal(expected)), Some(actual)) =
+            (self.tokens.first(), command.tokens.first())
+        else {
             return false;
         };
-        let Some(actual) = command.tokens.first() else {
+        if actual.expansion != TokenExpansion::Literal {
             return false;
-        };
+        }
         match relative_program_path(&expected.text) {
             Some(relative) => program_paths_match(
                 relative,
@@ -194,15 +273,23 @@ impl CommandRule {
         }
     }
 
+    /// Whether any argument position is a `?` placeholder.
+    pub fn has_placeholder(&self) -> bool {
+        self.tokens.iter().any(RuleToken::is_placeholder)
+    }
+
     /// Whether the rule covers more than the one command it was written for
-    /// (wildcard, or an interpreter that runs whatever file it is given).
+    /// (wildcard, placeholder, or an interpreter that runs whatever file it is
+    /// given).
     pub fn is_wider(&self) -> bool {
-        self.trailing_wildcard || is_interpreter(&self.tokens[0].text)
+        self.trailing_wildcard
+            || self.has_placeholder()
+            || is_interpreter(self.program().unwrap_or_default())
     }
 
     /// Whether the rule covers `command`.
     pub fn matches(&self, command: &CommandSubject) -> bool {
-        if command.has_unquoted_expansion
+        if command.has_unquoted_expansion()
             || command.has_variable_assignment_prefix
             || non_grantable_reason(&command.tokens, false).is_some()
         {
@@ -214,14 +301,23 @@ impl CommandRule {
         } else {
             argv.len() == self.tokens.len()
         };
-        length_matches
-            && self.program_matches(command)
-            && self
-                .tokens
+        if !length_matches || !self.program_matches(command) {
+            return false;
+        }
+        let arguments_match = self
+            .tokens
+            .iter()
+            .skip(1)
+            .zip(argv.iter().skip(1))
+            .all(|(expected, actual)| expected.matches(actual));
+        if !arguments_match {
+            return false;
+        }
+        !self.trailing_wildcard
+            || argv
                 .iter()
-                .skip(1)
-                .zip(argv.iter().skip(1))
-                .all(|(expected, actual)| expected.text == actual.text)
+                .skip(self.tokens.len())
+                .all(|token| token.expansion.allows_wildcard())
     }
 }
 
@@ -374,9 +470,9 @@ pub fn non_grantable_reason(tokens: &[CommandToken], wildcard: bool) -> Option<&
     }
     if tokens
         .iter()
-        .any(|token| token.text.contains('$') || token.text.starts_with('~'))
+        .any(|token| token.text.contains('$') && !token.quoted)
     {
-        return Some("arguments with `$` or `~` cannot be granted");
+        return Some("arguments with an unquoted `$` cannot be granted");
     }
     None
 }
@@ -474,33 +570,41 @@ mod tests {
         launch_directory: &Path,
         launch_directory_is_current: bool,
     ) -> CommandSubject {
+        subject_at(source, launch_directory, launch_directory_is_current)
+            .unwrap_or_else(|| panic!("not a single command: {source:?}"))
+    }
+
+    fn subject_at(
+        source: &str,
+        launch_directory: &Path,
+        launch_directory_is_current: bool,
+    ) -> Option<CommandSubject> {
         let launch_directory =
             crate::sandbox::SandboxContext::canonicalize_best_effort(launch_directory);
-        match extract(source) {
-            ExtractionResult::Statements(statements) => match &statements[0] {
-                ExtractedStatement::Command(extracted) => CommandSubject {
-                    tokens: extracted
-                        .argv
-                        .iter()
-                        .map(|token| CommandToken::new(token.text.clone(), token.quoted))
-                        .collect(),
-                    launch_directory,
-                    launch_directory_is_current,
-                    has_unquoted_expansion: extracted.argv.iter().any(|token| {
-                        token_has_unquoted_glob(token)
-                            || token_has_unquoted_brace_expansion(token)
-                            || token.unquoted_text.starts_with('~')
-                    }),
-                    has_variable_assignment_prefix: extracted.has_variable_assignment_prefix,
-                },
-                other => panic!("not a command: {other:?}"),
-            },
-            ExtractionResult::ParseFailed => panic!("parse failed"),
-        }
+        let statements = match extract(source) {
+            ExtractionResult::Statements(statements) => statements,
+            ExtractionResult::ParseFailed => return None,
+        };
+        let ExtractedStatement::Command(extracted) = statements.first()? else {
+            return None;
+        };
+        Some(CommandSubject {
+            tokens: extracted.argv.iter().map(CommandToken::from_argv).collect(),
+            launch_directory,
+            launch_directory_is_current,
+            has_variable_assignment_prefix: extracted.has_variable_assignment_prefix,
+        })
     }
 
     fn covers(rule: &str, source: &str) -> bool {
         CommandRule::parse(rule).unwrap().matches(&command(source))
+    }
+
+    /// Whether `rule` covers `source`, which may be an unanalysable script: no
+    /// grant ever covers those.
+    fn covers_script(rule: &str, source: &str) -> bool {
+        let rule = CommandRule::parse(rule).unwrap();
+        subject_at(source, Path::new("/work"), true).is_some_and(|subject| rule.matches(&subject))
     }
 
     #[test]
@@ -623,8 +727,129 @@ mod tests {
     fn unquoted_glob_and_brace_commands_are_never_covered() {
         assert!(!covers("git log *", "git log *.md"));
         assert!(!covers("git log *", "git log {a,b}"));
-        assert!(!covers("git log *", "git log ~/x"));
+        assert!(!covers("git log *", "git log [ab]"));
         assert!(covers("git log *", "git log -- '*.md'"));
+    }
+
+    #[test]
+    fn plain_and_quoted_tilde_arguments_are_covered_by_placeholders_and_star_alike() {
+        for rule in ["git log *", "git log ?"] {
+            for source in ["git log ~/x", "git log '~/x'", "git log ~user/x"] {
+                assert!(covers(rule, source), "{rule} must cover {source}");
+            }
+        }
+        assert!(covers("git log ? --oneline", "git log ~/x --oneline"));
+        // A rule itself must stay literal; its quoted tilde is a literal argument.
+        assert!(CommandRule::parse("git log ~/x").is_err());
+        assert!(covers("git log '~/x'", "git log '~/x'"));
+        assert!(!covers("git log '~/x'", "git log ~/x"));
+    }
+
+    #[test]
+    fn placeholders_and_star_never_cover_glob_brace_or_parameter_expansion() {
+        for rule in ["git log *", "git log ?", "git log ? *"] {
+            for source in [
+                "git log *.md",
+                "git log {a,b}",
+                "git log [ab]",
+                "git log a?",
+            ] {
+                assert!(!covers(rule, source), "{rule} must not cover {source}");
+            }
+        }
+        for source in ["git log $VAR", "git log \"$VAR\"", "git log $(other)"] {
+            assert!(!covers_script("git log *", source), "{source}");
+            assert!(!covers_script("git log ?", source), "{source}");
+        }
+        // Quoted literal text is not an expansion, whatever it looks like.
+        assert!(covers("git log '$VAR'", "git log '$VAR'"));
+        assert!(covers("git log *", "git log '$VAR'"));
+        assert!(covers("git log ?", "git log '$HOME'"));
+    }
+
+    #[test]
+    fn one_placeholder_matches_exactly_one_argument_in_its_position() {
+        assert!(covers("bd update ? --claim", "bd update ISSUE_ID --claim"));
+        assert!(!covers("bd update ? --claim", "bd update --claim"));
+        assert!(!covers(
+            "bd update ? --claim",
+            "bd update FIRST SECOND --claim"
+        ));
+        assert!(!covers("bd update ? --claim", "bd update ISSUE_ID --done"));
+        assert!(!covers("bd update ? --claim", "bd update ISSUE_ID"));
+    }
+
+    #[test]
+    fn a_placeholder_matches_literal_option_looking_empty_and_quoted_arguments() {
+        for source in [
+            "grep -n file",
+            "grep --color=auto file",
+            "grep '' file",
+            "grep \"\" file",
+            "grep '?' file",
+            "grep '*.md' file",
+            "grep '[ab]' file",
+            "grep '{a,b}' file",
+        ] {
+            assert!(covers("grep ? file", source), "must cover {source}");
+        }
+    }
+
+    #[test]
+    fn several_placeholders_match_their_own_argument_positions() {
+        assert!(covers("tool ? --flag ? end", "tool a --flag b end"));
+        assert!(covers("tool ? ?", "tool a b"));
+        assert!(!covers("tool ? --flag ? end", "tool a b --flag c end"));
+        assert!(!covers("tool ? --flag ? end", "tool a --flag end"));
+        assert!(!covers("tool ? ?", "tool a"));
+        assert!(!covers("tool ? ?", "tool a b c"));
+    }
+
+    #[test]
+    fn a_placeholder_may_precede_the_trailing_wildcard() {
+        assert!(covers("bd update ? *", "bd update ISSUE_ID --claim"));
+        assert!(covers(
+            "bd update ? *",
+            "bd update ISSUE_ID --claim --force"
+        ));
+        assert!(!covers("bd update ? *", "bd update ISSUE_ID"));
+    }
+
+    #[test]
+    fn unquoted_partial_and_program_placeholders_are_invalid() {
+        for rule in [
+            "? foo", "foo ??", "foo ?bar", "foo bar?", "foo a?b", "foo * ?", "foo ?*",
+        ] {
+            assert!(
+                CommandRule::parse(rule).is_err(),
+                "{rule:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_question_marks_remain_literal_arguments_and_programs() {
+        assert!(covers("grep '?' file", "grep '?' file"));
+        assert!(covers("grep \"a?b\" file", "grep 'a?b' file"));
+        assert!(!covers("grep '?' file", "grep x file"));
+        assert!(covers("'?' arg", "'?' arg"));
+        assert!(!covers("'?' arg", "? arg"));
+        assert!(CommandRule::parse("grep 'a?b' file").is_ok());
+    }
+
+    #[test]
+    fn edited_rules_report_placeholder_arity_and_keep_literal_mismatches_generic() {
+        let subject = command("bd update ISSUE_ID --claim");
+        assert!(CommandRule::parse_for_command("bd update ? --claim", &subject).is_ok());
+        let short = CommandRule::parse_for_command("bd update ? ? --claim", &subject).unwrap_err();
+        assert!(short.0.contains("exactly one argument"), "{short}");
+        let missing = CommandRule::parse_for_command("bd update ?", &subject).unwrap_err();
+        assert!(missing.0.contains("exactly one argument"), "{missing}");
+        let literal = CommandRule::parse_for_command("bd update ? --done", &subject).unwrap_err();
+        assert!(literal.0.contains("does not match"), "{literal}");
+        let widened =
+            CommandRule::parse_for_command("bd update ? --claim *", &subject).unwrap_err();
+        assert!(widened.0.contains("further argument"), "{widened}");
     }
 
     #[test]
@@ -691,7 +916,6 @@ mod tests {
             "pushd /tmp",
             "export A=b",
             "source env.sh",
-            "echo '$HOME'",
         ] {
             assert!(
                 CommandRule::parse(rule).is_err(),
@@ -710,11 +934,56 @@ mod tests {
     }
 
     #[test]
+    fn a_placeholder_counts_as_a_wildcard_for_the_non_grantable_table() {
+        for rule in [
+            "rm ?",
+            "rm -rf ?",
+            "dd ?",
+            "mkfs.ext4 ?",
+            "chmod 777 ?",
+            "chown me ?",
+            "mv a ?",
+            "find . ?",
+            "python3 ?",
+            "node ? script.js",
+        ] {
+            assert!(
+                CommandRule::parse(rule).is_err(),
+                "{rule:?} must be rejected"
+            );
+        }
+        assert!(CommandRule::parse("bd update ? --claim")
+            .unwrap()
+            .is_wider());
+        assert_eq!(
+            CommandRule::parse("bd update ? --claim").unwrap().scope(),
+            CommandRuleScope::Exact
+        );
+    }
+
+    #[test]
+    fn quoted_dollar_and_tilde_literals_are_grantable() {
+        for rule in ["grep '$HOME' file", "grep '~/x' file", "git log '$VAR'"] {
+            assert!(
+                CommandRule::parse(rule).is_ok(),
+                "{rule:?} must be accepted"
+            );
+        }
+        assert!(CommandRule::parse("grep $HOME file").is_err());
+        assert!(CommandRule::parse("grep ~/x file").is_err());
+    }
+
+    #[test]
     fn inline_code_subjects_are_not_covered_even_by_a_matching_text() {
         let subject = command("python -c 'print(1)'");
         let rule = CommandRule {
             text: "python -c print(1)".to_string(),
-            tokens: subject.tokens.clone(),
+            tokens: subject
+                .tokens
+                .iter()
+                .cloned()
+                .map(RuleToken::Literal)
+                .collect(),
             trailing_wildcard: false,
         };
         assert!(!rule.matches(&subject));
@@ -746,6 +1015,10 @@ mod tests {
         );
         assert_eq!(propose("ls ./src").as_deref(), Some("ls *"));
         assert_eq!(propose("make").as_deref(), Some("make"));
+        // The proposal algorithm is unchanged: a plain tilde argument stops
+        // the literal run and is covered by the trailing `*` it adds.
+        assert_eq!(propose("git log ~/x").as_deref(), Some("git log *"));
+        assert_eq!(propose("git log *.md"), None);
     }
 
     #[test]
@@ -805,6 +1078,7 @@ mod tests {
         let subject = command("make foo");
         assert!(CommandRule::parse_for_command("make *", &subject).is_ok());
         assert!(CommandRule::parse_for_command("make foo", &subject).is_ok());
+        assert!(CommandRule::parse_for_command("make ?", &subject).is_ok());
         assert!(CommandRule::parse_for_command("make bar", &subject).is_err());
         assert!(CommandRule::parse_for_command("*", &subject).is_err());
         assert!(CommandRule::parse_for_command("/usr/bin/make foo", &subject).is_err());
@@ -818,6 +1092,7 @@ mod tests {
     fn edited_rule_cannot_reintroduce_a_non_grantable_wildcard() {
         let subject = command("rm build.log");
         assert!(CommandRule::parse_for_command("rm *", &subject).is_err());
+        assert!(CommandRule::parse_for_command("rm ?", &subject).is_err());
         assert!(CommandRule::parse_for_command("rm build.log", &subject).is_ok());
     }
 

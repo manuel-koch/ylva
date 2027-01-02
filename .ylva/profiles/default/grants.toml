@@ -75,15 +75,7 @@ rule = "bd --help"
 
 [[grants]]
 tool = "bash"
-rule = "bd note --help"
-
-[[grants]]
-tool = "bash"
-rule = "bd comment --help"
-
-[[grants]]
-tool = "bash"
-rule = "bd update --help"
+rule = "bd ? --help"
 
 [[grants]]
 tool = "bash"

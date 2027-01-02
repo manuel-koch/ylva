@@ -732,6 +732,128 @@ mod tests {
     }
 
     #[test]
+    fn a_placeholder_rule_can_confirm_and_an_arity_mismatch_explains_itself() {
+        let pending = Uuid::new_v4();
+        let preview = crate::agent::GrantPreview {
+            id: pending,
+            rows: vec![GrantDraft {
+                tool: crate::grants::GrantTool::Bash,
+                name: None,
+                rule: Some("bd update ? --claim".to_string()),
+            }],
+            already_allowed: 0,
+            other_parts: false,
+            refusal: None,
+            persistent_unavailable: None,
+            marker_to_create: None,
+            subjects: crate::grants::GrantSubjects::Commands(vec![
+                crate::grants::CommandStatement::Command {
+                    command: crate::grants::CommandSubject {
+                        tokens: ["bd", "update", "ISSUE_ID", "--claim"]
+                            .into_iter()
+                            .map(|word| crate::grants::CommandToken::new(word, false))
+                            .collect(),
+                        launch_directory: PathBuf::from("/work"),
+                        launch_directory_is_current: true,
+                        has_variable_assignment_prefix: false,
+                    },
+                    policy_approved: false,
+                },
+            ]),
+            workspace_root: PathBuf::from("/work"),
+        };
+        let (mut state, _) = state_with_preview(preview);
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(
+            dialog.can_confirm(),
+            "a matching placeholder rule can be granted"
+        );
+        assert!(dialog.row_error(0).is_none());
+        assert!(
+            dialog
+                .warnings()
+                .iter()
+                .any(|warning| warning.contains("Each ? placeholder matches exactly one argument")),
+            "the notes explain the placeholder arity"
+        );
+
+        // One placeholder too many is a specific arity error, not the generic
+        // mismatch, and keeps *Grant* disabled.
+        state.focus_grant_row(0);
+        state.begin_grant_edit();
+        state.end_grant_edit(false);
+        if let Some(dialog) = state.grant_dialog.as_mut() {
+            dialog.rows[0].draft.rule = Some("bd update ? ? --claim".to_string());
+        }
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        let error = dialog.row_error(0).expect("an arity error");
+        assert!(error.contains("exactly one argument"), "{error:?}");
+        assert!(!dialog.can_confirm());
+        assert_eq!(
+            dialog.confirm_disabled_reason().as_deref(),
+            Some(error.as_str())
+        );
+
+        // A wrong literal keeps the generic wording.
+        if let Some(dialog) = state.grant_dialog.as_mut() {
+            dialog.rows[0].draft.rule = Some("bd update ? --done".to_string());
+        }
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        let error = dialog.row_error(0).expect("a literal mismatch");
+        assert!(error.contains("does not match"), "{error:?}");
+
+        // Removing the placeholder repairs the row.
+        if let Some(dialog) = state.grant_dialog.as_mut() {
+            dialog.rows[0].draft.rule = Some("bd update ISSUE_ID --claim".to_string());
+        }
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(dialog.can_confirm());
+        assert!(dialog.row_error(0).is_none());
+    }
+
+    #[test]
+    fn a_placeholder_on_a_destructive_program_is_refused() {
+        let pending = Uuid::new_v4();
+        let preview = crate::agent::GrantPreview {
+            id: pending,
+            rows: vec![GrantDraft {
+                tool: crate::grants::GrantTool::Bash,
+                name: None,
+                rule: Some("rm build.log".to_string()),
+            }],
+            already_allowed: 0,
+            other_parts: false,
+            refusal: None,
+            persistent_unavailable: None,
+            marker_to_create: None,
+            subjects: crate::grants::GrantSubjects::Commands(vec![
+                crate::grants::CommandStatement::Command {
+                    command: crate::grants::CommandSubject {
+                        tokens: ["rm", "build.log"]
+                            .into_iter()
+                            .map(|word| crate::grants::CommandToken::new(word, false))
+                            .collect(),
+                        launch_directory: PathBuf::from("/work"),
+                        launch_directory_is_current: true,
+                        has_variable_assignment_prefix: false,
+                    },
+                    policy_approved: false,
+                },
+            ]),
+            workspace_root: PathBuf::from("/work"),
+        };
+        let (mut state, _) = state_with_preview(preview);
+        assert!(state.grant_dialog.as_ref().unwrap().can_confirm());
+        if let Some(dialog) = state.grant_dialog.as_mut() {
+            dialog.rows[0].draft.rule = Some("rm ?".to_string());
+        }
+        let dialog = state.grant_dialog.as_ref().unwrap();
+        assert!(!dialog.can_confirm());
+        let error = dialog.row_error(0).expect("a refusal");
+        assert!(error.contains("destructive"), "{error:?}");
+    }
+
+    #[test]
     fn a_refusal_blocks_confirmation_with_the_refusal_reason() {
         let mut preview = path_preview(
             Uuid::new_v4(),
