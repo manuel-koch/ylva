@@ -45,6 +45,14 @@ fn useful_reads_have_complete_option_and_subcommand_analyses() {
         (&["cat", "--number", "file"], &["-n"]),
         (&["ls", "-lah", "."], &["-l", "-a", "-h"]),
         (&["ls", "--color=auto", "."], &["--color"]),
+        (
+            &["ls", "-l", "--time-style=full-iso", "file"],
+            &["-l", "--time-style"],
+        ),
+        (&["date"], &[]),
+        (&["date", "+%F"], &[]),
+        (&["date", "-u", "+%Y-%m-%d"], &["-u"]),
+        (&["date", "-r", "file"], &["-r"]),
         (&["head", "-n", "10", "file"], &["-n"]),
         (&["tail", "-n+5", "file"], &["-n"]),
         (&["wc", "-lw", "file"], &["-l", "-w"]),
@@ -58,6 +66,17 @@ fn useful_reads_have_complete_option_and_subcommand_analyses() {
         ),
         (&["git", "status", "--short"], &["status", "-s"]),
         (&["git", "log", "--oneline"], &["log", "--oneline"]),
+        (
+            &[
+                "git",
+                "log",
+                "--all",
+                "--regexp-ignore-case",
+                "--grep=needle",
+                "-Sattached",
+            ],
+            &["log", "--all", "-i", "--grep", "-S"],
+        ),
         (&["git", "diff", "--stat"], &["diff", "--stat"]),
         (&["git", "show", "HEAD"], &["show"]),
     ];
@@ -640,6 +659,12 @@ fn conflicting_arities_and_unsupported_forms_are_incomplete() {
         vec!["cat", "--num"],
         vec!["sed", "-i", "program", "file"],
         vec!["awk", "program"],
+        vec!["git", "show", "-S"],
+        vec!["date", "-s", "2024-01-01"],
+        vec!["date", "--set=2024-01-01"],
+        vec!["date", "0613162785"],
+        vec!["date", "-f", "%Y-%m-%d", "2024-01-01"],
+        vec!["date", "-d", "2024-01-01"],
         vec!["git", "checkout", "status"],
     ] {
         assert!(!parse(&command(&arguments)).complete, "{arguments:?}");

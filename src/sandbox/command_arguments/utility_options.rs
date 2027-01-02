@@ -68,6 +68,7 @@ pub(super) const LS: &[OptionSpec] = &[
     optional(&["--color"]),
     required(&["--sort"]),
     required(&["--time"]),
+    required(&["--time-style"]),
     required(&["--format"]),
     required(&["--block-size"]),
     required(&["--ignore"]),
@@ -430,6 +431,19 @@ pub(super) const FILE: &[OptionSpec] = &[
     flag(&["--mime-type"]),
     flag(&["--mime-encoding"]),
     flag(&["--help"]),
+];
+
+// Display-only subset shared by the documented BSD/macOS and GNU forms.
+// Bare non-format operands can set the system clock, so they stay incomplete.
+// https://www.gnu.org/software/coreutils/manual/html_node/Options-for-date.html
+// https://keith.github.io/xcode-man-pages/date.1.html
+pub(super) const DATE: &[OptionSpec] = &[
+    flag(&["-u", "--utc", "--universal"]),
+    required(&["-z", "--output-zone"]),
+    required(&["-r", "--reference"]),
+    flag(&["-R", "--rfc-email"]),
+    flag(&["--resolution"]),
+    flag(&["--debug"]),
 ];
 
 // Reviewed 2026-12-08. BSD `man stat` (macOS) and GNU coreutils:

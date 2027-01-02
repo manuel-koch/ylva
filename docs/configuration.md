@@ -1673,6 +1673,7 @@ grammar. The roster is:
 - `base64`
 - `cat`
 - `cd`
+- `date`
 - `df`
 - `du`
 - `file`
@@ -1738,7 +1739,10 @@ these forms without numeric wildcard patterns. Unlike `head`/`tail`, the
 count may follow other options or revisions, but not the `--` terminator.
 This shorthand recognition is limited to `git log`; other Git subcommands
 are unchanged. Option values such as `git log --grep -5` are not counts.
-`git tag` and `git branch` support listing filters only (`--list`, `--sort`,
+Git log/show recognize `-i`/`--regexp-ignore-case` for history grep filters
+and a narrowly scoped `-S` pickaxe selector. `git diff` retains its existing
+pickaxe options; output and external-helper options stay outside the sample
+allowlists. `git tag` and `git branch` support listing filters only (`--list`, `--sort`,
 `--contains`, `--merged`, `--points-at`, `--show-current`, …); a positional
 operand (which would create a ref) is complete only together with `-l`/`--list`,
 and deleting, renaming or signing options are unknown. `set` supports only `-e`,
@@ -1781,7 +1785,11 @@ varies across sed implementations. An `allowed_scripts` pattern must still match
 it, whatever the patterns say. Patterns can only narrow the floor; invalid or empty patterns fail
 loading. `printf` accepts only `--` as option; `printf -v var` (assigns shell state) is incomplete.
 `cd` accepts one literal operand, optionally after `--`; bare `cd` (`$HOME`) and `cd -` (`$OLDPWD`)
-are incomplete. Every bash call is a new shell, so with a `cd` rule `cd dir; cmd` is equivalent to
+are incomplete. `date` accepts a bare display, one `+FORMAT` operand, and selected display-only
+options such as `-u`, `-r`, `-z`, and `-R`; non-format operands can set the system clock, while
+`-s`, ambiguous `-d`, input-parsing `-f`, and unknown options remain incomplete. GNU
+`ls --time-style` is recognized as a value-taking output option; BSD/GNU-conflicting `ls` options
+remain excluded. Every bash call is a new shell, so with a `cd` rule `cd dir; cmd` is equivalent to
 `cmd dir/...`. Git `ls-files`, `ls-tree`, `blame`, `rev-parse` and `grep` have scoped option tables.
 `git remote` accepts only `-v`/`--verbose` and no operands, so `add`, `remove`, `show`, `update`
 etc. are incomplete. `stat` treats `-f` as value-taking (BSD format; GNU filesystem mode only gets

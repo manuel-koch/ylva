@@ -137,6 +137,11 @@ const DIFF: &[OptionSpec] = &[
     required(&["--skip-to"]),
 ];
 
+// Log/show opt in to read-only pickaxe selectors without inheriting the
+// other diff options. `DIFF` retains its complete existing option set.
+// https://git-scm.com/docs/git-diff
+const PICKAXE: &[OptionSpec] = &[required(&["-S"])];
+
 // https://git-scm.com/docs/git-log
 // https://git-scm.com/docs/git-show
 // https://git-scm.com/docs/rev-list-options
@@ -168,6 +173,7 @@ const HISTORY: &[OptionSpec] = &[
     required(&["--author"]),
     required(&["--committer"]),
     required(&["--grep"]),
+    flag(&["-i", "--regexp-ignore-case"]),
     required(&["--date"]),
     required(&["--encoding"]),
     required(&["--max-parents"]),
@@ -343,9 +349,9 @@ const fn subcommand(
 const SUBCOMMANDS: &[Subcommand] = &[
     subcommand("check-ignore", &["check-ignore"], &[CHECK_IGNORE]),
     subcommand("status", &["status"], &[STATUS]),
-    subcommand("log", &["log"], &[HISTORY, DIFF_OUTPUT]),
+    subcommand("log", &["log"], &[HISTORY, DIFF_OUTPUT, PICKAXE]),
     subcommand("diff", &["diff"], &[DIFF, DIFF_OUTPUT]),
-    subcommand("show", &["show"], &[HISTORY, DIFF_OUTPUT]),
+    subcommand("show", &["show"], &[HISTORY, DIFF_OUTPUT, PICKAXE]),
     subcommand("ls-files", &["ls-files"], &[LS_FILES]),
     subcommand("ls-tree", &["ls-tree"], &[LS_TREE]),
     subcommand("remote", &["remote"], &[REMOTE]),

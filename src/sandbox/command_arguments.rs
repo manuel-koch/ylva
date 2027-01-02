@@ -109,6 +109,8 @@ enum Grammar {
     ChangeDirectory,
     Printf,
     Set,
+    /// Display-only date formatting; setting operands remain unknown.
+    Date,
     /// `rumdl check` only; every other subcommand is unknown.
     Rumdl,
     /// A plain option table. `permutes_options` allows options after operands.
@@ -159,6 +161,7 @@ fn grammar_for(name: &str) -> Option<Grammar> {
         // Only the first argument can be an option (`-v var` assigns shell state).
         "printf" => Grammar::Printf,
         "set" => Grammar::Set,
+        "date" => Grammar::Date,
         "rumdl" => Grammar::Rumdl,
         // The option tables omit output-writing and BSD/GNU conflicting spellings.
         "xxd" => single_input_grammar(tables::XXD),
@@ -198,6 +201,7 @@ pub(super) fn parse(command: &ExtractedCommand) -> ArgumentAnalysis {
         Some(Grammar::Sed) => sed::parse(&command.argv, &mut analysis),
         Some(Grammar::Printf) => parse_printf(&command.argv, &mut analysis),
         Some(Grammar::Set) => parse_set(&command.argv, &mut analysis),
+        Some(Grammar::Date) => parse_date(&command.argv, &mut analysis),
         Some(Grammar::Rumdl) => {
             if command
                 .argv
@@ -300,6 +304,30 @@ fn parse_set(arguments: &[ArgvToken], analysis: &mut ArgumentAnalysis) {
         position += 1;
     }
     analysis.complete &= position > 1;
+}
+
+/// `date [+FORMAT]`: display-only operands and selected display options.
+/// Non-format operands can set the clock, while `-s`, `-d` and `-f` have
+/// setting or input-parsing semantics and remain unknown.
+fn parse_date(arguments: &[ArgvToken], analysis: &mut ArgumentAnalysis) {
+    let mut position = 1;
+    let mut saw_format = arguments.len() == 1;
+    while position < arguments.len() {
+        let text = arguments[position].text.as_str();
+        if text.starts_with('+') {
+            if saw_format {
+                analysis.complete = false;
+                return;
+            }
+            saw_format = true;
+            position += 1;
+        } else if !text.starts_with('-')
+            || !consume_option(arguments, &mut position, utility_options::DATE, analysis)
+        {
+            analysis.complete = false;
+            return;
+        }
+    }
 }
 
 /// `cd [--] DIR`: no options and exactly one literal operand. Bare `cd`
