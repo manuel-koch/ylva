@@ -83,6 +83,10 @@ rule = "bd comment --help"
 
 [[grants]]
 tool = "bash"
+rule = "bd update --help"
+
+[[grants]]
+tool = "bash"
 rule = "make test-coverage"
 
 [[grants]]
