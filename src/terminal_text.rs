@@ -14,6 +14,11 @@
 
 use ratatui::text::{Line, Span};
 
+/// Text width for the clarify banner, reserving its rightmost column for scroll indicators.
+pub(crate) fn clarify_banner_wrap_width(banner_width: u16) -> usize {
+    usize::from(banner_width.saturating_sub(1)).max(1)
+}
+
 /// Visual rows for a numbered clarify choice, shared by rendering and input handling.
 pub(crate) fn clarify_choice_rows(index: usize, choice: &str, width: usize) -> Vec<String> {
     let prefix = format!("{}. ", index + 1);

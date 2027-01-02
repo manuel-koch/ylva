@@ -1589,7 +1589,7 @@ pub(super) fn draw_clarify_banner(
     scroll_offset: &mut usize,
     content_height: usize,
 ) {
-    let wrap_width = usize::from(area.width.saturating_sub(1)).max(1);
+    let wrap_width = crate::terminal_text::clarify_banner_wrap_width(area.width);
     let mut lines: Vec<Line> = vec![];
     let mut content_row: usize = 0;
 

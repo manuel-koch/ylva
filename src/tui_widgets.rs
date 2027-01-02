@@ -420,7 +420,7 @@ fn draw_internal(
         .pending_clarify
         .as_ref()
         .map(|(question, choices, context)| {
-            let width = usize::from(area.width.saturating_sub(1)).max(1);
+            let width = crate::terminal_text::clarify_banner_wrap_width(area.width);
             let context_rows = context
                 .as_deref()
                 .map_or(0, |ctx| saturating_u16(render_markdown(ctx, width).len()));

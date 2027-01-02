@@ -16,7 +16,10 @@
 
 use super::TextareaContext;
 use crate::markdown::render_markdown;
-use crate::terminal_text::{clarify_choice_rows, slice_by_display_columns, terminal_display_width};
+use crate::terminal_text::{
+    clarify_banner_wrap_width, clarify_choice_rows, slice_by_display_columns,
+    terminal_display_width,
+};
 use crate::tui_reducer_state::{
     model_picker_row_entries, slash_overlay_text_rows, AppState, ChatEntry, ChatSelection, Effect,
     EngineSaveFocus, Focus, PickerRow, SlashOverlay, TuiMode,
@@ -46,7 +49,7 @@ fn extract_clarify_banner_text(
     if banner.width == 0 {
         return String::new();
     }
-    let wrap_width = banner.width as usize;
+    let wrap_width = clarify_banner_wrap_width(banner.width);
     let mut all_lines: Vec<String> = Vec::new();
     if let Some(ctx) = context.as_deref() {
         for md_line in render_markdown(ctx, wrap_width) {
@@ -1002,7 +1005,7 @@ pub(super) fn route_mouse(
                 } = state.mode.clone()
                 {
                     let banner = state.layout.clarify_banner;
-                    let wrap_width = banner.width as usize;
+                    let wrap_width = clarify_banner_wrap_width(banner.width);
                     let context_rows = context
                         .as_deref()
                         .map_or(0, |ctx| render_markdown(ctx, wrap_width).len() as u16);

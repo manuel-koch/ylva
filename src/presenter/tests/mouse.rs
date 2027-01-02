@@ -802,6 +802,97 @@ fn clarify_choice_multiline_drag_copies_trimmed_text() {
         );
 }
 
+/// Clarify banner fixture whose Markdown question wraps differently at the
+/// rendered text width (banner width - 1, which reserves the scroll-indicator
+/// column) than at the full banner width. On a narrow terminal this makes the
+/// click/drag row mapping disagree with the rows actually drawn.
+fn narrow_wrapping_clarify_state() -> AppState {
+    let question = "aaaaa bbbbb";
+    assert_eq!(
+        crate::markdown::render_markdown(question, 10).len(),
+        2,
+        "fixture must wrap to two rows at the rendered width"
+    );
+    assert_eq!(
+        crate::markdown::render_markdown(question, 11).len(),
+        1,
+        "fixture must fit on one row at the full banner width"
+    );
+    let mut state = AppState::new();
+    state.mode = TuiMode::ClarifyPending {
+        id: Uuid::new_v4(),
+        question: question.to_string(),
+        context: None,
+        choices: Some(vec!["alpha".to_string(), "beta".to_string()]),
+    };
+    // Rendered rows: 5 "aaaaa", 6 "bbbbb", 7 "1. alpha", 8 "2. beta".
+    state.layout.clarify_banner = ratatui::layout::Rect::new(0, 5, 11, 5);
+    state
+}
+
+#[test]
+fn narrow_clarify_banner_click_selects_the_choice_drawn_under_the_cursor() {
+    let mut state = narrow_wrapping_clarify_state();
+    let mouse = |kind, column, row| {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let button = MouseEventKind::Down(crossterm::event::MouseButton::Left);
+    update(&mut state, mouse(button, 3, 7), &empty_textarea());
+    let effects = update(
+        &mut state,
+        mouse(
+            MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            3,
+            7,
+        ),
+        &empty_textarea(),
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::SetInputText("alpha".to_string())],
+        "click on the visible \"1. alpha\" row must fill the first choice, not the wrapped neighbor"
+    );
+}
+
+#[test]
+fn narrow_clarify_banner_drag_copies_the_text_drawn_on_the_selected_row() {
+    let mut state = narrow_wrapping_clarify_state();
+    let mouse = |kind, column, row| {
+        TuiEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let button = crossterm::event::MouseButton::Left;
+    update(
+        &mut state,
+        mouse(MouseEventKind::Down(button), 0, 7),
+        &empty_textarea(),
+    );
+    update(
+        &mut state,
+        mouse(MouseEventKind::Drag(button), 8, 7),
+        &empty_textarea(),
+    );
+    let effects = update(
+        &mut state,
+        mouse(MouseEventKind::Up(button), 8, 7),
+        &empty_textarea(),
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::CopyToClipboard("1. alpha".to_string())],
+        "drag across the visible \"1. alpha\" row must copy that text, not another row's text"
+    );
+}
+
 #[test]
 fn mouse_click_on_scrollbar_respects_help_and_slash_overlay_priority() {
     for help_popup in [false, true] {
